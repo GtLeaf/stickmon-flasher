@@ -17,7 +17,8 @@ const { apiLimiter, loginLimiter, downloadLimiter } = require('./src/ratelimit')
 const { registerRoutes } = require('./src/routes');
 
 const ROOT = __dirname;
-const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, 'data');
+const isProd = process.env.NODE_ENV === 'production';
+const DATA_DIR = process.env.DATA_DIR || (isProd ? '/tmp/web-flasher-data' : path.join(ROOT, 'data'));
 const PORT = Number(process.env.DEPLOY_RUN_PORT || process.env.PORT || 7100);
 // 自动拉取构建产物：默认指向 StickMon 工程的 PlatformIO 构建输出目录，
 // 可用 FIRMWARE_BUILD_DIR / BOOT_APP0_BIN 环境变量覆盖
