@@ -52,10 +52,11 @@ body {
 .online-pill {
   display: inline-flex; align-items: center; gap: 5px;
   color: var(--dim); font-size: 13px; white-space: nowrap;
-  cursor: default;
+  cursor: help;
 }
 .online-pill .online-count { color: var(--dim); font-weight: 400; }
 .online-dot {
+  display: inline-block;
   width: 7px; height: 7px; border-radius: 50%;
   background: var(--green); flex: none;
   animation: online-pulse 2s ease-in-out infinite;
