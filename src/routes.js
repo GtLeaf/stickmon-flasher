@@ -66,10 +66,18 @@ function hasMagic(p, magic) {
   return magic.every((b, i) => buf[i] === b);
 }
 
+/** 调度数据库备份（如果有存储） */
+function maybeBackup(ctx) {
+  if (ctx.storage && ctx.dbPath) {
+    ctx.storage.scheduleBackup(ctx.dbPath);
+  }
+}
+
 function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin }) {
-  const { db, dataDir } = ctx;
+  const { db, dataDir, storage } = ctx;
   const fwRoot = path.join(dataDir, 'firmware');
   const imgRoot = path.join(dataDir, 'images');
+  const slideRoot = path.join(dataDir, 'slides');
 
   const upload = multer({
     storage: multer.diskStorage({
@@ -82,7 +90,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
   // ---------- 公开接口 ----------
 
   /** 固件列表（主页画廊数据） */
-  app.get('/api/firmwares', apiLimiter, (req, res) => {
+  app.get('/api/firmwares', apiLimiter, async (req, res) => {
     const list = store.listFirmwares(db).map((fw) => ({
       id: fw.id, name: fw.name, version: fw.version, notes: fw.notes,
       chip: fw.chip, downloads: fw.downloads, createdAt: fw.createdAt,
@@ -92,10 +100,20 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
     res.json({ firmwares: list });
   });
 
-  /** 固件封面图 */
-  app.get('/api/firmwares/:id/image', apiLimiter, (req, res) => {
+  /** 固件封面图：有对象存储则 302 到预签名 URL，否则本地文件 */
+  app.get('/api/firmwares/:id/image', apiLimiter, async (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
     if (!fw || !fw.image) return res.status(404).json({ error: 'not found' });
+    if (storage) {
+      try {
+        const url = await storage.getFirmwareImageUrl(fw.image, 3600);
+        return res.redirect(302, url);
+      } catch (e) {
+        console.warn('[storage] 生成封面图 URL 失败:', e.message);
+        return res.status(500).json({ error: '无法获取图片' });
+      }
+    }
+    // 本地文件兜底
     const p = path.join(imgRoot, fw.image);
     if (!p.startsWith(imgRoot) || !fs.existsSync(p)) return res.status(404).json({ error: 'not found' });
     res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -103,25 +121,40 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
   });
 
   /** esp-web-tools manifest（浏览器刷机入口，一次刷机拉取一次 → 记一次下载量） */
-  app.get('/api/firmwares/:id/manifest.json', downloadLimiter, (req, res) => {
+  app.get('/api/firmwares/:id/manifest.json', downloadLimiter, async (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
     if (!fw) return res.status(404).json({ error: 'not found' });
     store.bumpDownloads(db, fw.id, 1);
+    maybeBackup(ctx);
+
+    let parts;
+    if (storage) {
+      // 对象存储模式：生成预签名 URL
+      const partPromises = fw.files.map(async (f) => {
+        const url = await storage.getFirmwareBinUrl(f.storageKey || `firmwares/${fw.id}/${f.file}`, 3600);
+        return { path: url, offset: f.offset };
+      });
+      parts = await Promise.all(partPromises);
+    } else {
+      // 本地模式
+      parts = fw.files.map((f) => ({
+        path: `/files/${fw.id}/${encodeURIComponent(f.file)}`,
+        offset: f.offset,
+      }));
+    }
+
     res.json({
       name: fw.name,
       version: fw.version,
       new_install_prompt_erase: false,
       builds: [{
         chipFamily: fw.chip,
-        parts: fw.files.map((f) => ({
-          path: `/files/${fw.id}/${encodeURIComponent(f.file)}`,
-          offset: f.offset,
-        })),
+        parts,
       }],
     });
   });
 
-  /** bin 文件下载（频控 + 每日流量配额） */
+  /** bin 文件下载（频控 + 每日流量配额）—— 仅本地模式使用，对象存储模式走预签名 URL */
   app.get('/files/:id/:filename', downloadLimiter, (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
     if (!fw) return res.status(404).json({ error: 'not found' });
@@ -133,6 +166,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
       });
     }
     const p = path.join(fwRoot, fw.id, entry.file);
+    if (!fs.existsSync(p)) return res.status(404).json({ error: 'not found' });
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-SHA256', entry.sha256);
     res.sendFile(p);
@@ -140,7 +174,6 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
 
   // ---------- 首页轮播图 ----------
 
-  const slideRoot = path.join(dataDir, 'slides');
   const slideUpload = multer({
     storage: multer.diskStorage({
       destination: path.join(dataDir, 'tmp'),
@@ -149,15 +182,34 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
     limits: { fileSize: MAX_IMG_SIZE, files: 6 },
   });
 
-  /** 轮播列表（公开） */
-  app.get('/api/slides', apiLimiter, (req, res) => {
-    res.json({ slides: store.listSlides(db).map((s) => ({ id: s.id, url: `/api/slides/${s.id}/image` })) });
+  /** 轮播列表（公开）：返回预签名 URL（对象存储模式）或本地路径 */
+  app.get('/api/slides', apiLimiter, async (req, res) => {
+    const slides = store.listSlides(db);
+    if (storage) {
+      const items = await Promise.all(slides.map(async (s) => {
+        try {
+          const url = await storage.getSlideUrl(s.file, 86400);
+          return { id: s.id, url };
+        } catch {
+          return { id: s.id, url: null };
+        }
+      }));
+      return res.json({ slides: items.filter((s) => s.url) });
+    }
+    res.json({ slides: slides.map((s) => ({ id: s.id, url: `/api/slides/${s.id}/image` })) });
   });
 
-  /** 轮播图片（公开） */
+  /** 轮播图片（公开）—— 本地模式兜底 */
   app.get('/api/slides/:id/image', apiLimiter, (req, res) => {
     const slide = store.getSlide(db, req.params.id);
     if (!slide) return res.status(404).json({ error: 'not found' });
+    if (storage) {
+      // 对象存储模式应走 /api/slides 返回的预签名 URL，这里做个兜底重定向
+      storage.getSlideUrl(slide.file, 3600)
+        .then((url) => res.redirect(302, url))
+        .catch(() => res.status(500).json({ error: '无法获取图片' }));
+      return;
+    }
     const p = path.join(slideRoot, slide.file);
     if (!p.startsWith(slideRoot) || !fs.existsSync(p)) return res.status(404).json({ error: 'not found' });
     res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -165,7 +217,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
   });
 
   /** 上传轮播图（管理员，一次最多 6 张） */
-  app.post('/api/admin/slides', requireAdmin, slideUpload.array('images', 6), (req, res) => {
+  app.post('/api/admin/slides', requireAdmin, slideUpload.array('images', 6), async (req, res) => {
     const files = req.files || [];
     const cleanup = () => files.forEach((f) => fs.rmSync(f.path, { force: true }));
     try {
@@ -177,23 +229,40 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
           return res.status(400).json({ error: '仅支持 PNG / JPEG / WebP，且每张不超过 5MB' });
         }
         const id = crypto.randomUUID();
-        const file = `${id}${type.ext}`;
-        fs.renameSync(f.path, path.join(slideRoot, file));
+        let file;
+        if (storage) {
+          // 上传到对象存储
+          const key = await storage.uploadSlide(id, f.path, f.mimetype);
+          file = key;
+          fs.rmSync(f.path, { force: true });
+        } else {
+          file = `${id}${type.ext}`;
+          fs.renameSync(f.path, path.join(slideRoot, file));
+        }
         store.insertSlide(db, { id, file });
         added.push(id);
       }
+      maybeBackup(ctx);
       res.json({ ok: true, added });
     } finally {
-      cleanup();
+      // 清理剩余的临时文件
+      for (const f of files) {
+        try { if (fs.existsSync(f.path)) fs.rmSync(f.path, { force: true }); } catch {}
+      }
     }
   });
 
   /** 删除轮播图（管理员） */
-  app.delete('/api/admin/slides/:id', requireAdmin, (req, res) => {
+  app.delete('/api/admin/slides/:id', requireAdmin, async (req, res) => {
     const slide = store.getSlide(db, req.params.id);
     if (!slide) return res.status(404).json({ error: 'not found' });
     store.deleteSlide(db, slide.id);
-    fs.rmSync(path.join(slideRoot, slide.file), { force: true });
+    if (storage) {
+      storage.deleteSlide(slide.file).catch(() => {});
+    } else {
+      fs.rmSync(path.join(slideRoot, slide.file), { force: true });
+    }
+    maybeBackup(ctx);
     res.json({ ok: true });
   });
 
@@ -204,6 +273,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
     if (!store.swapSlideOrder(db, req.params.id, dir)) {
       return res.status(400).json({ error: '无法移动（不存在或已在边缘）' });
     }
+    maybeBackup(ctx);
     res.json({ ok: true });
   });
 
@@ -256,10 +326,11 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
   app.post('/api/admin/firmwares', requireAdmin, upload.fields([
     ...BIN_KEYS.map((k) => ({ name: k, maxCount: 1 })),
     { name: 'image', maxCount: 1 },
-  ]), (req, res) => {
+  ]), async (req, res) => {
+    const allFiles = Object.values(req.files || {}).flat();
     const cleanup = () => {
-      for (const f of Object.values(req.files || {}).flat()) {
-        fs.rmSync(f.path, { force: true });
+      for (const f of allFiles) {
+        try { if (fs.existsSync(f.path)) fs.rmSync(f.path, { force: true }); } catch {}
       }
     };
     try {
@@ -278,13 +349,24 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
         const arr = req.files[key];
         if (!arr || !arr.length) continue;
         const f = arr[0];
-        files.push({
+        const entry = {
           key, offset: offsets[key],
           file: `${key}.bin`,
           size: f.size,
           sha256: sha256File(f.path),
-          tmpPath: f.path,
-        });
+        };
+        if (storage) {
+          // 上传到对象存储，保存 storageKey
+          const skey = await storage.uploadFirmwareBin(id, `${key}.bin`, f.path);
+          entry.storageKey = skey;
+          fs.rmSync(f.path, { force: true });
+        } else {
+          // 本地文件
+          const dir = path.join(fwRoot, id);
+          fs.mkdirSync(dir, { recursive: true });
+          fs.renameSync(f.path, path.join(dir, `${key}.bin`));
+        }
+        files.push(entry);
       }
 
       // 封面图：MIME + 魔数双重校验
@@ -296,15 +378,13 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
         if (!type || img.size > MAX_IMG_SIZE || !hasMagic(img.path, type.magic)) {
           return res.status(400).json({ error: '封面图仅支持 PNG / JPEG / WebP，且不超过 5MB' });
         }
-        imageName = `${id}${type.ext}`;
-        fs.renameSync(img.path, path.join(imgRoot, imageName));
-      }
-
-      const dir = path.join(fwRoot, id);
-      fs.mkdirSync(dir, { recursive: true });
-      for (const f of files) {
-        fs.renameSync(f.tmpPath, path.join(dir, f.file));
-        delete f.tmpPath;
+        if (storage) {
+          imageName = await storage.uploadFirmwareImage(id, img.path, img.mimetype);
+          fs.rmSync(img.path, { force: true });
+        } else {
+          imageName = `${id}${type.ext}`;
+          fs.renameSync(img.path, path.join(imgRoot, imageName));
+        }
       }
 
       const now = Date.now();
@@ -312,6 +392,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
         id, name, version, notes, image: imageName, files,
         chip: 'ESP32-S3', createdAt: now, updatedAt: now,
       });
+      maybeBackup(ctx);
       res.json({ ok: true, id });
     } finally {
       cleanup();
@@ -327,16 +408,24 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
     const notes = String(req.body.notes ?? fw.notes).trim().slice(0, 2000);
     if (!name || !version) return res.status(400).json({ error: '名称与版本号必填' });
     store.updateFirmwareMeta(db, fw.id, { name, version, notes });
+    maybeBackup(ctx);
     res.json({ ok: true });
   });
 
   /** 删除固件（连带磁盘文件与封面图） */
-  app.delete('/api/admin/firmwares/:id', requireAdmin, (req, res) => {
+  app.delete('/api/admin/firmwares/:id', requireAdmin, async (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
     if (!fw) return res.status(404).json({ error: 'not found' });
     store.deleteFirmware(db, fw.id);
-    fs.rmSync(path.join(fwRoot, fw.id), { recursive: true, force: true });
-    if (fw.image) fs.rmSync(path.join(imgRoot, fw.image), { force: true });
+    if (storage) {
+      // 异步删除对象存储文件，不等待
+      const binKeys = fw.files.map((f) => f.storageKey || `firmwares/${fw.id}/${f.file}`);
+      storage.deleteFirmwareFiles(binKeys, fw.image).catch(() => {});
+    } else {
+      fs.rmSync(path.join(fwRoot, fw.id), { recursive: true, force: true });
+      if (fw.image) fs.rmSync(path.join(imgRoot, fw.image), { force: true });
+    }
+    maybeBackup(ctx);
     res.json({ ok: true });
   });
 }

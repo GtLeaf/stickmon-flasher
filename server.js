@@ -4,17 +4,20 @@
  *
  * 技术栈：Express + node:sqlite（Node >= 22.5 内置，零原生依赖）
  * 前端刷机：esp-web-tools (esptool-js / Web Serial API)
+ * 对象存储：S3 兼容存储（coze-coding-dev-sdk），FaaS 环境持久化
  */
 
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 const express = require('express');
 
 const { initDb } = require('./src/db');
 const { ensureAdmin, loginHandler, logoutHandler, meHandler, requireAdmin } = require('./src/auth');
 const { apiLimiter, loginLimiter, downloadLimiter } = require('./src/ratelimit');
 const { registerRoutes } = require('./src/routes');
+const storage = require('./src/storage');
 
 const ROOT = __dirname;
 const isProd = process.env.NODE_ENV === 'production';
@@ -35,70 +38,115 @@ for (const d of ['firmware', 'tmp', 'images', 'slides']) {
   fs.mkdirSync(path.join(DATA_DIR, d), { recursive: true });
 }
 
-const db = initDb(path.join(DATA_DIR, 'flasher.db'));
-ensureAdmin(db);
+async function bootstrap() {
+  const dbPath = path.join(DATA_DIR, 'flasher.db');
 
-// ---- 初始轮播图播种：slides 表为空且存在 seed_slides/ 时导入 ----
-(function seedSlides() {
-  const seedDir = path.join(ROOT, 'seed_slides');
-  if (!fs.existsSync(seedDir)) return;
-  const count = db.prepare('SELECT COUNT(*) AS n FROM slides').get().n;
-  if (count > 0) return;
-  const files = fs.readdirSync(seedDir).filter((f) => /\.(png|jpe?g|webp)$/i.test(f)).sort();
-  if (!files.length) return;
-  const crypto = require('crypto');
-  for (const f of files) {
-    const id = crypto.randomUUID();
-    const ext = path.extname(f).toLowerCase();
-    const dest = `${id}${ext}`;
-    fs.copyFileSync(path.join(seedDir, f), path.join(DATA_DIR, 'slides', dest));
-    db.prepare('INSERT INTO slides (id, file, sort, created_at) VALUES (?, ?, ?, ?)')
-      .run(id, dest, files.indexOf(f) + 1, Date.now());
+  // 对象存储可用时，启动时从 OSS 恢复数据库
+  const useStorage = storage.isAvailable();
+  if (useStorage) {
+    console.log('[storage] 对象存储可用，尝试恢复数据库...');
+    const restored = await storage.restoreDb(dbPath);
+    if (restored) {
+      console.log('[storage] 数据库已从对象存储恢复');
+    } else {
+      console.log('[storage] 无历史备份，使用空库启动');
+    }
+  } else {
+    console.log('[storage] 对象存储未配置，数据仅保存在本地');
   }
-  console.log(`[slides] 已导入 ${files.length} 张初始轮播图（来自 seed_slides/）`);
-})();
 
-const app = express();
-app.disable('x-powered-by');
-// 部署在 Nginx/Caddy 反代之后时设置 TRUST_PROXY=1，否则频控拿到的全是反代 IP
-if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
+  const db = initDb(dbPath);
+  ensureAdmin(db);
 
-app.use(express.json({ limit: '256kb' }));
+  // ---- 初始轮播图播种：slides 表为空且存在 seed_slides/ 时导入 ----
+  (function seedSlides() {
+    const seedDir = path.join(ROOT, 'seed_slides');
+    if (!fs.existsSync(seedDir)) return;
+    const count = db.prepare('SELECT COUNT(*) AS n FROM slides').get().n;
+    if (count > 0) return;
+    const files = fs.readdirSync(seedDir).filter((f) => /\.(png|jpe?g|webp)$/i.test(f)).sort();
+    if (!files.length) return;
+    // 同步上传到对象存储（如果可用）
+    (async () => {
+      for (const f of files) {
+        const id = crypto.randomUUID();
+        const ext = path.extname(f).toLowerCase();
+        const dest = `${id}${ext}`;
+        const localPath = path.join(DATA_DIR, 'slides', dest);
+        fs.copyFileSync(path.join(seedDir, f), localPath);
+        db.prepare('INSERT INTO slides (id, file, sort, created_at) VALUES (?, ?, ?, ?)')
+          .run(id, dest, files.indexOf(f) + 1, Date.now());
+        if (useStorage) {
+          try {
+            const mimeType = ext === '.png' ? 'image/png'
+              : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
+              : ext === '.webp' ? 'image/webp' : 'application/octet-stream';
+            const key = await storage.uploadSlide(id, localPath, mimeType);
+            // 更新数据库中的 file 字段为存储 key
+            db.prepare('UPDATE slides SET file = ? WHERE id = ?').run(key, id);
+          } catch (e) {
+            console.warn(`[storage] 初始轮播图 ${f} 上传失败:`, e.message);
+          }
+        }
+      }
+      if (useStorage) storage.scheduleBackup(dbPath);
+      console.log(`[slides] 已导入 ${files.length} 张初始轮播图（来自 seed_slides/）`);
+    })();
+  })();
 
-// 安全响应头
-app.use((req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Referrer-Policy', 'same-origin');
-  next();
-});
+  const app = express();
+  app.disable('x-powered-by');
+  // 部署在 Nginx/Caddy 反代之后时设置 TRUST_PROXY=1，否则频控拿到的全是反代 IP
+  if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
 
-// ---- 静态资源（页面本身，轻量，走通用频控）----
-app.use('/assets', apiLimiter, express.static(path.join(ROOT, 'public'), { maxAge: '1h' }));
+  app.use(express.json({ limit: '256kb' }));
 
-// ---- API ----
-const ctx = { db, dataDir: DATA_DIR, buildDir: BUILD_DIR, bootApp0Bin: BOOT_APP0_BIN, partitionsCsv: PARTITIONS_CSV };
-app.post('/api/login', loginLimiter, loginHandler(ctx));
-app.post('/api/logout', logoutHandler(ctx));
-app.get('/api/me', meHandler(ctx));
+  // 安全响应头
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    next();
+  });
 
-registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin: requireAdmin(ctx) });
+  // ---- 静态资源（页面本身，轻量，走通用频控）----
+  app.use('/assets', apiLimiter, express.static(path.join(ROOT, 'public'), { maxAge: '1h' }));
 
-// ---- 页面 ----
-app.get('/', apiLimiter, (req, res) => res.sendFile(path.join(ROOT, 'public', 'index.html')));
-app.get('/admin', apiLimiter, (req, res) => res.sendFile(path.join(ROOT, 'public', 'admin.html')));
+  // ---- API ----
+  const ctx = {
+    db, dataDir: DATA_DIR,
+    buildDir: BUILD_DIR, bootApp0Bin: BOOT_APP0_BIN, partitionsCsv: PARTITIONS_CSV,
+    storage: useStorage ? storage : null,
+    dbPath,
+  };
+  app.post('/api/login', loginLimiter, loginHandler(ctx));
+  app.post('/api/logout', logoutHandler(ctx));
+  app.get('/api/me', meHandler(ctx));
 
-// 404 / 错误兜底
-app.use('/api', (req, res) => res.status(404).json({ error: 'not found' }));
-app.use((err, req, res, next) => {
-  if (err && err.code === 'LIMIT_FILE_SIZE') {
-    return res.status(413).json({ error: '文件超出大小限制' });
-  }
-  console.error('[server error]', err);
-  res.status(500).json({ error: 'internal error' });
-});
+  registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin: requireAdmin(ctx) });
 
-app.listen(PORT, () => {
-  console.log(`StickMon Web Flasher listening on http://localhost:${PORT}`);
-  console.log(`数据目录: ${DATA_DIR}`);
+  // ---- 页面 ----
+  app.get('/', apiLimiter, (req, res) => res.sendFile(path.join(ROOT, 'public', 'index.html')));
+  app.get('/admin', apiLimiter, (req, res) => res.sendFile(path.join(ROOT, 'public', 'admin.html')));
+
+  // 404 / 错误兜底
+  app.use('/api', (req, res) => res.status(404).json({ error: 'not found' }));
+  app.use((err, req, res, next) => {
+    if (err && err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ error: '文件超出大小限制' });
+    }
+    console.error('[server error]', err);
+    res.status(500).json({ error: 'internal error' });
+  });
+
+  app.listen(PORT, () => {
+    console.log(`StickMon Web Flasher listening on http://localhost:${PORT}`);
+    console.log(`数据目录: ${DATA_DIR}`);
+    if (useStorage) console.log('[storage] 持久化已启用（对象存储）');
+  });
+}
+
+bootstrap().catch((err) => {
+  console.error('[bootstrap] 启动失败:', err);
+  process.exit(1);
 });
