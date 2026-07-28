@@ -3,8 +3,8 @@ requires = ["nodejs-24"]
 
 [dev]
 build = ["pnpm", "install"]
-run = ["sh", "-c", "ADMIN_PASSWORD=cen1357 pnpm run dev"]
+run = ["pnpm", "run", "dev"]
 
 [deploy]
 build = ["pnpm", "install"]
-run = ["sh", "-c", "NODE_ENV=production ADMIN_PASSWORD=cen1357 pnpm start"]
+run = ["pnpm", "start"]

@@ -5,8 +5,8 @@
   "description": "StickMon 固件分发站：浏览器 WebSerial 直刷 ESP32-S3（固件 + LittleFS）",
   "main": "server.js",
   "scripts": {
-    "dev": "node server.js",
-    "start": "NODE_ENV=production node server.js"
+    "dev": "ADMIN_PASSWORD=cen1357 node server.js",
+    "start": "NODE_ENV=production ADMIN_PASSWORD=cen1357 node server.js"
   },
   "engines": {
     "node": ">=22.5.0"
