@@ -1,0 +1,48 @@
+# AGENTS.md
+
+## 项目概览
+
+StickMon Web Flasher —— ESP32-S3 固件分发与浏览器直刷服务。用户插 USB 打开网页即可一键刷机（esp-web-tools / Web Serial API）。
+
+- 后端：Express + Node.js 内置 `node:sqlite`（要求 Node >= 22.5，零原生依赖）
+- 前端：原生 HTML/CSS/JS（public/ 下，无构建步骤）
+- 持久化：对象存储（S3 兼容，coze-coding-dev-sdk）+ SQLite 备份/恢复
+
+## 构建与运行
+
+```bash
+pnpm install          # 安装依赖
+pnpm run dev          # 开发启动（端口取 DEPLOY_RUN_PORT，默认 7100）
+pnpm start            # 生产启动（NODE_ENV=production，数据目录 /tmp/web-flasher-data）
+```
+
+环境变量见各文件头注释。关键：`ADMIN_PASSWORD`、`DEPLOY_RUN_PORT`、`DATA_DIR`、`PRESIGN_URL_TTL`、`DAILY_DOWNLOAD_MB`、`TRUST_PROXY`。
+
+## 代码结构
+
+```
+server.js        入口：目录初始化、DB 恢复、bootstrap、安全头、静态资源
+src/db.js        SQLite 初始化与建表
+src/auth.js      管理员登录（Cookie Session）、密码初始化
+src/ratelimit.js 滑动窗口限流（API/登录/下载）+ 每日下载字节配额
+src/routes.js    全部 API 路由（公开 + 管理）
+src/storage.js   对象存储封装：上传/签名 URL/删除/DB 备份恢复
+src/online.js    在线人数统计（心跳，内存）
+public/          前端页面（index 刷机页 / admin 管理页）
+```
+
+## 开发规范
+
+- 文件下载一律 302 到对象存储预签名 URL，服务器不代理文件字节流
+- 预签名 URL 有效期统一由 `src/storage.js` 的 `PRESIGN_TTL` 控制（默认 600s），禁止在调用处硬编码有效期
+- 数据库写入后必须调 `maybeBackup(ctx)` 调度备份
+- 数据库不存签名 URL，只存对象 key，渲染时动态签名
+
+## 已知风险与待办（2026-07-28 评审）
+
+### 已修复
+- [x] 预签名 URL 有效期过长（1h/24h）可被泄露后刷对象存储流量 → 已统一缩短为 600s（`PRESIGN_URL_TTL` 可调）
+
+### 待办
+- [ ] **限流为单进程内存实现**：多实例扩容后各实例独立计数，限流阈值等效 ×N；重启计数清零。扩容前需引入共享存储（Redis 等）做分布式限流
+- [ ] **无 L3/L4 网络层防护**：SYN Flood 等攻击应用层无法防御，依赖部署平台侧的 WAF/CDN。上量前确认平台防护能力或接入 CDN

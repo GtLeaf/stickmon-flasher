@@ -6,6 +6,11 @@
  *   COZE_BUCKET_ENDPOINT_URL - 对象存储端点
  *   COZE_BUCKET_NAME         - 桶名称
  *   STORAGE_PREFIX           - 可选：对象 key 前缀（默认 stickmon-flasher/）
+ *   PRESIGN_URL_TTL          - 可选：预签名 URL 有效期（秒，默认 600）
+ *
+ * 安全说明：预签名 URL 在有效期内可无限次下载且流量不经过本服务，
+ * 过长有效期会被利用刷对象存储流量。默认 10 分钟，足以覆盖
+ * "获取 manifest → 下载 5 个 bin（<8MB）" 的完整刷机流程。
  */
 
 const { S3Storage } = require('coze-coding-dev-sdk');
@@ -13,6 +18,7 @@ const path = require('path');
 const fs = require('fs');
 
 const STORAGE_PREFIX = process.env.STORAGE_PREFIX || 'stickmon-flasher/';
+const PRESIGN_TTL = Number(process.env.PRESIGN_URL_TTL || 600);
 
 function withPrefix(key) {
   return STORAGE_PREFIX + key;
@@ -71,13 +77,13 @@ async function uploadFirmwareImage(fwId, filePath, contentType) {
 }
 
 /** 获取固件 bin 文件的预签名下载 URL */
-async function getFirmwareBinUrl(relKey, expireSeconds = 3600) {
+async function getFirmwareBinUrl(relKey, expireSeconds = PRESIGN_TTL) {
   const storage = getStorage();
   return storage.generatePresignedUrl({ key: withPrefix(relKey), expireTime: expireSeconds });
 }
 
 /** 获取固件封面图的预签名 URL */
-async function getFirmwareImageUrl(relKey, expireSeconds = 3600) {
+async function getFirmwareImageUrl(relKey, expireSeconds = PRESIGN_TTL) {
   const storage = getStorage();
   return storage.generatePresignedUrl({ key: withPrefix(relKey), expireTime: expireSeconds });
 }
@@ -116,7 +122,7 @@ async function uploadSlide(slideId, filePath, contentType) {
 }
 
 /** 获取轮播图预签名 URL */
-async function getSlideUrl(relKey, expireSeconds = 86400) {
+async function getSlideUrl(relKey, expireSeconds = PRESIGN_TTL) {
   const storage = getStorage();
   return storage.generatePresignedUrl({ key: withPrefix(relKey), expireTime: expireSeconds });
 }
@@ -262,6 +268,7 @@ async function doBackup(localPath) {
 
 module.exports = {
   isAvailable,
+  PRESIGN_TTL,
   // firmware
   uploadFirmwareBin, uploadFirmwareImage,
   getFirmwareBinUrl, getFirmwareImageUrl,

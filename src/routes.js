@@ -112,7 +112,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
     if (!fw || !fw.image) return res.status(404).json({ error: 'not found' });
     if (storage) {
       try {
-        const url = await storage.getFirmwareImageUrl(fw.image, 3600);
+        const url = await storage.getFirmwareImageUrl(fw.image);
         return res.redirect(302, url);
       } catch (e) {
         console.warn('[storage] 生成封面图 URL 失败:', e.message);
@@ -137,7 +137,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
     if (storage) {
       // 对象存储模式：生成预签名 URL
       const partPromises = fw.files.map(async (f) => {
-        const url = await storage.getFirmwareBinUrl(f.storageKey || `firmwares/${fw.id}/${f.file}`, 3600);
+        const url = await storage.getFirmwareBinUrl(f.storageKey || `firmwares/${fw.id}/${f.file}`);
         return { path: url, offset: f.offset };
       });
       parts = await Promise.all(partPromises);
@@ -194,7 +194,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
     if (storage) {
       const items = await Promise.all(slides.map(async (s) => {
         try {
-          const url = await storage.getSlideUrl(s.file, 86400);
+          const url = await storage.getSlideUrl(s.file);
           return { id: s.id, url };
         } catch {
           return { id: s.id, url: null };
@@ -211,7 +211,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
     if (!slide) return res.status(404).json({ error: 'not found' });
     if (storage) {
       // 对象存储模式应走 /api/slides 返回的预签名 URL，这里做个兜底重定向
-      storage.getSlideUrl(slide.file, 3600)
+      storage.getSlideUrl(slide.file)
         .then((url) => res.redirect(302, url))
         .catch(() => res.status(500).json({ error: '无法获取图片' }));
       return;
