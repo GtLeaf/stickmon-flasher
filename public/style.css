@@ -48,6 +48,24 @@ body {
 }
 .topbar button.admin-link:hover { color: var(--accent); }
 
+/* ---- 实时在线数 ---- */
+.online-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px; border: 1px solid var(--line);
+  border-radius: 999px; background: var(--panel);
+  font-size: 12px; color: var(--dim); white-space: nowrap;
+}
+.online-pill .online-count { color: var(--accent); font-family: var(--mono); font-weight: 700; }
+.online-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--green); flex: none;
+  animation: online-pulse 2s ease-in-out infinite;
+}
+@keyframes online-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(122, 199, 76, 0.5); }
+  50% { box-shadow: 0 0 0 4px rgba(122, 199, 76, 0); }
+}
+
 /* ---- 提示条 ---- */
 .banner {
   border: 2px solid var(--line); background: var(--panel);

@@ -6,6 +6,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const multer = require('multer');
 const store = require('./db');
+const online = require('./online');
 const { consumeBytes, DAILY_BYTE_CAP } = require('./ratelimit');
 
 // ESP32-S3 固定偏移（bootloader / partitions / boot_app0 由芯片与 SDK 约定），
@@ -88,6 +89,11 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
   });
 
   // ---------- 公开接口 ----------
+
+  /** 在线心跳：前端每 15s 上报一次，返回当前实时在线数 */
+  app.post('/api/heartbeat', apiLimiter, (req, res) => {
+    res.json({ online: online.beat(req.body?.clientId) });
+  });
 
   /** 固件列表（主页画廊数据） */
   app.get('/api/firmwares', apiLimiter, async (req, res) => {
