@@ -52,8 +52,12 @@
 
       <div class="field">
         <label>固件文件（firmware 必选）</label>
-        <button class="btn secondary" id="fetch-btn" onclick="doFetchBuild()">🔍 自动拉取构建产物</button>
-        <div id="fetch-msg" class="msg"></div>
+        <div class="drop-zone" id="drop-zone">
+          <div class="dz-icon">⇩</div>
+          <div>拖拽 bin 文件到此处，或点击选择（可多选）</div>
+          <div class="dz-hint mono">bootloader.bin / partitions.bin / boot_app0.bin / firmware.bin / littlefs.bin</div>
+        </div>
+        <input type="file" id="dz-input" accept=".bin" multiple hidden>
         <div id="file-rows"></div>
       </div>
 
@@ -90,6 +94,8 @@
     <button class="btn secondary" onclick="doLogout()">退出登录</button>
   </div>
 </div>
+
+<div id="toast-box"></div>
 
 <script>
 const BIN_KEYS = ['bootloader', 'partitions', 'boot_app0', 'firmware', 'littlefs'];
@@ -150,42 +156,70 @@ async function fillNextVersion() {
   document.getElementById('f-version').value = version;
 }
 
-// ---- 构建产物自动拉取：拉取后直接填入下方文件选择框 ----
-async function doFetchBuild() {
-  const msg = document.getElementById('fetch-msg');
-  const btn = document.getElementById('fetch-btn');
-  msg.className = 'msg'; msg.textContent = '';
-  btn.disabled = true; btn.textContent = '拉取中…';
-  try {
-    const res = await fetch('/api/admin/build-info', { headers: H });
-    const data = await res.json();
-    if (!res.ok) { msg.className = 'msg err'; msg.textContent = data.error || '扫描失败'; return; }
+// ---- Toast 提示 ----
+function toast(text, type = 'warn') {
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = text;
+  document.getElementById('toast-box').appendChild(el);
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 300);
+  }, 4000);
+}
 
-    let filled = 0;
-    for (const f of data.files) {
-      const input = document.getElementById('file-' + f.key);
-      const sz = document.getElementById('sz-' + f.key);
-      if (!f.exists) {
-        input.value = '';
-        sz.textContent = '构建目录未找到';
-        continue;
-      }
-      // 拉取 bin 内容，用 DataTransfer 填入 file input（浏览器不允许直接设置路径）
-      const bin = await fetch(`/api/admin/build-files/${f.key}`, { headers: H });
-      if (!bin.ok) { sz.textContent = '拉取失败'; continue; }
-      const dt = new DataTransfer();
-      dt.items.add(new File([await bin.blob()], `${f.key}.bin`));
-      input.files = dt.files;
-      sz.textContent = fmtSize(f.size);
-      filled++;
-    }
-    msg.className = 'msg ' + (data.ready ? 'ok' : 'err');
-    msg.textContent = `已填入 ${filled} 个文件（合计 ${fmtSize(data.totalSize)}），来源：${data.buildDir}`
-      + (data.ready ? '' : '；缺少 firmware.bin，请先在 StickMon 工程执行 pio run');
-  } finally {
-    btn.disabled = false; btn.textContent = '🔍 自动拉取构建产物';
+// ---- 拖拽上传：按文件名自动映射到对应槽位 ----
+// 文件名（小写） → 槽位 key 的映射表
+const NAME_MAP = {
+  'bootloader.bin': 'bootloader',
+  'partitions.bin': 'partitions',
+  'boot_app0.bin': 'boot_app0',
+  'firmware.bin': 'firmware',
+  'littlefs.bin': 'littlefs',
+};
+
+function fillFile(key, file) {
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  document.getElementById('file-' + key).files = dt.files;
+  document.getElementById('sz-' + key).textContent = fmtSize(file.size);
+}
+
+function handleDroppedFiles(files) {
+  const rejected = [];
+  let filled = 0;
+  for (const f of files) {
+    const key = NAME_MAP[f.name.toLowerCase()];
+    if (!key) { rejected.push(f.name); continue; }
+    fillFile(key, f);
+    filled++;
+  }
+  if (filled) toast(`已识别 ${filled} 个文件`, 'ok');
+  if (rejected.length) {
+    toast(`已丢弃：${rejected.join('、')} —— 只接受 ${BIN_KEYS.map(k => k + '.bin').join(' / ')}`, 'warn');
   }
 }
+
+(function initDropZone() {
+  const zone = document.getElementById('drop-zone');
+  const picker = document.getElementById('dz-input');
+  // 阻止浏览器默认拖拽行为（拖入文件默认会打开文件）
+  for (const el of [document, zone]) {
+    el.addEventListener('dragover', (e) => e.preventDefault());
+    el.addEventListener('drop', (e) => e.preventDefault());
+  }
+  zone.addEventListener('dragenter', () => zone.classList.add('over'));
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', (e) => {
+    zone.classList.remove('over');
+    if (e.dataTransfer.files.length) handleDroppedFiles(e.dataTransfer.files);
+  });
+  zone.addEventListener('click', () => picker.click());
+  picker.addEventListener('change', () => {
+    if (picker.files.length) handleDroppedFiles(picker.files);
+    picker.value = '';
+  });
+})();
 
 async function doUpload() {
   const msg = document.getElementById('upload-msg');
@@ -209,8 +243,6 @@ async function doUpload() {
     if (res.ok) {
       msg.className = 'msg ok'; msg.textContent = '发布成功，主页已可刷入。';
       document.getElementById('f-notes').value = '';
-      document.getElementById('fetch-msg').className = 'msg';
-      document.getElementById('fetch-msg').textContent = '';
       for (const key of BIN_KEYS) {
         document.getElementById('file-' + key).value = '';
         document.getElementById('sz-' + key).textContent = '';
