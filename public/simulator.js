@@ -363,14 +363,11 @@
       container.className = 'sim-container';
 
       // 将容器插入到 sim-panel 中，然后展开
-      const panel = document.getElementById('sim-panel');
-      if (panel) {
-        panel.appendChild(container);
-        // 下一帧展开（让浏览器先渲染 0 高度状态再过渡）
-        requestAnimationFrame(() => {
-          panel.classList.add('open');
-        });
-      }
+      panel.appendChild(container);
+      // 下一帧展开（让浏览器先渲染 0 高度状态再过渡）
+      requestAnimationFrame(() => {
+        panel.classList.add('open');
+      });
       btn.innerHTML = '<span class="sim-entry-icon">▾</span> 收起模拟器';
 
       createSimulator(container);
