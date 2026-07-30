@@ -286,8 +286,8 @@ footer { margin-top: 40px; text-align: center; color: var(--dim); font-size: 12p
 .sim-entry-icon { font-size: 18px; line-height: 1; }
 .sim-entry-hint { font-size: 12px; opacity: .7; }
 
-.sim-panel { margin-top: 12px; transition: all .3s; }
-.sim-panel.hidden { display: none; }
+.sim-panel { max-height: 0; opacity: 0; overflow: hidden; transition: max-height .5s ease, opacity .4s ease, margin .5s ease; margin-top: 0; }
+.sim-panel.open { max-height: 700px; opacity: 1; margin-top: 16px; }
 
 .sim-device {
   display: inline-flex; flex-direction: column; align-items: center; gap: 8px;

@@ -340,13 +340,20 @@
     if (!btn) return;
 
     btn.addEventListener('click', () => {
-      // 如果已存在模拟器，切换显示
+      // 如果已存在模拟器，切换展开/收起
+      const panel = document.getElementById('sim-panel');
+      if (!panel) return;
+
       const existing = document.getElementById('sim-container');
       if (existing) {
-        const visible = existing.style.display !== 'none';
-        existing.style.display = visible ? 'none' : 'block';
-        btn.classList.toggle('active', !visible);
-        btn.textContent = visible ? '▸ 体验 StickMon' : '▾ 收起模拟器';
+        const open = panel.classList.contains('open');
+        if (open) {
+          panel.classList.remove('open');
+          btn.innerHTML = '<span class="sim-entry-icon">▸</span> 体验 StickMon';
+        } else {
+          panel.classList.add('open');
+          btn.innerHTML = '<span class="sim-entry-icon">▾</span> 收起模拟器';
+        }
         return;
       }
 
@@ -354,11 +361,19 @@
       const container = document.createElement('div');
       container.id = 'sim-container';
       container.className = 'sim-container';
-      btn.parentNode.insertBefore(container, btn.nextSibling);
+
+      // 将容器插入到 sim-panel 中，然后展开
+      const panel = document.getElementById('sim-panel');
+      if (panel) {
+        panel.appendChild(container);
+        // 下一帧展开（让浏览器先渲染 0 高度状态再过渡）
+        requestAnimationFrame(() => {
+          panel.classList.add('open');
+        });
+      }
+      btn.innerHTML = '<span class="sim-entry-icon">▾</span> 收起模拟器';
 
       createSimulator(container);
-      btn.classList.add('active');
-      btn.textContent = '▾ 收起模拟器';
     });
   }
 
