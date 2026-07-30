@@ -44,6 +44,28 @@
     <div class="dots" id="carousel-dots"></div>
   </div>
 
+  <!-- 模拟器入口 -->
+  <div class="sim-entry" id="sim-entry">
+    <button class="sim-entry-btn" id="sim-entry-btn" type="button">
+      <span class="sim-entry-icon">▞</span>
+      <span class="sim-entry-text">在线体验 StickMon 宠物互动</span>
+      <span class="sim-entry-hint">戳一下看看游戏长什么样 →</span>
+    </button>
+    <div class="sim-panel hidden" id="sim-panel">
+      <div class="sim-device" id="sim-device">
+        <div class="sim-rotate-handle" id="sim-rotate-handle" title="拖动旋转设备"></div>
+        <div class="sim-screen-wrap">
+          <canvas id="sim-canvas" width="160" height="80"></canvas>
+        </div>
+        <div class="sim-buttons">
+          <button class="sim-btn sim-btn-a" id="sim-btn-a">A</button>
+          <button class="sim-btn sim-btn-b" id="sim-btn-b">B</button>
+        </div>
+        <div class="sim-status" id="sim-status">戳 A 键互动</div>
+      </div>
+    </div>
+  </div>
+
   <!-- 刷机引导 -->
   <div class="banner warn">
     <b>刷机步骤</b>
@@ -358,5 +380,6 @@ async function skipToConfirm(dlg) {
   } catch { /* 轮播加载失败不影响刷机功能 */ }
 })();
 </script>
+<script src="/assets/simulator.js"></script>
 </body>
 </html>
