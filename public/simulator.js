@@ -336,7 +336,7 @@
 
   // ============ 入口按钮 ============
   function initEntrance() {
-    const btn = document.getElementById('sim-entrance');
+    const btn = document.getElementById('sim-entry-btn');
     if (!btn) return;
 
     btn.addEventListener('click', () => {
