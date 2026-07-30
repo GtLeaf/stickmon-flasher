@@ -274,21 +274,17 @@ footer { margin-top: 40px; text-align: center; color: var(--dim); font-size: 12p
 /* ---- 模拟器 ---- */
 .sim-entry { text-align: center; margin: 12px 0; }
 .sim-entry-btn {
-  display: inline-flex; align-items: center; gap: 10px;
-  padding: 12px 28px; border-radius: 8px;
-  border: 1px dashed var(--accent-dark);
-  background: rgba(255, 210, 63, .05);
-  color: var(--text); font-size: 15px; font-family: inherit;
-  cursor: pointer; transition: all .2s;
+  display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+  width: 100%; padding: 12px 0;
+  background: var(--accent); color: #1a1500; border: 0; cursor: pointer;
+  font-size: 15px; font-weight: 700; font-family: inherit; letter-spacing: 2px;
+  transition: background .2s;
   user-select: none;
 }
-.sim-entry-btn:hover {
-  border-color: var(--accent); border-style: solid;
-  background: rgba(255, 210, 63, .10);
-  transform: translateY(-1px);
-}
-.sim-entry-icon { font-size: 22px; line-height: 1; color: var(--accent); }
-.sim-entry-hint { font-size: 12px; color: var(--accent-dark); opacity: .7; }
+.sim-entry-btn:hover { background: #ffe08a; }
+.sim-entry-btn:active { transform: translateY(1px); }
+.sim-entry-icon { font-size: 18px; line-height: 1; }
+.sim-entry-hint { font-size: 12px; opacity: .7; }
 
 .sim-panel { margin-top: 12px; transition: all .3s; }
 .sim-panel.hidden { display: none; }
