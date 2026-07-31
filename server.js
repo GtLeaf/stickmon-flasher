@@ -110,6 +110,9 @@ async function bootstrap() {
   });
 
   // ---- 静态资源（页面本身，轻量，走通用频控）----
+  // 模拟器产物（sim/）迭代频繁且 URL 固定，用协商缓存（ETag 304）保证改后立即可见；
+  // 其余资源仍用 1h 强缓存，靠 ?v= 查询串换版本。
+  app.use('/assets/sim', apiLimiter, express.static(path.join(ROOT, 'public', 'sim'), { maxAge: 0 }));
   app.use('/assets', apiLimiter, express.static(path.join(ROOT, 'public'), { maxAge: '1h' }));
 
   // ---- API ----
