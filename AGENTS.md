@@ -29,7 +29,17 @@ src/routes.js    全部 API 路由（公开 + 管理）
 src/storage.js   对象存储封装：上传/签名 URL/删除/DB 备份恢复
 src/online.js    在线人数统计（心跳，内存）
 public/          前端页面（index 刷机页 / admin 管理页）
+public/sim/      WASM 模拟器产物（Emscripten 编译的真实游戏代码，独立分支构建）
 ```
+
+## WASM 模拟器
+
+- 源码在 StickMon 仓库 `web-simulator` 分支：`src/platform/web/`（WebPlatform 实现全部 12 个平台接口）+ `tools/build_web.sh`（Emscripten 构建）
+- 构建产物（stickmon.js/wasm/data + index.html）拷贝到 `public/sim/`，通过 `/assets/sim/` 访问
+- 首页入口按钮手风琴展开，iframe 懒加载隔离 Emscripten Module 全局
+- **X-Frame-Options 为 SAMEORIGIN**（iframe 需要），禁止改回 DENY
+- 存档存浏览器 localStorage（`stickmon_` 前缀），与设备 NVS 无关
+- 重新构建：StickMon 仓库执行 `source emsdk_env.sh && tools/build_web.sh`，拷贝 `web/stickmon.*` 与 `web/index.html` 覆盖本目录
 
 ## 开发规范
 
