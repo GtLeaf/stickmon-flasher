@@ -74,7 +74,7 @@ function maybeBackup(ctx) {
   }
 }
 
-function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin }) {
+function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, heavyGuard, circuitStats }) {
   const { db, dataDir, storage } = ctx;
   const fwRoot = path.join(dataDir, 'firmware');
   const imgRoot = path.join(dataDir, 'images');
@@ -127,7 +127,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
   });
 
   /** esp-web-tools manifest（浏览器刷机入口，一次刷机拉取一次 → 记一次下载量） */
-  app.get('/api/firmwares/:id/manifest.json', downloadLimiter, async (req, res) => {
+  app.get('/api/firmwares/:id/manifest.json', heavyGuard, downloadLimiter, async (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
     if (!fw) return res.status(404).json({ error: 'not found' });
     store.bumpDownloads(db, fw.id, 1);
@@ -161,7 +161,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
   });
 
   /** bin 文件下载（频控 + 每日流量配额）—— 仅本地模式使用，对象存储模式走预签名 URL */
-  app.get('/files/:id/:filename', downloadLimiter, (req, res) => {
+  app.get('/files/:id/:filename', heavyGuard, downloadLimiter, (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
     if (!fw) return res.status(404).json({ error: 'not found' });
     const entry = fw.files.find((f) => f.file === req.params.filename);
@@ -220,6 +220,11 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin })
     if (!p.startsWith(slideRoot) || !fs.existsSync(p)) return res.status(404).json({ error: 'not found' });
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.sendFile(p);
+  });
+
+  /** 全局流量/熔断状态（管理员）：成本可观测 */
+  app.get('/api/admin/stats', requireAdmin, (req, res) => {
+    res.json(circuitStats());
   });
 
   /** 上传轮播图（管理员，一次最多 6 张） */

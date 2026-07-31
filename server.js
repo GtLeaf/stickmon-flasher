@@ -101,6 +101,10 @@ async function bootstrap() {
 
   app.use(express.json({ limit: '256kb' }));
 
+  // 全局熔断：所有入站请求（含 404/攻击流量）计入全局速率闸
+  const circuit = require('./src/circuitbreaker');
+  app.use((req, res, next) => { circuit.trackRequest(); next(); });
+
   // 安全响应头
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -112,8 +116,9 @@ async function bootstrap() {
   // ---- 静态资源（页面本身，轻量，走通用频控）----
   // 模拟器产物（sim/）迭代频繁且 URL 固定，用协商缓存（ETag 304）保证改后立即可见；
   // 其余资源仍用 1h 强缓存，靠 ?v= 查询串换版本。
-  app.use('/assets/sim', apiLimiter, express.static(path.join(ROOT, 'public', 'sim'), { maxAge: 0 }));
-  app.use('/assets', apiLimiter, express.static(path.join(ROOT, 'public'), { maxAge: '1h' }));
+  // 全部静态资源计入全局出口字节；模拟器产物（2.1MB 大头）熔断时优先 503。
+  app.use('/assets/sim', circuit.heavyGuard, apiLimiter, circuit.egressMeter, express.static(path.join(ROOT, 'public', 'sim'), { maxAge: 0 }));
+  app.use('/assets', apiLimiter, circuit.egressMeter, express.static(path.join(ROOT, 'public'), { maxAge: '1h' }));
 
   // ---- API ----
   const ctx = {
@@ -126,7 +131,7 @@ async function bootstrap() {
   app.post('/api/logout', logoutHandler(ctx));
   app.get('/api/me', meHandler(ctx));
 
-  registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin: requireAdmin(ctx) });
+  registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin: requireAdmin(ctx), heavyGuard: circuit.heavyGuard, circuitStats: circuit.stats });
 
   // ---- 页面 ----
   app.get('/', apiLimiter, (req, res) => res.sendFile(path.join(ROOT, 'public', 'index.html')));

@@ -16,7 +16,17 @@ pnpm run dev          # 开发启动（端口取 DEPLOY_RUN_PORT，默认 7100�
 pnpm start            # 生产启动（NODE_ENV=production，数据目录 /tmp/web-flasher-data）
 ```
 
-环境变量见各文件头注释。关键：`ADMIN_PASSWORD`、`DEPLOY_RUN_PORT`、`DATA_DIR`、`PRESIGN_URL_TTL`、`DAILY_DOWNLOAD_MB`、`TRUST_PROXY`。
+环境变量见各文件头注释。关键：`ADMIN_PASSWORD`、`DEPLOY_RUN_PORT`、`DATA_DIR`、`PRESIGN_URL_TTL`、`DAILY_DOWNLOAD_MB`、`TRUST_PROXY`、`GLOBAL_REQ_PER_MIN`、`GLOBAL_DAILY_EGRESS_MB`。
+
+## 流量攻击防御（成本控制）
+
+- **per-IP 频控**（src/ratelimit.js，内存实现）：API+静态 120 次/分钟、登录 10 次/10 分钟、下载 30 文件/10 分钟、固件 200MB/天
+- **全局熔断器**（src/circuitbreaker.js，内存实现）：防多 IP 分布式攻击总量失控
+  - 全局请求速率闸 `GLOBAL_REQ_PER_MIN`（默认 1200/分钟），全局日出口字节闸 `GLOBAL_DAILY_EGRESS_MB`（默认 2048MB，仅源站出站）
+  - 熔断时"保核心、断大头"：模拟器产物 + 刷机下载链路 503，首页/小资源/管理端照常
+  - 自动恢复：速率闸随滑窗回落、字节闸跨日重置；熔断/恢复打 `[circuit]` 日志
+  - 管理端状态接口：`GET /api/admin/stats`（需登录），返回当前速率/当日出站/熔断状态
+- 预签名 URL 600s 短 TTL：泄露窗口小，刷对象存储流量成本高
 
 ## 代码结构
 
@@ -55,5 +65,5 @@ public/sim/      WASM 模拟器产物（Emscripten 编译的真实游戏代码�
 - [x] 预签名 URL 有效期过长（1h/24h）可被泄露后刷对象存储流量 → 已统一缩短为 600s（`PRESIGN_URL_TTL` 可调）
 
 ### 待办
-- [ ] **限流为单进程内存实现**：多实例扩容后各实例独立计数，限流阈值等效 ×N；重启计数清零。扩容前需引入共享存储（Redis 等）做分布式限流
+- [ ] **限流与熔断为单进程内存实现**：多实例扩容后各实例独立计数，阈值等效 ×N；重启计数清零。扩容前需引入共享存储（Redis 等）做分布式限流/熔断
 - [ ] **无 L3/L4 网络层防护**：SYN Flood 等攻击应用层无法防御，依赖部署平台侧的 WAF/CDN。上量前确认平台防护能力或接入 CDN
