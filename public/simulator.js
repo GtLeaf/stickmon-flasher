@@ -17,7 +17,7 @@
   function openPanel() {
     if (!loaded) {
       const iframe = document.createElement('iframe');
-      iframe.src = '/assets/sim/index.html?v=3';
+      iframe.src = '/assets/sim/index.html?v=4';
       iframe.className = 'sim-iframe';
       iframe.setAttribute('title', 'StickMon 模拟器');
       iframe.setAttribute('allow', 'autoplay');
