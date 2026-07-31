@@ -78,9 +78,15 @@ if [ "$WITH_EMSDK" = "1" ]; then
         bash "$PAR_DL" "$WASM_URL" "$WASM_CACHE" 16 || log "预取失败，回退 emsdk 自带下载（较慢）"
       fi
     fi
-    # node 版本随 emsdk 更新变化，从 manifest 取最高版本号（latest SDK 通常配最高版本 node；
-    # 即使预取版本不匹配也只是回退 emsdk 自带下载，无副作用）
-    NODE_VER=$(grep -oE 'node-v[0-9.]+-linux-x64' "$EMSDK_DIR/emsdk_manifest.json" | sort -V | tail -1 || true)
+    # node 版本以 manifest 中 releases SDK（linux 64bit）的 uses 依赖为准——
+    # 不能取 manifest 最高版本号（latest SDK 实际用的往往不是最高版）
+    NODE_VER=$(node -e "
+      const m=require('${EMSDK_DIR}/emsdk_manifest.json');
+      const s=m.sdks.find(x=>x.version==='releases-%releases-tag%'&&x.bitness===64&&x.os==='linux')
+            || m.sdks.find(x=>x.version==='releases-%releases-tag%'&&x.bitness===64);
+      const u=((s&&s.uses)||[]).find(u=>u.startsWith('node-'));
+      console.log(u?'node-v'+u.split('-')[1]+'-linux-x64':'');
+    " 2>/dev/null || true)
     NODE_CACHE="$EMSDK_DIR/downloads/${NODE_VER:-node-v22.16.0-linux-x64}.tar.xz"
     if [ ! -f "$NODE_CACHE" ] && [ -f "$PAR_DL" ]; then
       log "并行预取 node 运行时（$NODE_VER）"
