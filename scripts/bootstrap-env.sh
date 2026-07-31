@@ -67,7 +67,8 @@ if [ "$WITH_EMSDK" = "1" ]; then
     # 加速：storage.googleapis.com 单连接限速约 50KB/s，先用 par-dl.sh 分段并行预取
     # 大文件到 emsdk 缓存目录，再带 EMSDK_KEEP_DOWNLOADS=1 安装（否则缓存会被截断重下）。
     PAR_DL="$FLASHER_DIR/scripts/par-dl.sh"
-    HASH=$(grep -m1 -oE '[0-9a-f]{40}' "$EMSDK_DIR/emscripten-releases-tags.txt" || true)
+    # 新版 emsdk 用 JSON 清单：aliases.latest 指向版本号，releases[版本号] 是对应 commit hash
+    HASH=$(node -e "const t=require('${EMSDK_DIR}/emscripten-releases-tags.json');console.log(t.releases[t.aliases.latest])" 2>/dev/null || true)
     mkdir -p "$EMSDK_DIR/downloads"
     if [ -n "$HASH" ] && [ -f "$PAR_DL" ]; then
       WASM_URL="https://storage.googleapis.com/webassembly/emscripten-releases-builds/linux/${HASH}/wasm-binaries.tar.xz"
@@ -77,10 +78,13 @@ if [ "$WITH_EMSDK" = "1" ]; then
         bash "$PAR_DL" "$WASM_URL" "$WASM_CACHE" 16 || log "预取失败，回退 emsdk 自带下载（较慢）"
       fi
     fi
-    NODE_CACHE="$EMSDK_DIR/downloads/node-v20.18.0-linux-x64.tar.xz"
+    # node 版本随 emsdk 更新变化，从 manifest 取最高版本号（latest SDK 通常配最高版本 node；
+    # 即使预取版本不匹配也只是回退 emsdk 自带下载，无副作用）
+    NODE_VER=$(grep -oE 'node-v[0-9.]+-linux-x64' "$EMSDK_DIR/emsdk_manifest.json" | sort -V | tail -1 || true)
+    NODE_CACHE="$EMSDK_DIR/downloads/${NODE_VER:-node-v22.16.0-linux-x64}.tar.xz"
     if [ ! -f "$NODE_CACHE" ] && [ -f "$PAR_DL" ]; then
-      log "并行预取 node 运行时"
-      bash "$PAR_DL" "https://storage.googleapis.com/webassembly/emscripten-releases-builds/deps/node-v20.18.0-linux-x64.tar.xz" "$NODE_CACHE" 8 || true
+      log "并行预取 node 运行时（$NODE_VER）"
+      bash "$PAR_DL" "https://storage.googleapis.com/webassembly/emscripten-releases-builds/deps/${NODE_VER}.tar.xz" "$NODE_CACHE" 8 || true
     fi
     (cd "$EMSDK_DIR" && EMSDK_KEEP_DOWNLOADS=1 ./emsdk install latest && ./emsdk activate latest)
     log "emsdk 安装完成"
