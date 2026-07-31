@@ -114,10 +114,21 @@ async function bootstrap() {
   });
 
   // ---- 静态资源（页面本身，轻量，走通用频控）----
-  // 模拟器产物（sim/）迭代频繁且 URL 固定，用协商缓存（ETag 304）保证改后立即可见；
+  // 模拟器产物（sim/）已做缓存确定化（scripts/hash-sim-assets.js）：
+  //   内容哈希资产（name.<10hex>.ext）→ 一年强缓存 + immutable，浏览器与 CDN 确定性命中；
+  //   index.html 入口 → no-cache 协商缓存（ETag 304），保证新构建发布后立即可见。
   // 其余资源仍用 1h 强缓存，靠 ?v= 查询串换版本。
   // 全部静态资源计入全局出口字节；模拟器产物（2.1MB 大头）熔断时优先 503。
-  app.use('/assets/sim', circuit.heavyGuard, apiLimiter, circuit.egressMeter, express.static(path.join(ROOT, 'public', 'sim'), { maxAge: 0 }));
+  const SIM_HASHED_RE = /\.[0-9a-f]{10}\.[^.]+$/;
+  app.use('/assets/sim', circuit.heavyGuard, apiLimiter, circuit.egressMeter, express.static(path.join(ROOT, 'public', 'sim'), {
+    setHeaders: (res, filePath) => {
+      if (SIM_HASHED_RE.test(filePath)) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    },
+  }));
   app.use('/assets', apiLimiter, circuit.egressMeter, express.static(path.join(ROOT, 'public'), { maxAge: '1h' }));
 
   // ---- API ----

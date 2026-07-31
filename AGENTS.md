@@ -37,19 +37,26 @@ src/auth.js      管理员登录（Cookie Session）、密码初始化
 src/ratelimit.js 滑动窗口限流（API/登录/下载）+ 每日下载字节配额
 src/routes.js    全部 API 路由（公开 + 管理）
 src/storage.js   对象存储封装：上传/签名 URL/删除/DB 备份恢复
-src/online.js    在线人数统计（心跳，内存）
+src/online.js    在线人数统计（30s 心跳 / 90s 离线 TTL，内存）
 public/          前端页面（index 刷机页 / admin 管理页）
-public/sim/      WASM 模拟器产物（Emscripten 编译的真实游戏代码，独立分支构建）
+public/sim/      WASM 模拟器产物（Emscripten 编译的真实游戏代码，独立分支构建；内容哈希命名）
+scripts/hash-sim-assets.js  模拟器资源哈希化脚本（构建拷贝后必跑）
 ```
 
 ## WASM 模拟器
 
 - 源码在 StickMon 仓库 `web-simulator` 分支：`src/platform/web/`（WebPlatform 实现全部 12 个平台接口）+ `tools/build_web.sh`（Emscripten 构建）
-- 构建产物（stickmon.js/wasm/data + index.html）拷贝到 `public/sim/`，通过 `/assets/sim/` 访问
+- 构建产物经**内容哈希化**后部署到 `public/sim/`（`stickmon.<md5前10位>.js/wasm/data`、`device-body.<hash>.webp`），通过 `/assets/sim/` 访问；`sim/index.html` 中的引用由脚本自动改写（SIM_ASSETS 清单 + locateFile 映射），**禁止手改哈希清单**
+- 缓存策略（server.js `/assets/sim` setHeaders）：哈希资产 `public, max-age=1年, immutable`（浏览器/CDN 确定性命中）；`index.html` `no-cache`（ETag 304 协商，发布立即可见）
 - 首页入口按钮手风琴展开，iframe 懒加载隔离 Emscripten Module 全局
 - **X-Frame-Options 为 SAMEORIGIN**（iframe 需要），禁止改回 DENY
 - 存档存浏览器 localStorage（`stickmon_` 前缀），与设备 NVS 无关
-- 重新构建：StickMon 仓库执行 `source emsdk_env.sh && tools/build_web.sh`，拷贝 `web/stickmon.*` 与 `web/index.html` 覆盖本目录
+- **Web 端与真机行为差异**：B 键长按在 Web 构建下被整体忽略（`GameEngine::processInput` 的 `__EMSCRIPTEN__` 分支）；真机主场景长按 B 进深睡，Web 无深睡概念且该路径曾坠入死循环卡死页面。`enterDeepSleep()` 在 Web 下存档后直接返回作为兜底
+- 重新构建流程：
+  1. StickMon 仓库执行 `source emsdk_env.sh && tools/build_web.sh`
+  2. 拷贝产物：`cp web/stickmon.{js,wasm,data} /workspace/projects/public/sim/`（index.html 有改动时也拷贝）
+  3. **必须执行** `node scripts/hash-sim-assets.js`（哈希化 + 引用改写，幂等）
+  4. `device-body.webp` 仅面板图变更时拷贝，脚本会沿用已有哈希版
 
 ## 开发规范
 

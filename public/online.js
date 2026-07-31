@@ -1,5 +1,5 @@
 /**
- * 实时在线数：生成持久 clientId，每 15s 心跳一次，
+ * 实时在线数：生成持久 clientId，每 30s 心跳一次，
  * 把返回的在线数写入页面上所有 .online-count 元素。
  */
 (function () {
@@ -32,5 +32,5 @@
   }
 
   beat();
-  setInterval(beat, 15000);
+  setInterval(beat, 30000);
 })();
