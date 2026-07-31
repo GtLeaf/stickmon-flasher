@@ -41,6 +41,8 @@ src/online.js    在线人数统计（30s 心跳 / 90s 离线 TTL，内存）
 public/          前端页面（index 刷机页 / admin 管理页）
 public/sim/      WASM 模拟器产物（Emscripten 编译的真实游戏代码，独立分支构建；内容哈希命名）
 scripts/hash-sim-assets.js  模拟器资源哈希化脚本（构建拷贝后必跑）
+scripts/bootstrap-env.sh    全新沙箱环境一键重建（仓库克隆/依赖/可选 emsdk）
+scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限速，emsdk 预取用）
 ```
 
 ## WASM 模拟器
@@ -56,15 +58,40 @@ scripts/hash-sim-assets.js  模拟器资源哈希化脚本（构建拷贝后必�
 - 环境位置（沙箱 /tmp 会被清空，一律放 /workspace 持久区）：
   - StickMon 仓库：`/workspace/StickMon`（web-simulator 分支），remote 为 GitHub 私有库，凭证在 `/workspace/ssh/.git-credentials`（600 权限）；若 /root/.gitconfig 被清，执行 `git config --global credential.helper 'store --file=/workspace/ssh/.git-credentials'` 恢复
   - emsdk：`/workspace/emsdk`（`tools/release_web.sh` 默认读这里，可用 `EMSDK` 环境变量覆盖）
-  - emsdk 重装加速：storage.googleapis.com 单连接限速约 50KB/s，用 `/workspace/ssh/par-dl.sh` 分段并行下载（node 依赖包 + `linux/<hash>/wasm-binaries.tar.xz`，md5 对照响应头 `x-goog-hash` 校验），产物按 `<hash>-wasm-binaries.tar.xz` 命名放进 `downloads/`，再执行 `EMSDK_KEEP_DOWNLOADS=1 ./emsdk install latest && ./emsdk activate latest`（不加 KEEP 会清空缓存文件重下）
+  - emsdk 重装加速：`scripts/bootstrap-env.sh --with-emsdk` 已内置（storage.googleapis.com 单连接限速约 50KB/s，用 `scripts/par-dl.sh` 分段并行预取 node 包 + `linux/<hash>/wasm-binaries.tar.xz` 放进 `downloads/`，再 `EMSDK_KEEP_DOWNLOADS=1 ./emsdk install latest && ./emsdk activate latest`——不加 KEEP 会截断缓存文件重下）
   - flasher 路径默认 `/workspace/projects`，可用 `FLASHER` 环境变量覆盖
 - 手动流程（仅调试时用）：StickMon 仓库 `source /workspace/emsdk/emsdk_env.sh && tools/build_web.sh` → `cp web/stickmon.{js,wasm,data} web/index.html /workspace/projects/public/sim/` → **必须执行** `node scripts/hash-sim-assets.js`（幂等）
+
+## 灾备与迁移（沙箱容量切换/全新沙箱）
+
+**资产副本矩阵**（沙箱本地盘随时可能清空，一切资产必须有沙箱外副本）：
+
+| 资产 | 副本位置 | 恢复方式 |
+|------|----------|----------|
+| flasher 代码 | GitHub 私有库 `GtLeaf/stickmon-flasher`（main） | git clone |
+| 模拟器源码 | GitHub 私有库 `GtLeaf/StickMon`（web-simulator 分支） | git clone |
+| SQLite 数据库 | 对象存储 `stickmon-flasher/db/`（留 5 份） | 服务启动自动恢复 |
+| 轮播图/固件文件 | 对象存储 `stickmon-flasher/slides|firmware/` | 无需恢复（DB 引用 key） |
+| Git 凭证 | `/workspace/ssh/.git-credentials`（600，**需人工备份**，沙箱外另存） | 重建后 bootstrap 读取 |
+| emsdk | `/workspace/emsdk`（可从零重装） | `bootstrap-env.sh --with-emsdk` |
+
+**容量切换/全新沙箱恢复顺序**：
+1. 放好 `/workspace/ssh/.git-credentials`（唯一无法自动化的资产）
+2. `git clone https://github.com/GtLeaf/stickmon-flasher.git /workspace/projects && cd /workspace/projects`
+3. `bash scripts/bootstrap-env.sh`（克隆双仓库 + pnpm install；加 `--with-emsdk` 一并重建模拟器编译链）
+4. `pnpm run dev` 启动——本地无数据库时自动从对象存储恢复最新快照，无需手工干预
+
+**DB 备份机制**（src/storage.js）：
+- 每次写操作后经 `maybeBackup` 调度（2s 防抖）触发 `doBackup`
+- 备份前执行 `PRAGMA wal_checkpoint(TRUNCATE)`：WAL 合并进主文件，**备份是自包含单文件快照**（不再上传 WAL/SHM——SDK 上传自动加随机后缀，WAL key 恢复时无法配对，历史遗留孤儿文件已被清理逻辑扫除）
+- `restoreDb` 仅当本地库**不存在或为空**时才从对象存储恢复（返回 `restored`/`local`/`empty`）；本地有库时一律以本地为准，防止陈旧远端覆盖较新本地。如需强制回滚到远端快照：停服后删除 `data/flasher.db*` 再启动
+- 留 5 份，按文件名时间戳倒序取最新
 
 ## 开发规范
 
 - 文件下载一律 302 到对象存储预签名 URL，服务器不代理文件字节流
 - 预签名 URL 有效期统一由 `src/storage.js` 的 `PRESIGN_TTL` 控制（默认 600s），禁止在调用处硬编码有效期
-- 数据库写入后必须调 `maybeBackup(ctx)` 调度备份
+- 数据库写入后必须调 `maybeBackup(ctx)` 调度备份（备份即自包含快照，勿改回 WAL 分体备份）
 - 数据库不存签名 URL，只存对象 key，渲染时动态签名
 - 管理端上传图片（轮播 / 固件封面）在 admin.html 浏览器端压缩为 WebP（轮播 ≤1600px、封面 ≤800px，q0.82）后再提交，服务端无需图像依赖；存量轮播已于 2026-07-31 迁移 WebP
 

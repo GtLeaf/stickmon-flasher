@@ -150,69 +150,66 @@ async function listDbBackups() {
     const name = k.Key ? k.Key.split('/').pop() : k.split('/').pop();
     return name.endsWith('.db') && !name.endsWith('.db-wal') && !name.endsWith('.db-shm');
   });
-  // listFiles 返回的 key 格式可能是 string 或 { Key, LastModified }，做兼容
-  return dbFiles.map((k) => typeof k === 'string' ? { key: k } : { key: k.Key }).sort((a, b) =>
-    (b.LastModified || 0) - (a.LastModified || 0)
-  );
+  // listFiles 返回的 key 格式可能是 string 或 { Key }，做兼容。
+  // SDK 不返回 LastModified，按文件名中的时间戳（flasher_<ts>.db）倒序。
+  const tsOf = (key) => {
+    const m = /flasher_(\d{10,})/.exec(key);
+    return m ? Number(m[1]) : 0;
+  };
+  return dbFiles
+    .map((k) => ({ key: typeof k === 'string' ? k : k.Key }))
+    .sort((a, b) => tsOf(b.key) - tsOf(a.key));
 }
 
-/** 从对象存储恢复数据库到本地路径（不存在则返回 false） */
+/**
+ * 从对象存储恢复数据库到本地路径。
+ * 返回 'restored'（已恢复）| 'local'（本地已有库，跳过）| 'empty'（无备份/失败）。
+ * 仅在本地库不存在或为空时才覆盖——备份用于"本地数据丢失"场景（新沙箱/数据卷清空），
+ * 正常运行中以本地库为准，避免陈旧的远端备份覆盖较新的本地数据。
+ */
 async function restoreDb(localPath) {
+  if (fs.existsSync(localPath) && fs.statSync(localPath).size > 0) {
+    return 'local';
+  }
   const storage = getStorage();
   try {
     const backups = await listDbBackups();
-    if (!backups.length) return false;
+    if (!backups.length) return 'empty';
     const latestKey = backups[0].key;
     const latestFullKey = latestKey.startsWith(STORAGE_PREFIX) ? latestKey : withPrefix(latestKey);
-    // 提取 UUID 前缀，用于匹配 wal/shm
-    const latestName = latestFullKey.split('/').pop();
-    const uuidPrefix = latestName.replace('.db', '').replace(/^flasher_?/, '');
-    const basePrefix = withPrefix(DB_BACKUP_PREFIX);
-    const keyWithoutPrefix = latestFullKey.startsWith(STORAGE_PREFIX)
-      ? latestFullKey.slice(STORAGE_PREFIX.length)
-      : latestFullKey;
-    const dirPart = keyWithoutPrefix.slice(0, keyWithoutPrefix.lastIndexOf('/') + 1);
 
-    // 读取主 db 文件
+    // 读取主 db 文件（新格式备份已 checkpoint，主文件即完整快照）
     const buf = await storage.readFile({ fileKey: latestFullKey });
     fs.mkdirSync(path.dirname(localPath), { recursive: true });
     fs.writeFileSync(localPath, buf);
-
-    // 尝试读取 WAL / SHM（文件名带相同的 UUID 前缀）
-    for (const [suffix, targetSuffix] of [['.db-wal', '-wal'], ['.db-shm', '-shm']]) {
-      try {
-        // WAL/SHM 的 key 规律：db/flasher_<uuid>.db-wal
-        const walName = latestName.replace('.db', suffix);
-        const walKey = withPrefix(DB_BACKUP_PREFIX + walName);
-        const walBuf = await storage.readFile({ fileKey: walKey });
-        fs.writeFileSync(localPath + targetSuffix, walBuf);
-      } catch { /* 忽略，不影响启动 */ }
+    // 清掉可能残留的跨代 WAL/SHM，防止与恢复快照错配
+    for (const suffix of ['-wal', '-shm']) {
+      try { fs.rmSync(localPath + suffix, { force: true }); } catch { /* 忽略 */ }
     }
     console.log(`[storage] 数据库已从对象存储恢复（${buf.length} 字节）`);
-    return true;
+    return 'restored';
   } catch (e) {
     console.warn('[storage] 恢复数据库失败，将使用空库启动:', e.message);
-    return false;
+    return 'empty';
   }
 }
 
-/** 删除旧的数据库备份，保留最新的 MAX_DB_BACKUPS 个 */
+/** 删除旧备份：保留最新 MAX_DB_BACKUPS 个主 .db，其余（含旧格式遗留的 wal/shm 孤儿文件）全部清除 */
 async function cleanupOldBackups() {
   const storage = getStorage();
   try {
-    const backups = await listDbBackups();
-    if (backups.length <= MAX_DB_BACKUPS) return;
-    const toDelete = backups.slice(MAX_DB_BACKUPS);
-    for (const b of toDelete) {
-      const key = b.key.startsWith(STORAGE_PREFIX) ? b.key : withPrefix(b.key);
-      const name = key.split('/').pop();
-      const uuidPart = name.replace('.db', '').replace(/^flasher_?/, '');
-      await storage.deleteFile({ fileKey: key }).catch(() => {});
-      // 同时删除对应的 wal/shm
-      for (const suffix of ['.db-wal', '.db-shm']) {
-        const walName = name.replace('.db', suffix);
-        const walKey = withPrefix(DB_BACKUP_PREFIX + walName);
-        await storage.deleteFile({ fileKey: walKey }).catch(() => {});
+    const result = await storage.listFiles({ prefix: withPrefix(DB_BACKUP_PREFIX), maxKeys: 200 });
+    const allKeys = result.keys.map((k) => (typeof k === 'string' ? k : k.Key));
+    const backups = await listDbBackups(); // 已按文件名时间戳倒序
+    const keep = new Set(
+      backups.slice(0, MAX_DB_BACKUPS).map((b) =>
+        b.key.startsWith(STORAGE_PREFIX) ? b.key : withPrefix(b.key)
+      )
+    );
+    for (const key of allKeys) {
+      const full = key.startsWith(STORAGE_PREFIX) ? key : withPrefix(key);
+      if (!keep.has(full)) {
+        await storage.deleteFile({ fileKey: full }).catch(() => {});
       }
     }
   } catch (e) {
@@ -241,29 +238,29 @@ function scheduleBackup(localPath, delayMs = 2000) {
 
 async function doBackup(localPath) {
   const storage = getStorage();
+  // WAL 模式下近期写入都在 -wal 文件里，主 .db 可能只是 4096 字节空壳。
+  // 先做 TRUNCATE checkpoint：把 WAL 合并进主文件并清空 WAL，
+  // 使主 .db 成为完整自包含快照（单文件即可恢复，无需配对 WAL/SHM——
+  // SDK 上传会自动给文件名加随机后缀，WAL/SHM 的 key 恢复时无法配对，备份它们没有意义）。
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    const ck = new DatabaseSync(localPath);
+    ck.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    ck.close();
+  } catch (e) {
+    console.warn('[storage] 备份前 checkpoint 失败，按原样备份主文件:', e.message);
+  }
   // 备份主 db 文件（使用时间戳确保唯一性，同时便于恢复时找最新的）
   const timestamp = Date.now();
   const mainName = `flasher_${timestamp}.db`;
   const buf = fs.readFileSync(localPath);
-  const mainKey = await storage.uploadFile({
+  await storage.uploadFile({
     fileContent: buf,
     fileName: withPrefix(DB_BACKUP_PREFIX + mainName),
     contentType: 'application/octet-stream',
   });
-  // 备份 WAL / SHM（如果存在）
-  for (const [suffix, fileSuffix] of [['-wal', '.db-wal'], ['-shm', '.db-shm']]) {
-    const p = localPath + suffix;
-    if (fs.existsSync(p)) {
-      const wbuf = fs.readFileSync(p);
-      const walName = `flasher_${timestamp}${fileSuffix}`;
-      await storage.uploadFile({
-        fileContent: wbuf,
-        fileName: withPrefix(DB_BACKUP_PREFIX + walName),
-        contentType: 'application/octet-stream',
-      }).catch(() => {});
-    }
-  }
   console.log(`[storage] 数据库已备份到对象存储（${buf.length} 字节，时间戳 ${timestamp}）`);
+  await cleanupOldBackups();
 }
 
 module.exports = {

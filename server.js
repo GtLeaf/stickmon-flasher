@@ -41,13 +41,14 @@ for (const d of ['firmware', 'tmp', 'images', 'slides']) {
 async function bootstrap() {
   const dbPath = path.join(DATA_DIR, 'flasher.db');
 
-  // 对象存储可用时，启动时从 OSS 恢复数据库
+  // 对象存储可用且本地库缺失时，启动时从 OSS 恢复数据库
   const useStorage = storage.isAvailable();
   if (useStorage) {
-    console.log('[storage] 对象存储可用，尝试恢复数据库...');
-    const restored = await storage.restoreDb(dbPath);
-    if (restored) {
-      console.log('[storage] 数据库已从对象存储恢复');
+    const result = await storage.restoreDb(dbPath);
+    if (result === 'restored') {
+      console.log('[storage] 本地库缺失，已从对象存储恢复数据库');
+    } else if (result === 'local') {
+      console.log('[storage] 本地数据库存在，跳过对象存储恢复');
     } else {
       console.log('[storage] 无历史备份，使用空库启动');
     }
