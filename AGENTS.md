@@ -70,7 +70,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 |------|----------|----------|
 | flasher 代码 | GitHub 私有库 `GtLeaf/stickmon-flasher`（main） | git clone |
 | 模拟器源码 | GitHub 私有库 `GtLeaf/StickMon`（web-simulator 分支） | git clone |
-| SQLite 数据库 | 对象存储 `stickmon-flasher/db/`（留 5 份） | 服务启动自动恢复 |
+| SQLite 数据库 | 对象存储 `stickmon-flasher/db/`（留 5 份）；另在 `backups/flasher.db` 随 main 分支入库一份快照（sessions 已清空，git 历史即版本链） | 服务启动自动恢复（对象存储）；或从 git 取 `backups/flasher.db` 放回 `data/` |
 | 轮播图/固件文件 | 对象存储 `stickmon-flasher/slides|firmware/` | 无需恢复（DB 引用 key） |
 | Git 凭证 | `/workspace/ssh/.git-credentials`（600，**需人工备份**，沙箱外另存） | 重建后 bootstrap 读取 |
 | emsdk | `/workspace/emsdk`（可从零重装） | `bootstrap-env.sh --with-emsdk` |
