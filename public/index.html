@@ -36,11 +36,11 @@
     当前页面不是 HTTPS 访问，浏览器会禁止串口连接。请通过 https:// 域名访问本站。
   </div>
 
-  <!-- 轮播图 -->
-  <div id="carousel" class="carousel hidden">
+  <!-- 轮播图：容器首屏即占位渲染（固定高度，防止 slides 加载后内容下跳）；无数据时 JS 再隐藏 -->
+  <div id="carousel" class="carousel">
     <div class="track" id="carousel-track"></div>
-    <button class="car-btn prev" id="car-prev" aria-label="上一张">‹</button>
-    <button class="car-btn next" id="car-next" aria-label="下一张">›</button>
+    <button class="car-btn prev hidden" id="car-prev" aria-label="上一张">‹</button>
+    <button class="car-btn next hidden" id="car-next" aria-label="下一张">›</button>
     <div class="dots" id="carousel-dots"></div>
   </div>
 
@@ -325,8 +325,7 @@ async function skipToConfirm(dlg) {
   const dotsEl = document.getElementById('carousel-dots');
   try {
     const { slides } = await (await fetch('/api/slides')).json();
-    if (!slides.length) return;
-    box.classList.remove('hidden');
+    if (!slides.length) { box.classList.add('hidden'); return; }
 
     slides.forEach((s, i) => {
       const img = document.createElement('img');
@@ -359,12 +358,12 @@ async function skipToConfirm(dlg) {
     document.getElementById('car-next').onclick = () => go(cur + 1, true);
     box.addEventListener('mouseenter', () => clearInterval(timer));
     box.addEventListener('mouseleave', restart);
-    if (slides.length <= 1) {
-      document.getElementById('car-prev').style.display = 'none';
-      document.getElementById('car-next').style.display = 'none';
+    if (slides.length > 1) {
+      document.getElementById('car-prev').classList.remove('hidden');
+      document.getElementById('car-next').classList.remove('hidden');
     }
     render(); restart();
-  } catch { /* 轮播加载失败不影响刷机功能 */ }
+  } catch { box.classList.add('hidden'); /* 轮播加载失败隐藏占位，不影响刷机功能 */ }
 })();
 </script>
 <script src="/assets/simulator.js?v=5"></script>
