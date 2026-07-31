@@ -83,7 +83,7 @@ body {
 .carousel {
   position: relative; overflow: hidden;
   border: 2px solid var(--line); margin-bottom: 28px;
-  aspect-ratio: 21 / 9; background: var(--panel-2);
+  height: 320px; background: var(--panel-2);
 }
 .carousel .track {
   display: flex; height: 100%;
@@ -203,6 +203,7 @@ footer { margin-top: 40px; text-align: center; color: var(--dim); font-size: 12p
 
 @media (max-width: 640px) {
   .file-row { grid-template-columns: 1fr; gap: 4px; }
+  .carousel { height: 180px; }
 }
 
 /* ---- 串口调试弹窗 ---- */
