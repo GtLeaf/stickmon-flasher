@@ -52,11 +52,13 @@ scripts/hash-sim-assets.js  模拟器资源哈希化脚本（构建拷贝后必�
 - **X-Frame-Options 为 SAMEORIGIN**（iframe 需要），禁止改回 DENY
 - 存档存浏览器 localStorage（`stickmon_` 前缀），与设备 NVS 无关
 - **Web 端与真机行为差异**：B 键长按在 Web 构建下被整体忽略（`GameEngine::processInput` 的 `__EMSCRIPTEN__` 分支）；真机主场景长按 B 进深睡，Web 无深睡概念且该路径曾坠入死循环卡死页面。`enterDeepSleep()` 在 Web 下存档后直接返回作为兜底
-- 重新构建流程：
-  1. StickMon 仓库执行 `source emsdk_env.sh && tools/build_web.sh`
-  2. 拷贝产物：`cp web/stickmon.{js,wasm,data} /workspace/projects/public/sim/`（index.html 有改动时也拷贝）
-  3. **必须执行** `node scripts/hash-sim-assets.js`（哈希化 + 引用改写，幂等）
-  4. `device-body.webp` 仅面板图变更时拷贝，脚本会沿用已有哈希版
+- **一键发布（标准流程）**：StickMon 仓库执行 `tools/release_web.sh`（构建 → 拷贝产物 → 哈希化，一条命令；静态文件即时生效，无需重启服务）。`web/index.html` 是模拟器页面唯一编辑源，禁止直接改 flasher 侧 `public/sim/index.html`
+- 环境位置（沙箱 /tmp 会被清空，一律放 /workspace 持久区）：
+  - StickMon 仓库：`/workspace/StickMon`（web-simulator 分支），remote 为 GitHub 私有库，凭证在 `/workspace/ssh/.git-credentials`（600 权限）；若 /root/.gitconfig 被清，执行 `git config --global credential.helper 'store --file=/workspace/ssh/.git-credentials'` 恢复
+  - emsdk：`/workspace/emsdk`（`tools/release_web.sh` 默认读这里，可用 `EMSDK` 环境变量覆盖）
+  - emsdk 重装加速：storage.googleapis.com 单连接限速约 50KB/s，用 `/workspace/ssh/par-dl.sh` 分段并行下载（node 依赖包 + `linux/<hash>/wasm-binaries.tar.xz`，md5 对照响应头 `x-goog-hash` 校验），产物按 `<hash>-wasm-binaries.tar.xz` 命名放进 `downloads/`，再执行 `EMSDK_KEEP_DOWNLOADS=1 ./emsdk install latest && ./emsdk activate latest`（不加 KEEP 会清空缓存文件重下）
+  - flasher 路径默认 `/workspace/projects`，可用 `FLASHER` 环境变量覆盖
+- 手动流程（仅调试时用）：StickMon 仓库 `source /workspace/emsdk/emsdk_env.sh && tools/build_web.sh` → `cp web/stickmon.{js,wasm,data} web/index.html /workspace/projects/public/sim/` → **必须执行** `node scripts/hash-sim-assets.js`（幂等）
 
 ## 开发规范
 

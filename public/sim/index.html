@@ -158,8 +158,10 @@ document.addEventListener('keyup', (e) => {
 // ── Emscripten Module config ─────────────────────────────────────────
 // 哈希资产清单（scripts/hash-sim-assets.js 自动生成，请勿手改）
 var SIM_ASSETS = {"stickmon.wasm":"stickmon.5d71829129.wasm","stickmon.data":"stickmon.fddc0b39d5.data"};
+
 var Module = {
   canvas: document.getElementById('stickmon-canvas'),
+  // 部署到 flasher 时由 scripts/hash-sim-assets.js 自动改写为内容哈希清单映射，请勿手改
   locateFile: function(path) { return SIM_ASSETS[path] || path; },
   onRuntimeInitialized: function() {
     document.getElementById('loading').classList.add('done');
@@ -171,7 +173,7 @@ var Module = {
   printErr: function(text) { console.warn('[StickMon]', text); },
 };
 </script>
-<script src="stickmon.b6bc301917.js"></script>
+<script src="stickmon.dbf646ad26.js"></script>
 
 </body>
 </html>
