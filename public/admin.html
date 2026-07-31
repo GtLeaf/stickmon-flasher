@@ -221,6 +221,25 @@ function handleDroppedFiles(files) {
   });
 })();
 
+// 上传前压缩图片：缩到 maxWidth 以内 + WebP q0.82，省流量也避免触发 5MB 限制。
+// 压缩失败或反而更大时回退原文件（不影响上传流程）。
+async function compressImage(file, maxWidth) {
+  try {
+    if (!/^image\//.test(file.type)) return file;
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, maxWidth / bmp.width);
+    const w = Math.max(1, Math.round(bmp.width * scale));
+    const h = Math.max(1, Math.round(bmp.height * scale));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    c.getContext('2d').drawImage(bmp, 0, 0, w, h);
+    bmp.close();
+    const blob = await new Promise((r) => c.toBlob(r, 'image/webp', 0.82));
+    if (!blob || blob.type !== 'image/webp' || blob.size >= file.size) return file;
+    return new File([blob], file.name.replace(/\.\w+$/, '') + '.webp', { type: 'image/webp' });
+  } catch { return file; }
+}
+
 async function doUpload() {
   const msg = document.getElementById('upload-msg');
   const btn = document.getElementById('upload-btn');
@@ -234,7 +253,7 @@ async function doUpload() {
     if (f) fd.append(key, f);
   }
   const img = document.getElementById('f-image').files[0];
-  if (img) fd.append('image', img);
+  if (img) fd.append('image', await compressImage(img, 800));
 
   btn.disabled = true; btn.textContent = '上传中…';
   try {
@@ -351,9 +370,10 @@ async function doSlideUpload() {
   const input = document.getElementById('slide-files');
   msg.className = 'msg'; msg.textContent = '';
   if (!input.files.length) { msg.className = 'msg err'; msg.textContent = '请先选择图片'; return; }
+  btn.disabled = true; btn.textContent = '压缩中…';
   const fd = new FormData();
-  for (const f of input.files) fd.append('images', f);
-  btn.disabled = true; btn.textContent = '上传中…';
+  for (const f of input.files) fd.append('images', await compressImage(f, 1600));
+  btn.textContent = '上传中…';
   try {
     const res = await fetch('/api/admin/slides', { method: 'POST', headers: H, body: fd });
     const data = await res.json();
