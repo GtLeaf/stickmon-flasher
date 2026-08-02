@@ -98,6 +98,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 - 数据库不存签名 URL，只存对象 key，渲染时动态签名
 - 管理端上传图片（轮播 / 固件封面 / 广告二维码）在 admin.html 浏览器端压缩为 WebP（轮播 ≤1600px、封面 ≤800px q0.82、二维码 ≤600px q0.9 保扫码识别率）后再提交，服务端无需图像依赖；存量轮播已于 2026-07-31 迁移 WebP
 - 侧边广告位（ads 表 + `/api/ads` 公开 + `/api/admin/ads` 管理）：fixed 悬浮主页两侧，仅 ≥1400px 宽屏显示；每侧最多 2 条（公开接口按 sort 截断）；访客点 × 关闭按广告 id 存 localStorage（`stickmon_ads_closed`），新广告 id 会重新显示；广告图对象存储 `ads/` 前缀；编辑不支持换图（删除重传）
+- 窄屏（<1400px）广告形态由 settings 表 `mobile_ad_style` 控制（both/inline/bar/none，默认 both，管理端"窄屏展示形态"下拉 + `PUT /api/admin/settings/mobile-ad-style`）：inline=footer 上方内嵌卡片（展示全部启用广告、不参与关闭记忆）；bar=底部悬浮条（仅第一条未关闭广告、per-id 关闭记忆、body 加 `.ma-bar-on` 占位）；`/api/ads` 响应带 `mobileStyle` 字段，前端三形态断点互斥（≥1400px 窄屏形态 `display:none !important`）
 
 ## 已知风险与待办（2026-07-28 评审）
 

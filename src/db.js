@@ -118,6 +118,7 @@ module.exports = {
   updateFirmwareMeta, deleteFirmware, bumpDownloads, suggestNextVersion,
   listSlides, insertSlide, getSlide, deleteSlide, swapSlideOrder,
   listAds, listEnabledAds, insertAd, getAd, updateAdMeta, deleteAd,
+  getSetting, setSetting,
 };
 
 // ---------- 首页轮播图 ----------
@@ -151,6 +152,18 @@ function swapSlideOrder(db, id, dir) {
   db.prepare('UPDATE slides SET sort = ? WHERE id = ?').run(neighbor.sort, cur.id);
   db.prepare('UPDATE slides SET sort = ? WHERE id = ?').run(cur.sort, neighbor.id);
   return true;
+}
+
+// ---------- 通用设置项（settings 表） ----------
+
+function getSetting(db, key) {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  return row ? row.value : null;
+}
+
+function setSetting(db, key, value) {
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(key, value);
 }
 
 // ---------- 侧边广告位（二维码） ----------

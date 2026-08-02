@@ -306,8 +306,17 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     return { title, note, link, side };
   }
 
-  /** 广告列表（公开）：仅启用的，每侧最多 MAX_ADS_PER_SIDE 条，带签名 URL */
+  /** 移动端广告形态设置键与合法取值 */
+  const MOBILE_AD_STYLE_KEY = 'mobile_ad_style';
+  const MOBILE_AD_STYLES = new Set(['both', 'inline', 'bar', 'none']);
+  const getMobileAdStyle = () => {
+    const v = store.getSetting(db, MOBILE_AD_STYLE_KEY);
+    return MOBILE_AD_STYLES.has(v) ? v : 'both';
+  };
+
+  /** 广告列表（公开）：仅启用的，每侧最多 MAX_ADS_PER_SIDE 条，带签名 URL；mobileStyle 供窄屏形态渲染 */
   app.get('/api/ads', apiLimiter, async (req, res) => {
+    const mobileStyle = getMobileAdStyle();
     const ads = store.listEnabledAds(db);
     const pick = [];
     for (const side of AD_SIDES) {
@@ -322,14 +331,26 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
           return null;
         }
       }));
-      return res.json({ ads: items.filter(Boolean) });
+      return res.json({ ads: items.filter(Boolean), mobileStyle });
     }
     res.json({
       ads: pick.map((a) => ({
         id: a.id, title: a.title, note: a.note, link: a.link, side: a.side,
         url: `/api/ads/${a.id}/image`,
       })),
+      mobileStyle,
     });
+  });
+
+  /** 设置移动端广告形态（管理员）：{ style: 'both' | 'inline' | 'bar' | 'none' } */
+  app.put('/api/admin/settings/mobile-ad-style', requireAdmin, (req, res) => {
+    const style = String((req.body && req.body.style) || '');
+    if (!MOBILE_AD_STYLES.has(style)) {
+      return res.status(400).json({ error: 'style 必须为 both / inline / bar / none' });
+    }
+    store.setSetting(db, MOBILE_AD_STYLE_KEY, style);
+    maybeBackup(ctx);
+    res.json({ ok: true, mobileStyle: style });
   });
 
   /** 广告图片（公开）—— 本地模式兜底 */

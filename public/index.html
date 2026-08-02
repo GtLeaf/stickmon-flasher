@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>StickMon 刷机站</title>
-<link rel="stylesheet" href="/assets/style.css?v=5">
+<link rel="stylesheet" href="/assets/style.css?v=6">
 <script type="module"
   src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
 </head>
@@ -68,6 +68,9 @@
   <div id="list" class="grid"></div>
   <div id="empty" class="banner hidden">还没有发布任何固件版本。</div>
 
+  <!-- 窄屏内嵌广告卡片（仅 <1400px 显示，位于内容区底部；JS 有数据时才显示） -->
+  <div id="mobile-ad-inline" class="ma-inline hidden"></div>
+
   <footer>
     STICKMON FLASHER · WebSerial / esptool-js · 刷机过程全程在本地浏览器完成
   </footer>
@@ -91,6 +94,9 @@
   <!-- 侧边广告位（fixed 悬浮于页面两侧，仅宽屏可见；JS 有数据时才显示） -->
   <div class="side-ad side-ad-left hidden" id="side-ad-left"></div>
   <div class="side-ad side-ad-right hidden" id="side-ad-right"></div>
+
+  <!-- 窄屏底部悬浮广告条（仅 <1400px 显示，可关闭并记忆；JS 有数据时才显示） -->
+  <div id="mobile-ad-bar" class="ma-bar hidden"></div>
 </div>
 
 <script src="/assets/flasher-i18n.js?v=2"></script>
@@ -370,15 +376,39 @@ async function skipToConfirm(dlg) {
   } catch { box.classList.add('hidden'); /* 轮播加载失败隐藏占位，不影响刷机功能 */ }
 })();
 
-// ---- 侧边广告位 ----
-// 关闭状态存 localStorage（按广告 id 记忆，新广告或换图后重新显示）
+// ---- 广告位（宽屏两侧悬浮 / 窄屏内嵌卡片 + 底部悬浮条，由管理端 mobileStyle 配置） ----
+// 打扰形态（侧边卡片、悬浮条）的关闭状态按广告 id 存 localStorage，新广告会重新显示；
+// 内嵌卡片属内容展示，不参与关闭记忆。
 (async function initAds() {
   const CLOSED_KEY = 'stickmon_ads_closed';
   const getClosed = () => { try { return JSON.parse(localStorage.getItem(CLOSED_KEY) || '[]'); } catch { return []; } };
+  const rememberClosed = (id) => {
+    const list = getClosed(); list.push(id);
+    try { localStorage.setItem(CLOSED_KEY, JSON.stringify(list.slice(-50))); } catch { /* 隐私模式写入失败仅本次生效 */ }
+  };
+  const makeImg = (a) => {
+    const img = document.createElement('img');
+    img.src = a.url; img.alt = a.title; img.loading = 'lazy';
+    return img;
+  };
+  const makeText = (a) => {
+    const frag = document.createDocumentFragment();
+    const title = document.createElement('div');
+    title.className = 'ad-title'; title.textContent = a.title;
+    frag.appendChild(title);
+    if (a.note) {
+      const note = document.createElement('div');
+      note.className = 'ad-note'; note.textContent = a.note;
+      frag.appendChild(note);
+    }
+    return frag;
+  };
   try {
-    const { ads } = await (await fetch('/api/ads')).json();
+    const { ads, mobileStyle } = await (await fetch('/api/ads')).json();
     if (!ads || !ads.length) return;
     const closed = new Set(getClosed());
+
+    // 形态一：宽屏两侧悬浮卡片（≥1400px；尊重关闭记忆）
     const boxes = {
       left: document.getElementById('side-ad-left'),
       right: document.getElementById('side-ad-right'),
@@ -393,24 +423,58 @@ async function skipToConfirm(dlg) {
       close.onclick = (e) => {
         e.stopPropagation();
         card.remove();
-        const list = getClosed(); list.push(a.id);
-        try { localStorage.setItem(CLOSED_KEY, JSON.stringify(list.slice(-50))); } catch { /* 隐私模式写入失败仅本次生效 */ }
+        rememberClosed(a.id);
       };
-      const img = document.createElement('img');
-      img.src = a.url; img.alt = a.title; img.loading = 'lazy';
-      const title = document.createElement('div');
-      title.className = 'ad-title'; title.textContent = a.title;
-      card.append(close, img, title);
-      if (a.note) {
-        const note = document.createElement('div');
-        note.className = 'ad-note'; note.textContent = a.note;
-        card.appendChild(note);
-      }
+      card.append(close, makeImg(a), makeText(a));
       if (a.link) card.onclick = () => window.open(a.link, '_blank', 'noopener');
       boxes[a.side].appendChild(card);
     }
     for (const side of ['left', 'right']) {
       if (boxes[side].childElementCount) boxes[side].classList.remove('hidden');
+    }
+
+    // 形态二：窄屏内嵌卡片（内容区底部；展示全部启用广告，不参与关闭记忆）
+    if (mobileStyle === 'both' || mobileStyle === 'inline') {
+      const inline = document.getElementById('mobile-ad-inline');
+      for (const a of ads) {
+        if (!a.url) continue;
+        const card = document.createElement('div');
+        card.className = 'ma-card' + (a.link ? ' ma-link' : '');
+        const text = document.createElement('div');
+        text.className = 'ma-card-text';
+        text.appendChild(makeText(a));
+        card.append(makeImg(a), text);
+        if (a.link) card.onclick = () => window.open(a.link, '_blank', 'noopener');
+        inline.appendChild(card);
+      }
+      if (inline.childElementCount) inline.classList.remove('hidden');
+    }
+
+    // 形态三：窄屏底部悬浮条（展示第一条未被关闭的广告；尊重关闭记忆）
+    if (mobileStyle === 'both' || mobileStyle === 'bar') {
+      const a = ads.find((x) => x.url && !closed.has(x.id));
+      if (a) {
+        const bar = document.getElementById('mobile-ad-bar');
+        const text = document.createElement('div');
+        text.className = 'ma-bar-text';
+        text.appendChild(makeText(a));
+        const close = document.createElement('button');
+        close.className = 'ad-close'; close.type = 'button';
+        close.title = '关闭'; close.setAttribute('aria-label', '关闭广告'); close.textContent = '×';
+        close.onclick = (e) => {
+          e.stopPropagation();
+          bar.classList.add('hidden');
+          document.body.classList.remove('ma-bar-on');
+          rememberClosed(a.id);
+        };
+        bar.append(makeImg(a), text, close);
+        if (a.link) {
+          bar.classList.add('ma-link');
+          bar.onclick = () => window.open(a.link, '_blank', 'noopener');
+        }
+        bar.classList.remove('hidden');
+        document.body.classList.add('ma-bar-on');
+      }
     }
   } catch { /* 广告加载失败静默忽略，不影响刷机主功能 */ }
 })();

@@ -244,6 +244,38 @@ footer { margin-top: 40px; text-align: center; color: var(--dim); font-size: 12p
 .ad-card.ad-link:hover { border-color: var(--accent); }
 @media (max-width: 1400px) { .side-ad { display: none; } }
 
+/* ---- 窄屏广告形态（<1400px 生效；宽屏强制隐藏） ---- */
+/* 内嵌卡片：内容区底部，横向布局 */
+.ma-inline { margin: 24px 0 8px; display: flex; flex-direction: column; gap: 10px; }
+.ma-card {
+  display: flex; align-items: center; gap: 12px;
+  background: var(--panel); border: 1px solid var(--line); padding: 10px 12px;
+}
+.ma-card img { width: 72px; height: 72px; background: #fff; flex: none; }
+.ma-card .ad-title, .ma-bar .ad-title { margin-top: 0; }
+.ma-card.ma-link { cursor: pointer; }
+.ma-card.ma-link:hover { border-color: var(--accent); }
+/* 底部悬浮条 */
+.ma-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+  display: flex; align-items: center; gap: 10px;
+  background: var(--panel); border-top: 1px solid var(--line);
+  padding: 8px 12px;
+}
+.ma-bar img { width: 44px; height: 44px; background: #fff; flex: none; }
+.ma-bar-text { flex: 1; min-width: 0; }
+.ma-bar-text .ad-title, .ma-bar-text .ad-note {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ma-bar .ad-close { position: static; flex: none; }
+.ma-bar.ma-link { cursor: pointer; }
+body.ma-bar-on { padding-bottom: 64px; }
+/* 宽屏（≥1400px）强制隐藏窄屏形态 */
+@media (min-width: 1400px) {
+  .ma-inline, .ma-bar { display: none !important; }
+  body.ma-bar-on { padding-bottom: 0; }
+}
+
 /* ---- 串口调试弹窗 ---- */
 .dbg-overlay {
   position: fixed; inset: 0; z-index: 50;

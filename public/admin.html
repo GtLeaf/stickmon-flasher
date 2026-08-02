@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>StickMon 刷机站 · 管理</title>
-<link rel="stylesheet" href="/assets/style.css?v=5">
+<link rel="stylesheet" href="/assets/style.css?v=6">
 </head>
 <body>
 <div class="wrap">
@@ -96,6 +96,16 @@
       <div class="hint" style="margin-bottom: 10px;">
         悬浮在主页两侧，仅宽屏（≥1400px）访客可见；每侧最多显示 2 条（按添加顺序取先添加的）。访客可点 × 关闭（仅对其本人不再显示）。换图请删除后重新上传。
       </div>
+      <div class="field">
+        <label>窄屏（手机）展示形态</label>
+        <select id="mobile-ad-style" onchange="saveMobileAdStyle()">
+          <option value="both">内嵌卡片 + 底部悬浮条（同时展示，便于对比）</option>
+          <option value="inline">仅内嵌卡片（页面底部内容区）</option>
+          <option value="bar">仅底部悬浮条</option>
+          <option value="none">窄屏不显示广告</option>
+        </select>
+        <div class="hint" id="mobile-ad-style-msg"></div>
+      </div>
       <div id="ad-list" class="slide-list"></div>
       <div class="field" id="ad-image-field" style="margin-top: 14px;">
         <label>二维码图片（PNG / JPEG / WebP，≤ 5MB）</label>
@@ -163,7 +173,7 @@ function fmtDate(t) { return new Date(t).toLocaleString('zh-CN'); }
 
 async function checkSession() {
   const { admin } = await (await fetch('/api/me')).json();
-  if (admin) { show('dash'); loadList(); loadSlides(); loadAds(); fillNextVersion(); }
+  if (admin) { show('dash'); loadList(); loadSlides(); loadAds(); loadMobileAdStyle(); fillNextVersion(); }
   else show('login-panel');
 }
 
@@ -174,7 +184,7 @@ async function doLogin() {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...H },
     body: JSON.stringify({ password: document.getElementById('pw').value }),
   });
-  if (res.ok) { hide('login-panel'); show('dash'); loadList(); loadSlides(); loadAds(); fillNextVersion(); }
+  if (res.ok) { hide('login-panel'); show('dash'); loadList(); loadSlides(); loadAds(); loadMobileAdStyle(); fillNextVersion(); }
   else {
     const { error } = await res.json().catch(() => ({ error: '登录失败' }));
     msg.className = 'msg err'; msg.textContent = error;
@@ -439,6 +449,24 @@ async function deleteSlide(id, n) {
 }
 
 // ---- 侧边广告管理 ----
+async function loadMobileAdStyle() {
+  try {
+    const { mobileStyle } = await (await fetch('/api/ads')).json();
+    if (mobileStyle) document.getElementById('mobile-ad-style').value = mobileStyle;
+  } catch { /* 读取失败保持默认选中项 */ }
+}
+
+async function saveMobileAdStyle() {
+  const style = document.getElementById('mobile-ad-style').value;
+  const msg = document.getElementById('mobile-ad-style-msg');
+  const res = await fetch('/api/admin/settings/mobile-ad-style', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', ...H },
+    body: JSON.stringify({ style }),
+  });
+  msg.textContent = res.ok ? '已保存' : (await res.json()).error || '保存失败';
+  setTimeout(() => { msg.textContent = ''; }, 2000);
+}
+
 async function loadAds() {
   const { ads } = await (await fetch('/api/admin/ads', { headers: H })).json();
   const box = document.getElementById('ad-list');
