@@ -98,7 +98,7 @@
   <!-- 窄屏底部悬浮广告条（仅 <1400px 显示，可关闭并记忆；JS 有数据时才显示） -->
   <div id="mobile-ad-bar" class="ma-bar hidden"></div>
 
-  <!-- 手机广告无跳转链接时，点击查看二维码大图 -->
+  <!-- 广告无跳转链接时，点击查看二维码大图 -->
   <div id="ad-preview" class="ad-preview hidden" role="dialog" aria-modal="true" aria-labelledby="ad-preview-title">
     <div class="ad-preview-panel">
       <button id="ad-preview-close" class="ad-preview-close" type="button" title="关闭" aria-label="关闭二维码大图">×</button>
@@ -514,8 +514,8 @@ async function skipToConfirm(dlg) {
     document.body.classList.add('ad-preview-on');
     previewClose.focus();
   };
-  const activateMobileAd = (el, a) => {
-    el.classList.add('ma-link');
+  const activateAd = (el, a, interactiveClass) => {
+    el.classList.add(interactiveClass);
     el.setAttribute('role', a.link ? 'link' : 'button');
     el.tabIndex = 0;
     el.setAttribute('aria-label', a.link ? `打开${a.title}` : `查看二维码大图：${a.title}`);
@@ -563,7 +563,7 @@ async function skipToConfirm(dlg) {
         rememberClosed(a.id);
       };
       card.append(close, makeImg(a), makeText(a));
-      if (a.link) card.onclick = () => window.open(a.link, '_blank', 'noopener');
+      activateAd(card, a, 'ad-link');
       boxes[a.side].appendChild(card);
     }
     for (const side of ['left', 'right']) {
@@ -581,7 +581,7 @@ async function skipToConfirm(dlg) {
         text.className = 'ma-card-text';
         text.appendChild(makeText(a));
         card.append(makeImg(a), text);
-        activateMobileAd(card, a);
+        activateAd(card, a, 'ma-link');
         inline.appendChild(card);
       }
       if (inline.childElementCount) inline.classList.remove('hidden');
@@ -605,7 +605,7 @@ async function skipToConfirm(dlg) {
           rememberClosed(a.id);
         };
         bar.append(makeImg(a), text, close);
-        activateMobileAd(bar, a);
+        activateAd(bar, a, 'ma-link');
         bar.classList.remove('hidden');
         document.body.classList.add('ma-bar-on');
       }
