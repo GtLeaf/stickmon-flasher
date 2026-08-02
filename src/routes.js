@@ -79,6 +79,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   const fwRoot = path.join(dataDir, 'firmware');
   const imgRoot = path.join(dataDir, 'images');
   const slideRoot = path.join(dataDir, 'slides');
+  const adRoot = path.join(dataDir, 'ads');
 
   const upload = multer({
     storage: multer.diskStorage({
@@ -180,7 +181,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
 
   // ---------- 首页轮播图 ----------
 
-  const slideUpload = multer({
+  const imageUpload = multer({
     storage: multer.diskStorage({
       destination: path.join(dataDir, 'tmp'),
       filename: (req, file, cb) => cb(null, `${crypto.randomUUID()}.part`),
@@ -228,7 +229,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   });
 
   /** 上传轮播图（管理员，一次最多 6 张） */
-  app.post('/api/admin/slides', requireAdmin, slideUpload.array('images', 6), async (req, res) => {
+  app.post('/api/admin/slides', requireAdmin, imageUpload.array('images', 6), async (req, res) => {
     const files = req.files || [];
     const cleanup = () => files.forEach((f) => fs.rmSync(f.path, { force: true }));
     try {
@@ -283,6 +284,134 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     if (dir !== -1 && dir !== 1) return res.status(400).json({ error: 'dir 必须为 -1 或 1' });
     if (!store.swapSlideOrder(db, req.params.id, dir)) {
       return res.status(400).json({ error: '无法移动（不存在或已在边缘）' });
+    }
+    maybeBackup(ctx);
+    res.json({ ok: true });
+  });
+
+  // ---------- 侧边广告位（二维码） ----------
+
+  const AD_SIDES = new Set(['left', 'right']);
+  const MAX_ADS_PER_SIDE = 2; // 前端每侧最多展示条数（按添加顺序取前 N 条）
+
+  /** 校验并规整广告文案字段，返回 { title, note, link, side } 或 { error } */
+  function parseAdFields(body) {
+    const title = String((body && body.title) || '').trim().slice(0, 50);
+    const note = String((body && body.note) || '').trim().slice(0, 100);
+    const link = String((body && body.link) || '').trim().slice(0, 300);
+    const side = String((body && body.side) || 'right').trim();
+    if (!AD_SIDES.has(side)) return { error: 'side 必须为 left 或 right' };
+    if (link && !/^https?:\/\//i.test(link)) return { error: '链接需以 http:// 或 https:// 开头' };
+    if (!title) return { error: '标题不能为空' };
+    return { title, note, link, side };
+  }
+
+  /** 广告列表（公开）：仅启用的，每侧最多 MAX_ADS_PER_SIDE 条，带签名 URL */
+  app.get('/api/ads', apiLimiter, async (req, res) => {
+    const ads = store.listEnabledAds(db);
+    const pick = [];
+    for (const side of AD_SIDES) {
+      pick.push(...ads.filter((a) => a.side === side).slice(0, MAX_ADS_PER_SIDE));
+    }
+    if (storage) {
+      const items = await Promise.all(pick.map(async (a) => {
+        try {
+          const url = await storage.getAdUrl(a.file);
+          return { id: a.id, title: a.title, note: a.note, link: a.link, side: a.side, url };
+        } catch {
+          return null;
+        }
+      }));
+      return res.json({ ads: items.filter(Boolean) });
+    }
+    res.json({
+      ads: pick.map((a) => ({
+        id: a.id, title: a.title, note: a.note, link: a.link, side: a.side,
+        url: `/api/ads/${a.id}/image`,
+      })),
+    });
+  });
+
+  /** 广告图片（公开）—— 本地模式兜底 */
+  app.get('/api/ads/:id/image', apiLimiter, (req, res) => {
+    const ad = store.getAd(db, req.params.id);
+    if (!ad) return res.status(404).json({ error: 'not found' });
+    if (storage) {
+      storage.getAdUrl(ad.file)
+        .then((url) => res.redirect(302, url))
+        .catch(() => res.status(500).json({ error: '无法获取图片' }));
+      return;
+    }
+    const p = path.join(adRoot, ad.file);
+    if (!p.startsWith(adRoot) || !fs.existsSync(p)) return res.status(404).json({ error: 'not found' });
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.sendFile(p);
+  });
+
+  /** 广告列表（管理员）：全部（含已停用），完整字段 + 签名 URL */
+  app.get('/api/admin/ads', requireAdmin, async (req, res) => {
+    const ads = store.listAds(db);
+    if (storage) {
+      const items = await Promise.all(ads.map(async (a) => {
+        let url = null;
+        try { url = await storage.getAdUrl(a.file); } catch { /* 签名失败不阻断列表 */ }
+        return { ...a, url };
+      }));
+      return res.json({ ads: items });
+    }
+    res.json({ ads: ads.map((a) => ({ ...a, url: `/api/ads/${a.id}/image` })) });
+  });
+
+  /** 新增广告（管理员）：multipart 单图 + title/note/link/side 字段 */
+  app.post('/api/admin/ads', requireAdmin, imageUpload.single('image'), async (req, res) => {
+    const f = req.file;
+    const cleanup = () => { if (f) fs.rmSync(f.path, { force: true }); };
+    try {
+      if (!f) return res.status(400).json({ error: '请选择二维码图片' });
+      const fields = parseAdFields(req.body);
+      if (fields.error) return res.status(400).json({ error: fields.error });
+      const type = IMAGE_TYPES[f.mimetype];
+      if (!type || !hasMagic(f.path, type.magic)) {
+        return res.status(400).json({ error: '仅支持 PNG / JPEG / WebP，且不超过 5MB' });
+      }
+      const id = crypto.randomUUID();
+      let file;
+      if (storage) {
+        file = await storage.uploadAd(id, f.path, f.mimetype);
+        fs.rmSync(f.path, { force: true });
+      } else {
+        file = `${id}${type.ext}`;
+        fs.renameSync(f.path, path.join(adRoot, file));
+      }
+      store.insertAd(db, { id, file, ...fields });
+      maybeBackup(ctx);
+      res.json({ ok: true, id });
+    } finally {
+      try { if (f && fs.existsSync(f.path)) fs.rmSync(f.path, { force: true }); } catch {}
+    }
+  });
+
+  /** 编辑广告（管理员）：JSON 改 title/note/link/side/enabled（不支持换图，换图请删除后重新上传） */
+  app.put('/api/admin/ads/:id', requireAdmin, (req, res) => {
+    const ad = store.getAd(db, req.params.id);
+    if (!ad) return res.status(404).json({ error: 'not found' });
+    const fields = parseAdFields(req.body);
+    if (fields.error) return res.status(400).json({ error: fields.error });
+    const enabled = req.body && typeof req.body.enabled === 'boolean' ? req.body.enabled : ad.enabled;
+    store.updateAdMeta(db, ad.id, { ...fields, enabled });
+    maybeBackup(ctx);
+    res.json({ ok: true });
+  });
+
+  /** 删除广告（管理员）：连带删除图片文件 */
+  app.delete('/api/admin/ads/:id', requireAdmin, async (req, res) => {
+    const ad = store.getAd(db, req.params.id);
+    if (!ad) return res.status(404).json({ error: 'not found' });
+    store.deleteAd(db, ad.id);
+    if (storage) {
+      storage.deleteAd(ad.file).catch(() => {});
+    } else {
+      fs.rmSync(path.join(adRoot, ad.file), { force: true });
     }
     maybeBackup(ctx);
     res.json({ ok: true });

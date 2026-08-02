@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>StickMon 刷机站 · 管理</title>
-<link rel="stylesheet" href="/assets/style.css?v=4">
+<link rel="stylesheet" href="/assets/style.css?v=5">
 </head>
 <body>
 <div class="wrap">
@@ -91,6 +91,41 @@
       <div id="slide-msg" class="msg"></div>
     </div>
 
+    <div class="panel">
+      <h2>侧边广告（二维码）</h2>
+      <div class="hint" style="margin-bottom: 10px;">
+        悬浮在主页两侧，仅宽屏（≥1400px）访客可见；每侧最多显示 2 条（按添加顺序取先添加的）。访客可点 × 关闭（仅对其本人不再显示）。换图请删除后重新上传。
+      </div>
+      <div id="ad-list" class="slide-list"></div>
+      <div class="field" id="ad-image-field" style="margin-top: 14px;">
+        <label>二维码图片（PNG / JPEG / WebP，≤ 5MB）</label>
+        <input type="file" id="ad-image" accept="image/png,image/jpeg,image/webp">
+      </div>
+      <div class="field">
+        <label>标题（必填，如：支持作者其他作品）</label>
+        <input type="text" id="ad-title" maxlength="50" placeholder="支持作者其他作品">
+      </div>
+      <div class="field">
+        <label>副文案（可选，如：微信扫码 / 感谢支持）</label>
+        <input type="text" id="ad-note" maxlength="100">
+      </div>
+      <div class="field">
+        <label>点击跳转链接（可选，https:// 开头）</label>
+        <input type="text" id="ad-link" placeholder="https://">
+      </div>
+      <div class="field">
+        <label>显示位置</label>
+        <select id="ad-side">
+          <option value="right">右侧</option>
+          <option value="left">左侧</option>
+        </select>
+      </div>
+      <input type="hidden" id="ad-edit-id">
+      <button class="btn" id="ad-save-btn" onclick="doAdSave()">添 加 广 告</button>
+      <button class="btn secondary hidden" id="ad-cancel-btn" onclick="resetAdForm()">取消编辑</button>
+      <div id="ad-msg" class="msg"></div>
+    </div>
+
     <button class="btn secondary" onclick="doLogout()">退出登录</button>
   </div>
 </div>
@@ -128,7 +163,7 @@ function fmtDate(t) { return new Date(t).toLocaleString('zh-CN'); }
 
 async function checkSession() {
   const { admin } = await (await fetch('/api/me')).json();
-  if (admin) { show('dash'); loadList(); loadSlides(); fillNextVersion(); }
+  if (admin) { show('dash'); loadList(); loadSlides(); loadAds(); fillNextVersion(); }
   else show('login-panel');
 }
 
@@ -139,7 +174,7 @@ async function doLogin() {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...H },
     body: JSON.stringify({ password: document.getElementById('pw').value }),
   });
-  if (res.ok) { hide('login-panel'); show('dash'); loadList(); loadSlides(); fillNextVersion(); }
+  if (res.ok) { hide('login-panel'); show('dash'); loadList(); loadSlides(); loadAds(); fillNextVersion(); }
   else {
     const { error } = await res.json().catch(() => ({ error: '登录失败' }));
     msg.className = 'msg err'; msg.textContent = error;
@@ -221,9 +256,9 @@ function handleDroppedFiles(files) {
   });
 })();
 
-// 上传前压缩图片：缩到 maxWidth 以内 + WebP q0.82，省流量也避免触发 5MB 限制。
+// 上传前压缩图片：缩到 maxWidth 以内 + WebP（默认 q0.82），省流量也避免触发 5MB 限制。
 // 压缩失败或反而更大时回退原文件（不影响上传流程）。
-async function compressImage(file, maxWidth) {
+async function compressImage(file, maxWidth, quality = 0.82) {
   try {
     if (!/^image\//.test(file.type)) return file;
     const bmp = await createImageBitmap(file);
@@ -234,7 +269,7 @@ async function compressImage(file, maxWidth) {
     c.width = w; c.height = h;
     c.getContext('2d').drawImage(bmp, 0, 0, w, h);
     bmp.close();
-    const blob = await new Promise((r) => c.toBlob(r, 'image/webp', 0.82));
+    const blob = await new Promise((r) => c.toBlob(r, 'image/webp', quality));
     if (!blob || blob.type !== 'image/webp' || blob.size >= file.size) return file;
     return new File([blob], file.name.replace(/\.\w+$/, '') + '.webp', { type: 'image/webp' });
   } catch { return file; }
@@ -400,6 +435,134 @@ async function deleteSlide(id, n) {
   if (!confirm(`确认删除第 ${n} 张轮播图？图片文件会一并删除。`)) return;
   const res = await fetch(`/api/admin/slides/${id}`, { method: 'DELETE', headers: H });
   if (res.ok) loadSlides();
+  else alert((await res.json()).error || '删除失败');
+}
+
+// ---- 侧边广告管理 ----
+async function loadAds() {
+  const { ads } = await (await fetch('/api/admin/ads', { headers: H })).json();
+  const box = document.getElementById('ad-list');
+  box.innerHTML = '';
+  if (!ads.length) {
+    box.innerHTML = '<div class="hint">暂无广告，主页两侧不会显示广告位。</div>';
+    return;
+  }
+  ads.forEach((a) => {
+    const row = document.createElement('div');
+    row.className = 'slide-item ad-item';
+    row.innerHTML = `
+      <img src="${a.url || ''}" alt="ad">
+      <div>
+        <div>${escHtml(a.title)}${a.enabled ? '' : ' <span class="hint">（已停用）</span>'}</div>
+        <div class="hint">${a.side === 'left' ? '左侧' : '右侧'}${a.note ? ' · ' + escHtml(a.note) : ''}${a.link ? ' · 有链接' : ''}</div>
+      </div>`;
+    const ops = document.createElement('div');
+    ops.className = 'slide-ops';
+
+    const edit = document.createElement('button');
+    edit.className = 'btn secondary small'; edit.textContent = '编辑';
+    edit.onclick = () => fillAdForm(a);
+
+    const toggle = document.createElement('button');
+    toggle.className = 'btn secondary small'; toggle.textContent = a.enabled ? '停用' : '启用';
+    toggle.onclick = () => toggleAd(a);
+
+    const del = document.createElement('button');
+    del.className = 'btn danger small'; del.textContent = '删除';
+    del.onclick = () => deleteAd(a);
+
+    ops.append(edit, toggle, del);
+    row.appendChild(ops);
+    box.appendChild(row);
+  });
+}
+
+function escHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function fillAdForm(a) {
+  document.getElementById('ad-edit-id').value = a.id;
+  document.getElementById('ad-title').value = a.title;
+  document.getElementById('ad-note').value = a.note;
+  document.getElementById('ad-link').value = a.link;
+  document.getElementById('ad-side').value = a.side;
+  document.getElementById('ad-image-field').classList.add('hidden');
+  document.getElementById('ad-save-btn').textContent = '保 存 修 改';
+  document.getElementById('ad-cancel-btn').classList.remove('hidden');
+  document.getElementById('ad-title').focus();
+}
+
+function resetAdForm() {
+  document.getElementById('ad-edit-id').value = '';
+  document.getElementById('ad-title').value = '';
+  document.getElementById('ad-note').value = '';
+  document.getElementById('ad-link').value = '';
+  document.getElementById('ad-side').value = 'right';
+  document.getElementById('ad-image').value = '';
+  document.getElementById('ad-image-field').classList.remove('hidden');
+  document.getElementById('ad-save-btn').textContent = '添 加 广 告';
+  document.getElementById('ad-cancel-btn').classList.add('hidden');
+  const msg = document.getElementById('ad-msg');
+  msg.className = 'msg'; msg.textContent = '';
+}
+
+async function doAdSave() {
+  const msg = document.getElementById('ad-msg');
+  const btn = document.getElementById('ad-save-btn');
+  const editId = document.getElementById('ad-edit-id').value;
+  const title = document.getElementById('ad-title').value.trim();
+  const note = document.getElementById('ad-note').value.trim();
+  const link = document.getElementById('ad-link').value.trim();
+  const side = document.getElementById('ad-side').value;
+  msg.className = 'msg'; msg.textContent = '';
+  if (!title) { msg.className = 'msg err'; msg.textContent = '请填写标题'; return; }
+  btn.disabled = true;
+  try {
+    let res;
+    if (editId) {
+      btn.textContent = '保存中…';
+      res = await fetch(`/api/admin/ads/${editId}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', ...H },
+        body: JSON.stringify({ title, note, link, side }),
+      });
+    } else {
+      const img = document.getElementById('ad-image').files[0];
+      if (!img) { msg.className = 'msg err'; msg.textContent = '请选择二维码图片'; return; }
+      btn.textContent = '压缩中…';
+      const fd = new FormData();
+      fd.append('image', await compressImage(img, 600, 0.9));
+      fd.append('title', title); fd.append('note', note);
+      fd.append('link', link); fd.append('side', side);
+      btn.textContent = '上传中…';
+      res = await fetch('/api/admin/ads', { method: 'POST', headers: H, body: fd });
+    }
+    const data = await res.json();
+    if (res.ok) {
+      msg.className = 'msg ok'; msg.textContent = editId ? '已保存修改' : '已添加广告';
+      resetAdForm(); loadAds();
+    } else {
+      msg.className = 'msg err'; msg.textContent = data.error || '保存失败';
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = document.getElementById('ad-edit-id').value ? '保 存 修 改' : '添 加 广 告';
+  }
+}
+
+async function toggleAd(a) {
+  const res = await fetch(`/api/admin/ads/${a.id}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', ...H },
+    body: JSON.stringify({ title: a.title, note: a.note, link: a.link, side: a.side, enabled: !a.enabled }),
+  });
+  if (res.ok) loadAds();
+  else alert((await res.json()).error || '操作失败');
+}
+
+async function deleteAd(a) {
+  if (!confirm(`确认删除广告「${a.title}」？图片文件会一并删除。`)) return;
+  const res = await fetch(`/api/admin/ads/${a.id}`, { method: 'DELETE', headers: H });
+  if (res.ok) { resetAdForm(); loadAds(); }
   else alert((await res.json()).error || '删除失败');
 }
 

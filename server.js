@@ -34,7 +34,7 @@ const PARTITIONS_CSV = process.env.PARTITIONS_CSV
   || path.resolve(ROOT, '..', '..', 'partitions_stickmon_8mb.csv');
 
 // ---- 运行时目录 ----
-for (const d of ['firmware', 'tmp', 'images', 'slides']) {
+for (const d of ['firmware', 'tmp', 'images', 'slides', 'ads']) {
   fs.mkdirSync(path.join(DATA_DIR, d), { recursive: true });
 }
 

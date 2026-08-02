@@ -133,6 +133,35 @@ async function deleteSlide(relKey) {
   return storage.deleteFile({ fileKey: withPrefix(relKey) }).catch(() => false);
 }
 
+// ---------- 侧边广告图（二维码） ----------
+
+/** 上传广告图，返回存储的 key */
+async function uploadAd(adId, filePath, contentType) {
+  const storage = getStorage();
+  const buffer = fs.readFileSync(filePath);
+  const ext = contentType === 'image/png' ? '.png'
+    : contentType === 'image/jpeg' ? '.jpg'
+    : contentType === 'image/webp' ? '.webp' : '.bin';
+  const fullKey = await storage.uploadFile({
+    fileContent: buffer,
+    fileName: withPrefix(`ads/${adId}${ext}`),
+    contentType,
+  });
+  return stripPrefix(fullKey);
+}
+
+/** 获取广告图预签名 URL */
+async function getAdUrl(relKey, expireSeconds = PRESIGN_TTL) {
+  const storage = getStorage();
+  return storage.generatePresignedUrl({ key: withPrefix(relKey), expireTime: expireSeconds });
+}
+
+/** 删除广告图 */
+async function deleteAd(relKey) {
+  const storage = getStorage();
+  return storage.deleteFile({ fileKey: withPrefix(relKey) }).catch(() => false);
+}
+
 // ---------- 数据库备份 ----------
 
 const DB_BACKUP_PREFIX = 'db/';
@@ -272,6 +301,8 @@ module.exports = {
   deleteFirmwareFiles,
   // slides
   uploadSlide, getSlideUrl, deleteSlide,
+  // ads
+  uploadAd, getAdUrl, deleteAd,
   // db backup
   restoreDb, scheduleBackup,
 };

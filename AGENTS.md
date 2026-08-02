@@ -32,7 +32,7 @@ pnpm start            # 生产启动（NODE_ENV=production，数据目录 /tmp/w
 
 ```
 server.js        入口：目录初始化、DB 恢复、bootstrap、安全头、静态资源
-src/db.js        SQLite 初始化与建表
+src/db.js        SQLite 初始化与建表（firmwares / slides / ads / settings / sessions）
 src/auth.js      管理员登录（Cookie Session）、密码初始化
 src/ratelimit.js 滑动窗口限流（API/登录/下载）+ 每日下载字节配额
 src/routes.js    全部 API 路由（公开 + 管理）
@@ -90,11 +90,14 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 
 ## 开发规范
 
+- **后端改动必须重启服务才生效**：`pnpm dev` 是纯 `node server.js`（无 nodemon/HMR），改 src/*.js 或 server.js 后 kill 进程重新 `pnpm run dev`；前端 public/ 静态文件保存即生效
+
 - 文件下载一律 302 到对象存储预签名 URL，服务器不代理文件字节流
 - 预签名 URL 有效期统一由 `src/storage.js` 的 `PRESIGN_TTL` 控制（默认 600s），禁止在调用处硬编码有效期
 - 数据库写入后必须调 `maybeBackup(ctx)` 调度备份（备份即自包含快照，勿改回 WAL 分体备份）
 - 数据库不存签名 URL，只存对象 key，渲染时动态签名
-- 管理端上传图片（轮播 / 固件封面）在 admin.html 浏览器端压缩为 WebP（轮播 ≤1600px、封面 ≤800px，q0.82）后再提交，服务端无需图像依赖；存量轮播已于 2026-07-31 迁移 WebP
+- 管理端上传图片（轮播 / 固件封面 / 广告二维码）在 admin.html 浏览器端压缩为 WebP（轮播 ≤1600px、封面 ≤800px q0.82、二维码 ≤600px q0.9 保扫码识别率）后再提交，服务端无需图像依赖；存量轮播已于 2026-07-31 迁移 WebP
+- 侧边广告位（ads 表 + `/api/ads` 公开 + `/api/admin/ads` 管理）：fixed 悬浮主页两侧，仅 ≥1400px 宽屏显示；每侧最多 2 条（公开接口按 sort 截断）；访客点 × 关闭按广告 id 存 localStorage（`stickmon_ads_closed`），新广告 id 会重新显示；广告图对象存储 `ads/` 前缀；编辑不支持换图（删除重传）
 
 ## 已知风险与待办（2026-07-28 评审）
 

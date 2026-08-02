@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>StickMon 刷机站</title>
-<link rel="stylesheet" href="/assets/style.css?v=4">
+<link rel="stylesheet" href="/assets/style.css?v=5">
 <script type="module"
   src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
 </head>
@@ -87,6 +87,10 @@
       <pre id="dbg-log" class="dbg-log"></pre>
     </div>
   </div>
+
+  <!-- 侧边广告位（fixed 悬浮于页面两侧，仅宽屏可见；JS 有数据时才显示） -->
+  <div class="side-ad side-ad-left hidden" id="side-ad-left"></div>
+  <div class="side-ad side-ad-right hidden" id="side-ad-right"></div>
 </div>
 
 <script src="/assets/flasher-i18n.js?v=2"></script>
@@ -364,6 +368,51 @@ async function skipToConfirm(dlg) {
     }
     render(); restart();
   } catch { box.classList.add('hidden'); /* 轮播加载失败隐藏占位，不影响刷机功能 */ }
+})();
+
+// ---- 侧边广告位 ----
+// 关闭状态存 localStorage（按广告 id 记忆，新广告或换图后重新显示）
+(async function initAds() {
+  const CLOSED_KEY = 'stickmon_ads_closed';
+  const getClosed = () => { try { return JSON.parse(localStorage.getItem(CLOSED_KEY) || '[]'); } catch { return []; } };
+  try {
+    const { ads } = await (await fetch('/api/ads')).json();
+    if (!ads || !ads.length) return;
+    const closed = new Set(getClosed());
+    const boxes = {
+      left: document.getElementById('side-ad-left'),
+      right: document.getElementById('side-ad-right'),
+    };
+    for (const a of ads) {
+      if (closed.has(a.id) || !a.url || !boxes[a.side]) continue;
+      const card = document.createElement('div');
+      card.className = 'ad-card' + (a.link ? ' ad-link' : '');
+      const close = document.createElement('button');
+      close.className = 'ad-close'; close.type = 'button';
+      close.title = '关闭'; close.setAttribute('aria-label', '关闭广告'); close.textContent = '×';
+      close.onclick = (e) => {
+        e.stopPropagation();
+        card.remove();
+        const list = getClosed(); list.push(a.id);
+        try { localStorage.setItem(CLOSED_KEY, JSON.stringify(list.slice(-50))); } catch { /* 隐私模式写入失败仅本次生效 */ }
+      };
+      const img = document.createElement('img');
+      img.src = a.url; img.alt = a.title; img.loading = 'lazy';
+      const title = document.createElement('div');
+      title.className = 'ad-title'; title.textContent = a.title;
+      card.append(close, img, title);
+      if (a.note) {
+        const note = document.createElement('div');
+        note.className = 'ad-note'; note.textContent = a.note;
+        card.appendChild(note);
+      }
+      if (a.link) card.onclick = () => window.open(a.link, '_blank', 'noopener');
+      boxes[a.side].appendChild(card);
+    }
+    for (const side of ['left', 'right']) {
+      if (boxes[side].childElementCount) boxes[side].classList.remove('hidden');
+    }
+  } catch { /* 广告加载失败静默忽略，不影响刷机主功能 */ }
 })();
 </script>
 <script src="/assets/simulator.js?v=5"></script>

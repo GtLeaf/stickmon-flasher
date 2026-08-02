@@ -35,6 +35,17 @@ function initDb(dbPath) {
       sort       INTEGER NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS ads (
+      id         TEXT PRIMARY KEY,
+      file       TEXT NOT NULL,
+      title      TEXT NOT NULL DEFAULT '',
+      note       TEXT NOT NULL DEFAULT '',
+      link       TEXT NOT NULL DEFAULT '',
+      side       TEXT NOT NULL DEFAULT 'right',
+      sort       INTEGER NOT NULL,
+      enabled    INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL
+    );
   `);
   // 定期清理过期 session
   setInterval(() => {
@@ -106,6 +117,7 @@ module.exports = {
   initDb, listFirmwares, getFirmware, insertFirmware,
   updateFirmwareMeta, deleteFirmware, bumpDownloads, suggestNextVersion,
   listSlides, insertSlide, getSlide, deleteSlide, swapSlideOrder,
+  listAds, listEnabledAds, insertAd, getAd, updateAdMeta, deleteAd,
 };
 
 // ---------- 首页轮播图 ----------
@@ -139,4 +151,42 @@ function swapSlideOrder(db, id, dir) {
   db.prepare('UPDATE slides SET sort = ? WHERE id = ?').run(neighbor.sort, cur.id);
   db.prepare('UPDATE slides SET sort = ? WHERE id = ?').run(cur.sort, neighbor.id);
   return true;
+}
+
+// ---------- 侧边广告位（二维码） ----------
+
+function rowToAd(row) {
+  if (!row) return null;
+  return {
+    id: row.id, file: row.file, title: row.title, note: row.note,
+    link: row.link, side: row.side, sort: row.sort,
+    enabled: !!row.enabled, createdAt: row.created_at,
+  };
+}
+
+function listAds(db) {
+  return db.prepare('SELECT * FROM ads ORDER BY sort ASC, created_at ASC').all().map(rowToAd);
+}
+
+function listEnabledAds(db) {
+  return db.prepare('SELECT * FROM ads WHERE enabled = 1 ORDER BY sort ASC, created_at ASC').all().map(rowToAd);
+}
+
+function insertAd(db, { id, file, title, note, link, side }) {
+  const max = db.prepare('SELECT COALESCE(MAX(sort), 0) AS m FROM ads').get().m;
+  db.prepare('INSERT INTO ads (id, file, title, note, link, side, sort, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)')
+    .run(id, file, title, note, link, side, max + 1, Date.now());
+}
+
+function getAd(db, id) {
+  return rowToAd(db.prepare('SELECT * FROM ads WHERE id = ?').get(id));
+}
+
+function updateAdMeta(db, id, { title, note, link, side, enabled }) {
+  db.prepare('UPDATE ads SET title = ?, note = ?, link = ?, side = ?, enabled = ? WHERE id = ?')
+    .run(title, note, link, side, enabled ? 1 : 0, id);
+}
+
+function deleteAd(db, id) {
+  db.prepare('DELETE FROM ads WHERE id = ?').run(id);
 }
