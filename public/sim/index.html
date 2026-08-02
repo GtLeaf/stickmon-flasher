@@ -82,6 +82,30 @@ canvas#stickmon-canvas {
   background: var(--panel); border: 1px solid var(--border);
   border-radius: 3px; padding: 2px 6px; font-size: 10px;
 }
+/* 操作说明气泡：hover 或点击「?」展开 */
+.help-wrap { position: relative; display: inline-block; margin-left: 10px; }
+.help-btn {
+  width: 15px; height: 15px; border-radius: 50%;
+  border: 1px solid var(--border); background: var(--panel);
+  color: var(--dim); font-size: 10px; line-height: 13px;
+  font-family: inherit; text-align: center; cursor: pointer; padding: 0;
+  vertical-align: 1px;
+}
+.help-btn:hover { color: var(--accent); border-color: var(--accent); }
+.help-panel {
+  display: none;
+  position: absolute; bottom: calc(100% + 10px); left: 50%;
+  transform: translateX(-50%);
+  width: 252px; padding: 10px 12px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+  text-align: left; font-size: 11px; line-height: 1.8; color: var(--text);
+  z-index: 20;
+}
+.help-wrap:hover .help-panel, .help-panel.show { display: block; }
+.help-panel ul { list-style: none; }
+.help-panel .cat { display: inline-block; min-width: 4em; color: var(--dim); margin-right: 6px; }
+.help-panel b { color: var(--accent); font-weight: 700; }
 .loading-overlay {
   position: absolute; inset: 0;
   background: rgba(16,16,20,0.92);
@@ -99,6 +123,8 @@ canvas#stickmon-canvas {
 @media (max-width: 560px) {
   .sim-btn { width: 40px; height: 40px; font-size: 13px; }
   .buttons-col { gap: 12px; }
+  /* 窄屏下气泡改向右对齐「?」，避免溢出视口右缘 */
+  .help-panel { left: auto; right: -6px; transform: none; }
 }
 @media (max-width: 380px) {
   .sim-btn { width: 34px; height: 34px; font-size: 11px; }
@@ -124,6 +150,21 @@ canvas#stickmon-canvas {
   <div class="controls-hint">
     <kbd>Z</kbd> / <kbd>Enter</kbd> = A &nbsp;
     <kbd>X</kbd> / <kbd>Esc</kbd> = B
+    <span class="help-wrap">
+      <button type="button" class="help-btn" id="help-btn" title="操作说明">?</button>
+      <div class="help-panel" id="help-panel">
+        <ul>
+          <li><span class="cat">房间</span><b>A</b> 与精灵互动</li>
+          <li><span class="cat">房间</span><b>B</b> 把食物放进碗里</li>
+          <li><span class="cat">房间</span>长按 <b>A</b> 打开主菜单</li>
+          <li><span class="cat">主菜单</span><b>B</b> 切换项目</li>
+          <li><span class="cat">子菜单</span>长按 <b>B</b> 返回</li>
+          <li><span class="cat">探索</span><b>A</b> 开始前进</li>
+          <li><span class="cat">探索</span><b>B</b> 打开探索菜单</li>
+          <li><span class="cat">首次战斗</span><b>B</b> 选择行动，<b>A</b> 确认</li>
+        </ul>
+      </div>
+    </span>
   </div>
 </div>
 
@@ -153,6 +194,17 @@ document.addEventListener('keyup', (e) => {
   } else if (e.key === 'x' || e.key === 'X' || e.key === 'Escape') {
     Module._stickmon_button_up(1);
   }
+});
+
+// ── 操作说明气泡：hover 由 CSS 展开；点击「?」开关（触屏无 hover），点空白处收起 ──
+const helpBtn = document.getElementById('help-btn');
+const helpPanel = document.getElementById('help-panel');
+helpBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  helpPanel.classList.toggle('show');
+});
+document.addEventListener('click', (e) => {
+  if (!helpPanel.contains(e.target)) helpPanel.classList.remove('show');
 });
 
 // ── Emscripten Module config ─────────────────────────────────────────

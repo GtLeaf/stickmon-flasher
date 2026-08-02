@@ -63,6 +63,15 @@ window.FLASHER_I18N = {
       [/^Serial port is not (readable\/writable|ready)\..*$/, '串口被占用或未就绪，请关闭其他占用串口的程序后重试。'],
       [/^Writing progress: (\d+)%$/, '写入进度：$1%'],
     ],
+    prepare: {
+      switching: '正在释放串口并切换到刷机模式',
+      connecting: '正在连接设备引导程序',
+      identified: '已识别设备',
+      downloading: '正在下载并读取固件文件',
+      ready: '固件准备完成，即将开始写入',
+      serialSlow: '若长时间无响应，请按住 BOOT 键后重试',
+      downloadSlow: '正在等待固件下载，请保持网络连接',
+    },
   },
   debug: {
     entry: '调试',

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>StickMon 刷机站</title>
-<link rel="stylesheet" href="/assets/style.css?v=6">
+<link rel="stylesheet" href="/assets/style.css?v=7">
 <script type="module"
   src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
 </head>
@@ -46,7 +46,7 @@
 
   <!-- 模拟器入口 -->
   <div class="sim-entry" id="sim-entry">
-    <button class="sim-entry-btn" id="sim-entry-btn" type="button">
+    <button class="sim-entry-btn" id="sim-entry-btn" type="button" aria-controls="sim-panel" aria-expanded="false">
       <span class="sim-entry-icon">▞</span>
       <span class="sim-entry-text">在浏览器里体验 StickMon</span>
     </button>
@@ -97,9 +97,19 @@
 
   <!-- 窄屏底部悬浮广告条（仅 <1400px 显示，可关闭并记忆；JS 有数据时才显示） -->
   <div id="mobile-ad-bar" class="ma-bar hidden"></div>
+
+  <!-- 手机广告无跳转链接时，点击查看二维码大图 -->
+  <div id="ad-preview" class="ad-preview hidden" role="dialog" aria-modal="true" aria-labelledby="ad-preview-title">
+    <div class="ad-preview-panel">
+      <button id="ad-preview-close" class="ad-preview-close" type="button" title="关闭" aria-label="关闭二维码大图">×</button>
+      <img id="ad-preview-img" alt="">
+      <div id="ad-preview-title" class="ad-preview-title"></div>
+      <div id="ad-preview-note" class="ad-preview-note hidden"></div>
+    </div>
+  </div>
 </div>
 
-<script src="/assets/flasher-i18n.js?v=2"></script>
+<script src="/assets/flasher-i18n.js?v=3"></script>
 <script src="/assets/online.js?v=2"></script>
 <script type="module">
 const listEl = document.getElementById('list');
@@ -214,11 +224,75 @@ function translateTree(root) {
   }
 }
 
+const installPhase = new WeakMap();
+
+function updateInstallProgress(dlg) {
+  if (dlg._state !== 'INSTALL' || !dlg._installConfirmed) {
+    installPhase.delete(dlg);
+    return;
+  }
+
+  const P = window.FLASHER_I18N.dialog.prepare;
+  const state = dlg._installState;
+  let key;
+  let label;
+  let slowHint;
+
+  if (!state) {
+    key = 'switching';
+    label = P.switching;
+    slowHint = P.serialSlow;
+  } else if (state.state === 'initializing') {
+    if (state.details && state.details.done) {
+      key = 'identified';
+      const chip = /^Initialized\. Found (.+)$/.exec(state.message || '');
+      label = chip ? `${P.identified}：${chip[1]}` : P.identified;
+    } else {
+      key = 'connecting';
+      label = P.connecting;
+      slowHint = P.serialSlow;
+    }
+  } else if (state.state === 'preparing') {
+    if (state.details && state.details.done) {
+      key = 'ready';
+      label = P.ready;
+    } else {
+      key = 'downloading';
+      label = P.downloading;
+      slowHint = P.downloadSlow;
+    }
+  } else {
+    installPhase.delete(dlg);
+    return;
+  }
+
+  const previous = installPhase.get(dlg);
+  const startedAt = previous && previous.key === key ? previous.startedAt : Date.now();
+  installPhase.set(dlg, { key, startedAt });
+  const elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  let detail = `${label} · ${elapsed} 秒`;
+  if (slowHint && elapsed >= 10) detail += ` · ${slowHint}`;
+
+  const progress = dlg.shadowRoot.querySelector('ewt-page-progress');
+  if (progress && progress.label !== detail) progress.label = detail;
+}
+
 function localizeDialog(dlg) {
-  const run = () => translateTree(dlg.shadowRoot);
-  new MutationObserver(run).observe(dlg.shadowRoot, {
+  const run = () => {
+    translateTree(dlg.shadowRoot);
+    updateInstallProgress(dlg);
+  };
+  const observer = new MutationObserver(run);
+  observer.observe(dlg.shadowRoot, {
     childList: true, subtree: true, characterData: true,
   });
+  // 准备阶段内部不一定触发 DOM 变化，每秒刷新耗时和慢操作提示。
+  const progressTimer = setInterval(run, 1000);
+  dlg.addEventListener('closed', () => {
+    clearInterval(progressTimer);
+    observer.disconnect();
+    installPhase.delete(dlg);
+  }, { once: true });
   // 安装成功页的「ok」按钮默认会回到 esp-web-tools 的「Install xxx」菜单页，
   // 这里拦截它的点击，直接关闭整个弹窗（_handleClose 会释放串口并移除节点）。
   // Lit 的 @click 绑在按钮自身，同元素上后注册的监听器抢不到先，
@@ -403,6 +477,57 @@ async function skipToConfirm(dlg) {
     }
     return frag;
   };
+  const preview = document.getElementById('ad-preview');
+  const previewPanel = preview.querySelector('.ad-preview-panel');
+  const previewImg = document.getElementById('ad-preview-img');
+  const previewTitle = document.getElementById('ad-preview-title');
+  const previewNote = document.getElementById('ad-preview-note');
+  const previewClose = document.getElementById('ad-preview-close');
+  let previewReturnFocus = null;
+  const closePreview = () => {
+    preview.classList.add('hidden');
+    document.body.classList.remove('ad-preview-on');
+    previewImg.removeAttribute('src');
+    if (previewReturnFocus && previewReturnFocus.isConnected) previewReturnFocus.focus();
+    previewReturnFocus = null;
+  };
+  const openPreview = (a) => {
+    previewReturnFocus = document.activeElement;
+    previewImg.src = a.url;
+    previewImg.alt = `${a.title}大图`;
+    previewTitle.textContent = a.title;
+    previewNote.textContent = a.note || '';
+    previewNote.classList.toggle('hidden', !a.note);
+    preview.classList.remove('hidden');
+    document.body.classList.add('ad-preview-on');
+    previewClose.focus();
+  };
+  const activateMobileAd = (el, a) => {
+    el.classList.add('ma-link');
+    el.setAttribute('role', a.link ? 'link' : 'button');
+    el.tabIndex = 0;
+    el.setAttribute('aria-label', a.link ? `打开${a.title}` : `查看二维码大图：${a.title}`);
+    const activate = () => (a.link
+      ? window.open(a.link, '_blank', 'noopener')
+      : openPreview(a));
+    el.addEventListener('click', activate);
+    el.addEventListener('keydown', (e) => {
+      if (e.target !== el || !['Enter', ' '].includes(e.key)) return;
+      e.preventDefault();
+      activate();
+    });
+  };
+  preview.onclick = closePreview;
+  previewPanel.onclick = (e) => e.stopPropagation();
+  previewClose.onclick = closePreview;
+  document.addEventListener('keydown', (e) => {
+    if (preview.classList.contains('hidden')) return;
+    if (e.key === 'Escape') closePreview();
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      previewClose.focus();
+    }
+  });
   try {
     const { ads, mobileStyle } = await (await fetch('/api/ads')).json();
     if (!ads || !ads.length) return;
@@ -444,7 +569,7 @@ async function skipToConfirm(dlg) {
         text.className = 'ma-card-text';
         text.appendChild(makeText(a));
         card.append(makeImg(a), text);
-        if (a.link) card.onclick = () => window.open(a.link, '_blank', 'noopener');
+        activateMobileAd(card, a);
         inline.appendChild(card);
       }
       if (inline.childElementCount) inline.classList.remove('hidden');
@@ -468,10 +593,7 @@ async function skipToConfirm(dlg) {
           rememberClosed(a.id);
         };
         bar.append(makeImg(a), text, close);
-        if (a.link) {
-          bar.classList.add('ma-link');
-          bar.onclick = () => window.open(a.link, '_blank', 'noopener');
-        }
+        activateMobileAd(bar, a);
         bar.classList.remove('hidden');
         document.body.classList.add('ma-bar-on');
       }
@@ -479,6 +601,6 @@ async function skipToConfirm(dlg) {
   } catch { /* 广告加载失败静默忽略，不影响刷机主功能 */ }
 })();
 </script>
-<script src="/assets/simulator.js?v=5"></script>
+<script src="/assets/simulator.js?v=6"></script>
 </body>
 </html>

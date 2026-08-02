@@ -89,7 +89,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 
 - 源码在 StickMon 仓库 `web-simulator` 分支：`src/platform/web/`（WebPlatform 实现全部 12 个平台接口）+ `tools/build_web.sh`（Emscripten 构建）
 - 构建产物经**内容哈希化**后部署到 `public/sim/`（`stickmon.<md5前10位>.js/wasm/data`、`device-body.<hash>.webp`），通过 `/assets/sim/` 访问；`sim/index.html` 中的引用由 `scripts/hash-sim-assets.js` 自动改写（SIM_ASSETS 清单 + locateFile 映射），**禁止手改哈希清单**
-- 首页入口按钮手风琴展开，iframe 懒加载（`/assets/sim/index.html`）隔离 Emscripten Module 全局；存档存浏览器 localStorage（`stickmon_` 前缀），与设备 NVS 无关
+- 首页入口按钮手风琴展开，iframe 懒加载（`/assets/sim/index.html`）隔离 Emscripten Module 全局；再次点击入口会销毁 iframe（停止 WASM / 音频 / 定时器，等同设备关机），下次点击重新创建；存档存浏览器 localStorage（`stickmon_` 前缀），与设备 NVS 无关
 - **Web 端与真机行为差异**：仅"主菜单长按 B 进休眠"这一条路径在 Web 构建下被屏蔽（`processInput` 主场景分支的 `#if !defined(__EMSCRIPTEN__)`）；各场景内的长按 B 快捷操作 Web/真机一致正常响应。真机主场景长按 B 进深睡；Web 无深睡概念且该路径曾坠入死循环卡死页面，`enterDeepSleep()` 在 Web 下存档后直接返回作为兜底
 - **云端发版（首选，GitHub Actions）**：StickMon 仓库 `.github/workflows/release-simulator.yml`（在 main 分支）——push main 或手动触发 → 自动 merge main 到 web-simulator → emsdk 云编译 → 哈希化推送 flasher `public/sim/`。依赖仓库 Secret `FLASHER_PUSH_TOKEN`。**最后一公里**：Actions 只推到 GitHub，部署机需 `git pull` 才上线（静态文件即时生效，无需重启服务）。merge 冲突时 workflow 标红不发布，人工解冲突后重新触发
 - **一键发布（手动备用）**：StickMon 仓库执行 `tools/release_web.sh`（构建 → 拷贝产物 → 哈希化）。`web/index.html` 是模拟器页面唯一编辑源，禁止直接改 flasher 侧 `public/sim/index.html`
@@ -134,7 +134,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 - 数据库不存签名 URL，只存对象 key，渲染时动态签名
 - 管理端上传图片（轮播 / 固件封面 / 广告二维码）在 admin.html 浏览器端压缩为 WebP（轮播 ≤1600px、封面 ≤800px q0.82、二维码 ≤600px q0.9 保扫码识别率）后再提交，服务端无需图像依赖；存量轮播已于 2026-07-31 迁移 WebP
 - 侧边广告位（ads 表 + `/api/ads` 公开 + `/api/admin/ads` 管理）：fixed 悬浮主页两侧，仅 ≥1400px 宽屏显示；每侧最多 2 条（公开接口按 sort 截断）；访客点 × 关闭按广告 id 存 localStorage（`stickmon_ads_closed`），新广告 id 会重新显示；广告图对象存储 `ads/` 前缀；编辑不支持换图（删除重传）
-- 窄屏（<1400px）广告形态由 settings 表 `mobile_ad_style` 控制（both/inline/bar/none，默认 both，管理端"窄屏展示形态"下拉 + `PUT /api/admin/settings/mobile-ad-style`）：inline=footer 上方内嵌卡片（展示全部启用广告、不参与关闭记忆）；bar=底部悬浮条（仅第一条未关闭广告、per-id 关闭记忆、body 加 `.ma-bar-on` 占位）；`/api/ads` 响应带 `mobileStyle` 字段，前端三形态断点互斥（≥1400px 窄屏形态 `display:none !important`）
+- 窄屏（<1400px）广告形态由 settings 表 `mobile_ad_style` 控制（both/inline/bar/none，默认 both，管理端"窄屏展示形态"下拉 + `PUT /api/admin/settings/mobile-ad-style`）：inline=footer 上方内嵌卡片（展示全部启用广告、不参与关闭记忆）；bar=底部悬浮条（仅第一条未关闭广告、per-id 关闭记忆、body 加 `.ma-bar-on` 占位）；两种形态有 link 时点击跳转、无 link 时点击查看二维码大图；`/api/ads` 响应带 `mobileStyle` 字段，前端三形态断点互斥（≥1400px 窄屏形态 `display:none !important`）
 - 代码风格：CommonJS、`'use strict'`、同步 `node:sqlite` API、中文注释；新增模块遵循现有文件头注释格式（说明用途 + 环境变量）
 - 一切运行时状态只写 `DATA_DIR` 及其子目录；仓库目录内不放运行时产物（`data/` 已在 .gitignore）
 
