@@ -154,6 +154,8 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       name: fw.name,
       version: fw.version,
       new_install_prompt_erase: false,
+      // StickMon 不支持 Improv Wi-Fi 配网，跳过探测可避免安装确认与串口关闭产生竞态。
+      new_install_improv_wait_time: 0,
       builds: [{
         chipFamily: fw.chip,
         parts,

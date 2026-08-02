@@ -70,6 +70,7 @@ window.FLASHER_I18N = {
       downloading: '正在下载并读取固件文件',
       ready: '固件准备完成，即将开始写入',
       serialSlow: '若长时间无响应，请按住 BOOT 键后重试',
+      serialTimeout: '串口切换超时，请关闭弹窗，按住 BOOT 键并重新连接',
       downloadSlow: '正在等待固件下载，请保持网络连接',
     },
   },

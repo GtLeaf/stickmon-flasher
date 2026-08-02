@@ -29,7 +29,7 @@ pio run -t buildfs         # 产出 littlefs.bin
 
 - 玩家可见文案集中在 `public/flasher-i18n.js`（`window.FLASHER_I18N`）：`dialog` 是 esp-web-tools 弹窗的英中对照表（主页通过监听弹窗 shadowRoot 实时替换），`debug` 是串口调试面板文案。新增弹窗文案先补对照表。
 - 弹窗内不提供 Logs & Console / 擦除入口；刷机永不全片擦除（保留 NVS 存档）。安装成功后点「ok」直接关闭弹窗，不再回到 Install 菜单页。串口日志用主页顶部「调试」弹窗（Web Serial，115200）。
-- 上述两点依赖 esp-web-tools@10 的内部字段（`_startInstall` / `_state` / `_manifest`），升级大版本时需复查。
+- manifest 通过 `new_install_improv_wait_time: 0` 跳过 StickMon 不支持的 Improv 探测；上述弹窗交互固定适配 esp-web-tools@10.4.0 的内部字段（`_startInstall` / `_state` / `_manifest` / `_client`），升级版本时需复查。
 
 ## 服务器部署
 

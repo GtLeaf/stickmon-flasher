@@ -80,7 +80,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 ## 前端约定
 
 - 玩家可见文案集中在 `public/flasher-i18n.js`（`window.FLASHER_I18N`）：`dialog.exact` 是 esp-web-tools 弹窗的英中精确对照表（**值为空串表示整块隐藏该入口**，如 Logs & Console、Erase User Data），`dialog.patterns` 是带动态内容的正则替换，`debug` 是页面自带串口调试面板（Web Serial，115200）文案。新增弹窗文案先补对照表。
-- 刷机永不全片擦除（保留 NVS 存档）；安装成功后点「ok」直接关闭弹窗。弹窗交互依赖 esp-web-tools@10 的内部字段（`_startInstall` / `_state` / `_manifest`），升级大版本时需复查。
+- 刷机永不全片擦除（保留 NVS 存档）；manifest 用 `new_install_improv_wait_time: 0` 跳过固件不支持的 Improv 探测；安装成功后点「ok」直接关闭弹窗。弹窗交互固定适配 esp-web-tools@10.4.0 的内部字段（`_startInstall` / `_state` / `_manifest` / `_client`），升级版本时需复查。
 - WebSerial 强制 HTTPS；仅支持桌面 Chrome / Edge / Brave / Opera（Safari、Firefox 不支持），页面有不支持提示横幅。
 - 管理端上传图片（轮播 / 固件封面）在 admin.html 浏览器端用 canvas 压缩为 WebP q0.82（轮播 ≤1600px、封面 ≤800px，仅当压缩后更小时才替换）后再提交，服务端无需图像依赖。
 - **X-Frame-Options 为 SAMEORIGIN**（模拟器 iframe 需要），禁止改回 DENY。
