@@ -54,7 +54,8 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 - **X-Frame-Options 为 SAMEORIGIN**（iframe 需要），禁止改回 DENY
 - 存档存浏览器 localStorage（`stickmon_` 前缀），与设备 NVS 无关
 - **Web 端与真机行为差异**：仅"主菜单长按 B 进休眠"这一条路径在 Web 构建下被屏蔽（`processInput` 主场景分支的 `#if !defined(__EMSCRIPTEN__)`）；各场景内的长按 B 快捷操作 Web/真机一致正常响应。真机主场景长按 B 进深睡；Web 无深睡概念且该路径曾坠入死循环卡死页面，`enterDeepSleep()` 在 Web 下存档后直接返回作为兜底（覆盖休眠超时等其他触达路径）
-- **一键发布（标准流程）**：StickMon 仓库执行 `tools/release_web.sh`（构建 → 拷贝产物 → 哈希化，一条命令；静态文件即时生效，无需重启服务）。`web/index.html` 是模拟器页面唯一编辑源，禁止直接改 flasher 侧 `public/sim/index.html`
+- **云端发版（首选，GitHub Actions）**：StickMon 仓库 `.github/workflows/release-simulator.yml`（在 main 分支）——push main 或 Actions 页手动触发 → 自动 merge main 到 web-simulator → emsdk 云编译（actions/cache）→ 哈希化推送 flasher `public/sim/` + 推回 web-simulator。依赖仓库 Secret `FLASHER_PUSH_TOKEN`（推 flasher 的 PAT）。**最后一公里**：Actions 只推到 GitHub，沙箱需 `git pull` 才上线（静态文件即时生效）。merge 冲突时 workflow 标红不发布，人工解冲突后重新触发
+- **一键发布（沙箱手动流程，备用）**：StickMon 仓库执行 `tools/release_web.sh`（构建 → 拷贝产物 → 哈希化，一条命令；静态文件即时生效，无需重启服务）。`web/index.html` 是模拟器页面唯一编辑源，禁止直接改 flasher 侧 `public/sim/index.html`
 - 环境位置（沙箱 /tmp 会被清空，一律放 /workspace 持久区）：
   - StickMon 仓库：`/workspace/StickMon`（web-simulator 分支），remote 为 GitHub 私有库，凭证在 `/workspace/ssh/.git-credentials`（600 权限）；若 /root/.gitconfig 被清，执行 `git config --global credential.helper 'store --file=/workspace/ssh/.git-credentials'` 恢复
   - emsdk：`/workspace/emsdk`（`tools/release_web.sh` 默认读这里，可用 `EMSDK` 环境变量覆盖）
