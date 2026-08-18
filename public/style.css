@@ -48,6 +48,10 @@ body {
 }
 .topbar button.admin-link:hover { color: var(--accent); }
 
+/* ---- 顶栏仓库链接（GitHub 图标 + 文字） ---- */
+.topbar a.repo-link { display: inline-flex; align-items: center; gap: 6px; }
+.topbar a.repo-link svg { width: 15px; height: 15px; fill: currentColor; }
+
 /* ---- 实时在线数 ---- */
 .online-pill {
   display: inline-flex; align-items: center; gap: 5px;
