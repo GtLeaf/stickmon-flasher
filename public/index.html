@@ -114,16 +114,27 @@
 </div>
 
 <script src="/assets/flasher-i18n.js?v=4"></script>
+<script src="/assets/analytics.js?v=2"></script>
 <script src="/assets/online.js?v=2"></script>
 <script type="module">
 const listEl = document.getElementById('list');
 const emptyEl = document.getElementById('empty');
+const firmwareBytesByManifest = new Map();
+const firmwareMetaByManifest = new Map();
+const attemptByManifest = new Map();
+const A = window.StickMonAnalytics || {
+  track: () => null,
+  markContentReady: () => {},
+  createId: () => `${Date.now()}-${Math.random()}`,
+};
 
 // 环境检测
-if (!('serial' in navigator)) {
+const webserialSupported = 'serial' in navigator;
+const httpsSupported = location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname);
+if (!webserialSupported) {
   document.getElementById('no-webserial').classList.remove('hidden');
 }
-if (location.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(location.hostname)) {
+if (!httpsSupported) {
   document.getElementById('no-https').classList.remove('hidden');
 }
 
@@ -136,11 +147,27 @@ function fmtDate(ts) {
 }
 
 async function load() {
-  const res = await fetch('/api/firmwares');
-  const { firmwares } = await res.json();
+  const startedAt = performance.now();
+  let firmwares;
+  try {
+    const res = await fetch('/api/firmwares');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    ({ firmwares } = await res.json());
+    const requestMs = Math.max(0, Math.round(performance.now() - startedAt));
+    A.track('firmware_list_loaded', { count: firmwares.length, request_ms: requestMs });
+  } catch (error) {
+    const requestMs = Math.max(0, Math.round(performance.now() - startedAt));
+    A.track('firmware_list_failed', { error_code: 'request_failed', request_ms: requestMs });
+    throw error;
+  }
+  A.markContentReady(firmwares.length);
   if (!firmwares.length) { emptyEl.classList.remove('hidden'); return; }
 
   firmwares.forEach((fw, i) => {
+    const manifestPath = `/api/firmwares/${fw.id}/manifest.json`;
+    const manifestUrl = new URL(manifestPath, location.href).href;
+    firmwareBytesByManifest.set(manifestUrl, Number(fw.totalSize) || 0);
+    firmwareMetaByManifest.set(manifestUrl, { id: fw.id, version: fw.version, name: fw.name });
     const card = document.createElement('div');
     card.className = 'card';
     card.innerHTML = `
@@ -157,13 +184,24 @@ async function load() {
         <div class="name">${fw.name}</div>
         <div class="meta">${fw.chip} · ${fmtSize(fw.totalSize)} · ${fmtDate(fw.createdAt)} · 已刷 ${fw.downloads} 次</div>
         ${fw.notes ? `<div class="notes">${fw.notes}</div>` : ''}
-        <esp-web-install-button manifest="/api/firmwares/${fw.id}/manifest.json">
+        <esp-web-install-button manifest="${manifestPath}">
           <button class="flash-btn" slot="activate">⚡ 一键刷入</button>
           <span slot="unsupported">浏览器不支持，请用 Chrome / Edge</span>
           <span slot="not-allowed">需要 HTTPS 环境</span>
         </esp-web-install-button>
       </div>`;
     listEl.appendChild(card);
+    const flashButton = card.querySelector('.flash-btn');
+    flashButton?.addEventListener('click', () => {
+      const attemptId = A.createId();
+      attemptByManifest.set(manifestUrl, { attemptId, ...firmwareMetaByManifest.get(manifestUrl) });
+      A.track('firmware_flash_clicked', {
+        firmware_id: fw.id,
+        firmware_version: fw.version,
+        card_index: i,
+        attempt_id: attemptId,
+      });
+    });
   });
 }
 
@@ -229,8 +267,173 @@ function translateTree(root) {
 }
 
 const installPhase = new WeakMap();
+const installDownloads = new WeakMap();
+const installMeta = new WeakMap();
+
+function getInstallMeta(dlg) {
+  let manifestUrl = null;
+  try { manifestUrl = new URL(dlg.manifestPath, location.href).href; } catch { /* 使用未知固件信息 */ }
+  const known = manifestUrl && attemptByManifest.get(manifestUrl);
+  let meta = installMeta.get(dlg);
+  if (!meta) {
+    const firmware = (manifestUrl && firmwareMetaByManifest.get(manifestUrl)) || known || {};
+    meta = {
+      manifestUrl,
+      attemptId: known?.attemptId || A.createId(),
+      firmwareId: firmware.id,
+      firmwareVersion: firmware.version,
+      started: false,
+      startedAt: 0,
+      lastPhase: null,
+      lastPhaseAt: Date.now(),
+      outcome: null,
+    };
+    installMeta.set(dlg, meta);
+    A.track('install_dialog_opened', {
+      attempt_id: meta.attemptId,
+      firmware_id: meta.firmwareId,
+    });
+  }
+  return meta;
+}
+
+function phaseFromInstallState(dlg, state) {
+  if (!state) return dlg._state === 'INSTALL' ? 'serial_switching' : null;
+  if (state.state === 'initializing') return 'serial_initializing';
+  if (state.state === 'preparing') return state.details?.done ? 'ready_to_flash' : 'firmware_downloading';
+  if (state.state === 'finished') return 'finished';
+  if (/verif/i.test(state.state || '')) return 'verifying';
+  if (/write|flash|install/i.test(state.state || '')) return 'writing';
+  return null;
+}
+
+function installErrorCode(dlg, state) {
+  const text = String(dlg._error || state?.message || '').toLowerCase();
+  if (/cancel|abort|close/.test(text)) return 'user_cancelled';
+  if (/timeout|timed out/.test(text)) return 'serial_timeout';
+  if (/serial|port/.test(text)) return 'serial_busy';
+  if (/manifest/.test(text)) return 'manifest_download_failed';
+  if (/download|network|fetch/.test(text)) return 'firmware_download_failed';
+  if (/verify/.test(text)) return 'verify_failed';
+  if (/write|flash|install/.test(text)) return 'flash_write_failed';
+  return 'unknown';
+}
+
+function trackInstallState(dlg) {
+  const meta = getInstallMeta(dlg);
+  const state = dlg._installState;
+  const now = Date.now();
+  if (dlg._state === 'INSTALL' && !meta.started) {
+    meta.started = true;
+    meta.startedAt = now;
+    A.track('install_started', {
+      attempt_id: meta.attemptId,
+      firmware_id: meta.firmwareId,
+      firmware_version: meta.firmwareVersion,
+    });
+  }
+
+  if (dlg._state === 'ERROR' || state?.state === 'error') {
+    if (!meta.outcome) {
+      meta.outcome = 'failed';
+      A.track('install_failed', {
+        phase: meta.lastPhase || 'dialog_opened',
+        error_code: installErrorCode(dlg, state),
+        total_ms: meta.startedAt ? Math.max(0, now - meta.startedAt) : 0,
+        attempt_id: meta.attemptId,
+      });
+    }
+    return;
+  }
+
+  const phase = phaseFromInstallState(dlg, state);
+  if (phase && phase !== meta.lastPhase) {
+    const phaseElapsed = meta.lastPhaseAt ? Math.max(0, now - meta.lastPhaseAt) : 0;
+    meta.lastPhase = phase;
+    meta.lastPhaseAt = now;
+    A.track('install_phase_changed', {
+      phase,
+      phase_elapsed_ms: phaseElapsed,
+      attempt_id: meta.attemptId,
+    });
+  }
+  if (state?.state === 'finished' && meta.outcome !== 'succeeded') {
+    meta.outcome = 'succeeded';
+    A.track('install_succeeded', {
+      total_ms: meta.startedAt ? Math.max(0, now - meta.startedAt) : 0,
+      attempt_id: meta.attemptId,
+      firmware_version: meta.firmwareVersion,
+    });
+  }
+}
+
+// esp-web-tools 下载固件时只暴露 preparing 状态，没有字节进度回调。
+// 旁路读取 Response.clone() 的流来统计真实下载量，不改变刷机库收到的原始响应。
+const nativeFetch = window.fetch.bind(window);
+window.fetch = async (input, init) => {
+  let candidate = null;
+  const dlg = document.querySelector('ewt-install-dialog');
+  const state = dlg && dlg._installState;
+  if (dlg && state && state.state === 'preparing' && !state.details?.done && state.build?.parts) {
+    try {
+      const requestUrl = new URL(input instanceof Request ? input.url : String(input), location.href).href;
+      const manifestUrl = new URL(dlg.manifestPath, location.href).href;
+      const partBase = /^(blob:|data:)/.test(dlg.manifestPath) ? location.href : manifestUrl;
+      if (state.build.parts.some((part) => new URL(part.path, partBase).href === requestUrl)) {
+        candidate = { dlg, manifestUrl };
+      }
+    } catch { /* 非标准请求交给原始 fetch 处理 */ }
+  }
+
+  const response = await nativeFetch(input, init);
+  const total = candidate && firmwareBytesByManifest.get(candidate.manifestUrl);
+  if (!candidate || !response.ok || !response.body || !total) return response;
+
+  let tracker = installDownloads.get(candidate.dlg);
+  if (!tracker || tracker.manifestUrl !== candidate.manifestUrl || tracker.complete) {
+    tracker = {
+      manifestUrl: candidate.manifestUrl,
+      total,
+      entries: new Set(),
+      completed: 0,
+      expected: state.build.parts.length,
+      complete: false,
+      frame: 0,
+    };
+    installDownloads.set(candidate.dlg, tracker);
+  }
+  const entry = { loaded: 0 };
+  tracker.entries.add(entry);
+  updateInstallProgress(candidate.dlg);
+
+  const refresh = () => {
+    if (tracker.frame) return;
+    tracker.frame = requestAnimationFrame(() => {
+      tracker.frame = 0;
+      updateInstallProgress(candidate.dlg);
+    });
+  };
+  void (async () => {
+    try {
+      const reader = response.clone().body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        entry.loaded += value.byteLength;
+        refresh();
+      }
+    } catch { /* 统计失败不影响原始下载 */ }
+    finally {
+      tracker.completed += 1;
+      tracker.complete = tracker.completed >= tracker.expected;
+      updateInstallProgress(candidate.dlg);
+    }
+  })();
+  return response;
+};
 
 function updateInstallProgress(dlg) {
+  trackInstallState(dlg);
   if (dlg._state !== 'INSTALL' || !dlg._installConfirmed) {
     installPhase.delete(dlg);
     return;
@@ -242,6 +445,7 @@ function updateInstallProgress(dlg) {
   let label;
   let slowHint;
   let timeoutHint;
+  let percentage;
 
   if (!state) {
     key = 'switching';
@@ -267,6 +471,12 @@ function updateInstallProgress(dlg) {
       key = 'downloading';
       label = P.downloading;
       slowHint = P.downloadSlow;
+      const tracker = installDownloads.get(dlg);
+      if (tracker && tracker.total > 0) {
+        const loaded = [...tracker.entries].reduce((sum, entry) => sum + entry.loaded, 0);
+        percentage = Math.min(100, Math.floor(loaded / tracker.total * 100));
+        label += ` ${percentage}%`;
+      }
     }
   } else {
     installPhase.delete(dlg);
@@ -282,7 +492,11 @@ function updateInstallProgress(dlg) {
   else if (slowHint && elapsed >= 10) detail += ` · ${slowHint}`;
 
   const progress = dlg.shadowRoot.querySelector('ewt-page-progress');
-  if (progress && progress.label !== detail) progress.label = detail;
+  if (progress) {
+    const progressValue = key === 'downloading' ? percentage : undefined;
+    if (progress.progress !== progressValue) progress.progress = progressValue;
+    if (progress.label !== detail) progress.label = detail;
+  }
 }
 
 function localizeDialog(dlg) {
@@ -297,9 +511,20 @@ function localizeDialog(dlg) {
   // 准备阶段内部不一定触发 DOM 变化，每秒刷新耗时和慢操作提示。
   const progressTimer = setInterval(run, 1000);
   dlg.addEventListener('closed', () => {
+    const meta = installMeta.get(dlg);
+    if (meta && !meta.outcome) {
+      meta.outcome = 'cancelled';
+      A.track('install_cancelled', {
+        phase: meta.lastPhase || 'dialog_opened',
+        total_ms: meta.startedAt ? Math.max(0, Date.now() - meta.startedAt) : 0,
+        attempt_id: meta.attemptId,
+      });
+    }
     clearInterval(progressTimer);
     observer.disconnect();
     installPhase.delete(dlg);
+    installDownloads.delete(dlg);
+    installMeta.delete(dlg);
   }, { once: true });
   // 安装成功页的「ok」按钮默认会回到 esp-web-tools 的「Install xxx」菜单页，
   // 这里拦截它的点击，直接关闭整个弹窗（_handleClose 会释放串口并移除节点）。
@@ -308,6 +533,7 @@ function localizeDialog(dlg) {
   dlg.shadowRoot.addEventListener('click', (e) => {
     if (dlg._state !== 'INSTALL' || !dlg._installState || dlg._installState.state !== 'finished') return;
     if (!e.composedPath().some((el) => el.nodeName === 'EW-TEXT-BUTTON')) return;
+    trackInstallState(dlg);
     e.stopPropagation();
     e.preventDefault();
     dlg._handleClose().catch(() => {});
@@ -380,9 +606,11 @@ async function skipToConfirm(dlg) {
       await port.open({ baudRate: 115200 });
     } catch (e) {
       append(T.connectFailed + e.message + '\n');
+      A.track('serial_connect_failed', { error_code: 'open_failed' });
       port = null;
       return;
     }
+    A.track('serial_connected', { debug_source: 'debug_console' });
     connBtn.textContent = T.disconnect;
     statusEl.textContent = T.statusConnected;
     const decoder = new TextDecoder();
@@ -409,7 +637,10 @@ async function skipToConfirm(dlg) {
     await disconnect();
   }
 
-  entry.onclick = () => overlay.classList.remove('hidden');
+  entry.onclick = () => {
+    overlay.classList.remove('hidden');
+    A.track('debug_opened', { debug_source: 'serial_console' });
+  };
   document.getElementById('dbg-close').onclick = async () => {
     overlay.classList.add('hidden');
     await disconnect();
@@ -441,13 +672,28 @@ async function skipToConfirm(dlg) {
     });
 
     let cur = 0, timer = null;
+    const impressed = new Set();
     function render() {
       track.style.transform = `translateX(-${cur * 100}%)`;
       dotsEl.querySelectorAll('.dot').forEach((d, i) => d.classList.toggle('on', i === cur));
+      const slide = slides[cur];
+      if (slide && !impressed.has(slide.id)) {
+        impressed.add(slide.id);
+        A.track('slide_impression', { slide_id: slide.id, slide_index: cur });
+      }
     }
     function go(i, manual) {
+      const from = cur;
+      const direction = i > from ? 'next' : 'prev';
       cur = (i + slides.length) % slides.length;
       render();
+      if (manual && from !== cur) {
+        A.track('slide_changed', {
+          from_index: from,
+          to_index: cur,
+          direction,
+        });
+      }
       if (manual) restart();
     }
     function restart() {
@@ -517,15 +763,22 @@ async function skipToConfirm(dlg) {
     preview.classList.remove('hidden');
     document.body.classList.add('ad-preview-on');
     previewClose.focus();
+    A.track('ad_preview_opened', { ad_id: a.id, display_type: 'preview', has_link: false });
   };
-  const activateAd = (el, a, interactiveClass) => {
+  const activateAd = (el, a, interactiveClass, displayType, position) => {
     el.classList.add(interactiveClass);
     el.setAttribute('role', a.link ? 'link' : 'button');
     el.tabIndex = 0;
     el.setAttribute('aria-label', a.link ? `打开${a.title}` : `查看二维码大图：${a.title}`);
-    const activate = () => (a.link
-      ? window.open(a.link, '_blank', 'noopener')
-      : openPreview(a));
+    const activate = () => {
+      A.track('ad_clicked', {
+        ad_id: a.id,
+        display_type: displayType,
+        ad_position: position,
+        has_link: !!a.link,
+      });
+      return a.link ? window.open(a.link, '_blank', 'noopener') : openPreview(a);
+    };
     el.addEventListener('click', activate);
     el.addEventListener('keydown', (e) => {
       if (e.target !== el || !['Enter', ' '].includes(e.key)) return;
@@ -548,6 +801,9 @@ async function skipToConfirm(dlg) {
     const { ads, mobileStyle } = await (await fetch('/api/ads')).json();
     if (!ads || !ads.length) return;
     const closed = new Set(getClosed());
+    const wideViewport = window.matchMedia
+      ? window.matchMedia('(min-width: 1400px)').matches
+      : window.innerWidth >= 1400;
 
     // 形态一：宽屏两侧悬浮卡片（≥1400px；尊重关闭记忆）
     const boxes = {
@@ -565,9 +821,11 @@ async function skipToConfirm(dlg) {
         e.stopPropagation();
         card.remove();
         rememberClosed(a.id);
+        A.track('ad_closed', { ad_id: a.id, display_type: 'desktop_side', ad_position: a.side });
       };
       card.append(close, makeImg(a), makeText(a));
-      activateAd(card, a, 'ad-link');
+      activateAd(card, a, 'ad-link', 'desktop_side', a.side);
+      if (wideViewport) A.track('ad_impression', { ad_id: a.id, display_type: 'desktop_side', ad_position: a.side, has_link: !!a.link });
       boxes[a.side].appendChild(card);
     }
     for (const side of ['left', 'right']) {
@@ -585,7 +843,8 @@ async function skipToConfirm(dlg) {
         text.className = 'ma-card-text';
         text.appendChild(makeText(a));
         card.append(makeImg(a), text);
-        activateAd(card, a, 'ma-link');
+        activateAd(card, a, 'ma-link', 'mobile_inline', 'inline');
+        if (!wideViewport) A.track('ad_impression', { ad_id: a.id, display_type: 'mobile_inline', ad_position: 'inline', has_link: !!a.link });
         inline.appendChild(card);
       }
       if (inline.childElementCount) inline.classList.remove('hidden');
@@ -607,9 +866,11 @@ async function skipToConfirm(dlg) {
           bar.classList.add('hidden');
           document.body.classList.remove('ma-bar-on');
           rememberClosed(a.id);
+          A.track('ad_closed', { ad_id: a.id, display_type: 'mobile_bar', ad_position: 'bar' });
         };
         bar.append(makeImg(a), text, close);
-        activateAd(bar, a, 'ma-link');
+        activateAd(bar, a, 'ma-link', 'mobile_bar', 'bar');
+        if (!wideViewport) A.track('ad_impression', { ad_id: a.id, display_type: 'mobile_bar', ad_position: 'bar', has_link: !!a.link });
         bar.classList.remove('hidden');
         document.body.classList.add('ma-bar-on');
       }
@@ -617,6 +878,6 @@ async function skipToConfirm(dlg) {
   } catch { /* 广告加载失败静默忽略，不影响刷机主功能 */ }
 })();
 </script>
-<script src="/assets/simulator.js?v=6"></script>
+<script src="/assets/simulator.js?v=7"></script>
 </body>
 </html>

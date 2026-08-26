@@ -80,5 +80,19 @@ WantedBy=multi-user.target
 | `DAILY_DOWNLOAD_MB` | 200 | 每 IP 每日下载流量配额 |
 | `TRUST_PROXY` | — | 置 1：反代后取真实 IP（频控需要） |
 | `NODE_ENV` | — | production 时 Cookie 加 Secure |
+| `POSTHOG_PROJECT_TOKEN` | — | PostHog Cloud 项目 token；未设置时仅接收并校验埋点，不向外转发 |
+| `POSTHOG_HOST` | https://us.i.posthog.com | PostHog Cloud 区域地址；EU 项目填 `https://eu.i.posthog.com` |
+| `ANALYTICS_DEBUG` | — | 置 1：在服务端控制台打印已接收的事件名，便于调试 |
+
+## 埋点
+
+首期使用 PostHog Cloud Free。配置 `POSTHOG_PROJECT_TOKEN` 后，浏览器事件先批量发送到站内 `POST /api/events`，服务端完成白名单、字段类型、批次大小和去重校验，再异步转发到 PostHog `/batch/` 接口。未配置 token 时接口仍会返回 `202` 并完成本地校验，但事件不会持久化；本地调试可同时设置 `ANALYTICS_DEBUG=1` 查看控制台事件名。
+
+```bash
+POSTHOG_PROJECT_TOKEN=phc_xxx \
+POSTHOG_HOST=https://us.i.posthog.com \
+ANALYTICS_DEBUG=1 \
+ADMIN_PASSWORD=你的口令 node server.js
+```
 
 设计细节见 [设计文档.md](设计文档.md)。

@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const multer = require('multer');
 const store = require('./db');
 const online = require('./online');
+const analytics = require('./analytics');
 const { consumeBytes, DAILY_BYTE_CAP } = require('./ratelimit');
 
 // ESP32-S3 固定偏移（bootloader / partitions / boot_app0 由芯片与 SDK 约定），
@@ -96,6 +97,9 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     res.json({ online: online.beat(req.body?.clientId) });
   });
 
+  /** 埋点批量接收：先做类型/白名单校验，再异步转发到 PostHog。 */
+  app.post('/api/events', apiLimiter, analytics.handleEvents);
+
   /** 固件列表（主页画廊数据） */
   app.get('/api/firmwares', apiLimiter, async (req, res) => {
     const list = store.listFirmwares(db).map((fw) => ({
@@ -150,6 +154,14 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       }));
     }
 
+    const requestId = crypto.randomUUID();
+    res.setHeader('X-Analytics-Request-Id', requestId);
+    analytics.recordServerEvent('manifest_requested', {
+      firmware_id: fw.id,
+      firmware_version: fw.version,
+      http_status: 200,
+      request_id: requestId,
+    });
     res.json({
       name: fw.name,
       version: fw.version,
@@ -169,6 +181,20 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     if (!fw) return res.status(404).json({ error: 'not found' });
     const entry = fw.files.find((f) => f.file === req.params.filename);
     if (!entry) return res.status(404).json({ error: 'not found' });
+    const requestId = crypto.randomUUID();
+    res.setHeader('X-Analytics-Request-Id', requestId);
+    res.on('finish', () => {
+      const success = res.statusCode >= 200 && res.statusCode < 300;
+      const properties = {
+        firmware_id: fw.id,
+        file_key: entry.file,
+        bytes: success ? entry.size : 0,
+        http_status: res.statusCode,
+        request_id: requestId,
+      };
+      if (!success) properties.error_code = 'download_failed';
+      analytics.recordServerEvent(success ? 'bin_download_finished' : 'bin_download_failed', properties);
+    });
     if (!consumeBytes(req, entry.size)) {
       return res.status(429).json({
         error: `当日下载流量超限（每 IP 每日 ${Math.round(DAILY_BYTE_CAP / 1024 / 1024)}MB），请明天再来`,

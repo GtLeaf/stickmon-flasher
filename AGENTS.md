@@ -34,6 +34,9 @@ pnpm start            # 生产启动（NODE_ENV=production，数据目录默认 
 | `GLOBAL_REQ_PER_MIN` | 1200 | 全局请求速率熔断闸 |
 | `GLOBAL_DAILY_EGRESS_MB` | 2048 | 全局日出口字节熔断闸（仅源站出站） |
 | `PRESIGN_URL_TTL` | 600 | 预签名 URL 有效期（秒），统一在 `src/storage.js` 控制 |
+| `POSTHOG_PROJECT_TOKEN` | — | PostHog Cloud 项目 token；配置后启用埋点异步转发 |
+| `POSTHOG_HOST` | `https://us.i.posthog.com` | PostHog Cloud 区域地址；EU 项目使用 `https://eu.i.posthog.com` |
+| `ANALYTICS_DEBUG` | — | 置 `1`：服务端控制台打印已接收埋点事件名 |
 | `COZE_BUCKET_ENDPOINT_URL` / `COZE_BUCKET_NAME` | — | 对象存储端点/桶名；两者都配置了才启用存储模式 |
 | `STORAGE_PREFIX` | `stickmon-flasher/` | 对象 key 前缀 |
 | `FIRMWARE_BUILD_DIR` / `BOOT_APP0_BIN` / `PARTITIONS_CSV` | 指向相邻 StickMon 工程的 PlatformIO 产物 | 管理页"构建产物自动拉取"的数据源 |
