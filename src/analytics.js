@@ -103,7 +103,9 @@ function posthogEvent(event) {
 }
 
 async function forward(events) {
-  if (!TOKEN || !events.length || typeof fetch !== 'function') return { configured: !!TOKEN, ok: !TOKEN };
+  if (!TOKEN) return { configured: false, ok: true };
+  if (!events.length) return { configured: true, ok: true };
+  if (typeof fetch !== 'function') return { configured: true, ok: false };
   try {
     const response = await fetch(getPosthogEndpoint(), {
       method: 'POST',
@@ -154,11 +156,29 @@ async function handleEvents(req, res) {
     received_at: new Date().toISOString(),
   }));
   logAccepted(events, !!TOKEN);
-  // 快速确认客户端，外部分析平台异常不能阻塞刷机或模拟器主流程。
-  res.status(202).json({ ok: true, accepted: events.length, duplicates: duplicates.length, forwarding: !!TOKEN });
-  void forward(events).then((result) => {
-    // 外部平台失败时撤销去重标记，允许客户端用相同 event_id 重试。
-    if (TOKEN && !result.ok) events.forEach((event) => seenEventIds.delete(event.event_id));
+
+  // Coze 在响应结束后可能立即挂起实例，转发必须在请求生命周期内完成。
+  // 浏览器上报本身不阻塞业务流程；失败返回 503，由客户端保留原 event_id 重试。
+  const result = await forward(events);
+  if (TOKEN && !result.ok) {
+    events.forEach((event) => seenEventIds.delete(event.event_id));
+    res.setHeader('Retry-After', '5');
+    return res.status(503).json({
+      ok: false,
+      accepted: 0,
+      duplicates: duplicates.length,
+      forwarding: true,
+      forwarded: false,
+      error: 'posthog_forward_failed',
+    });
+  }
+
+  return res.status(202).json({
+    ok: true,
+    accepted: events.length,
+    duplicates: duplicates.length,
+    forwarding: result.configured,
+    forwarded: result.configured && result.ok,
   });
 }
 

@@ -86,7 +86,7 @@ WantedBy=multi-user.target
 
 ## 埋点
 
-首期使用 PostHog Cloud Free。配置 `POSTHOG_PROJECT_TOKEN` 后，浏览器事件先批量发送到站内 `POST /api/events`，服务端完成白名单、字段类型、批次大小和去重校验，再异步转发到 PostHog `/batch/` 接口。未配置 token 时接口仍会返回 `202` 并完成本地校验，但事件不会持久化；本地调试可同时设置 `ANALYTICS_DEBUG=1` 查看控制台事件名。
+首期使用 PostHog Cloud Free。配置 `POSTHOG_PROJECT_TOKEN` 后，浏览器事件先批量发送到站内 `POST /api/events`，服务端完成白名单、字段类型、批次大小和去重校验，并在请求生命周期内转发到 PostHog `/batch/` 接口；转发失败返回 `503`，客户端会保留原事件重试。未配置 token 时接口仍会返回 `202` 并完成本地校验，但事件不会持久化；本地调试可同时设置 `ANALYTICS_DEBUG=1` 查看控制台事件名。
 
 ```bash
 POSTHOG_PROJECT_TOKEN=phc_xxx \
