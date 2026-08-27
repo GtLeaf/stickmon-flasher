@@ -130,8 +130,6 @@
   window.addEventListener('pagehide', () => {
     if (open) endSession('pagehide');
   }, { once: true });
-  setInterval(emitHeartbeat, 30000);
-
   function openPanel() {
     A.track('simulator_open_clicked', { open_source: 'entry_button' });
     session = {

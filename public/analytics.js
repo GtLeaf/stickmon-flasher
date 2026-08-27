@@ -290,15 +290,6 @@
   document.addEventListener('pointerdown', registerInteraction, { capture: true, passive: true });
   document.addEventListener('keydown', registerInteraction, { capture: true, passive: true });
   window.addEventListener('pagehide', () => endPage('pagehide'), { once: true });
-  setInterval(() => {
-    if (pageEnded || document.visibilityState !== 'visible') return;
-    track('page_session_heartbeat', {
-      active_ms: currentActiveMs(),
-      hidden_ms: currentHiddenMs(),
-      interaction_count: interactionCount,
-    });
-    flush();
-  }, 30000);
   setInterval(() => flush(), FLUSH_MS);
 
   track('page_view', { path: location.pathname, referrer_source: document.referrer ? 'internal_or_external' : 'direct' });
