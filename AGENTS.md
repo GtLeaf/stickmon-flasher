@@ -52,6 +52,8 @@ src/circuitbreaker.js 全局熔断器（速率闸 + 日出口字节闸），防�
 src/routes.js    全部 API 路由（公开浏览/下载 + 管理 CRUD + 构建产物拉取）
 src/storage.js   对象存储封装：上传/预签名 URL/删除/DB 备份恢复
 src/online.js    在线人数统计（前端 30s 心跳 / 90s 离线 TTL，内存）
+src/analytics.js 用户行为埋点接收与 PostHog 转发：POST /api/events（事件白名单 + event_id 24h 内存去重 + 属性/批次强校验；POSTHOG_PROJECT_TOKEN 未配置时仅校验不外发；转发失败撤销去重标记允许客户端重试）
+public/analytics.js  埋点客户端 SDK（window.StickMonAnalytics）：会话/anonymous_id、sendBeacon 优先 + 批量队列 + 24h 重试上限
 public/          前端页面：index.html 刷机页、admin.html 管理页、flasher-i18n.js 文案、
                  online.js 心跳、simulator.js 模拟器入口、style.css
 public/sim/      WASM 模拟器产物（内容哈希命名，见下文"WASM 模拟器"节）
@@ -64,7 +66,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 
 ## API 路由速查（src/routes.js）
 
-公开接口：`POST /api/heartbeat`、`GET /api/firmwares`、`GET /api/firmwares/:id/image`（302 预签名 URL）、`GET /api/firmwares/:id/manifest.json`（esp-web-tools 刷机入口，记一次下载量）、`GET /files/:id/:filename`（仅本地模式，有每日字节闸）、`GET /api/slides` 及图片。
+公开接口：`POST /api/heartbeat`、`GET /api/firmwares`、`GET /api/firmwares/:id/image`（302 预签名 URL）、`GET /api/firmwares/:id/manifest.json`（esp-web-tools 刷机入口，记一次下载量）、`GET /files/:id/:filename`（仅本地模式，有每日字节闸）、`GET /api/slides` 及图片、`GET /api/ads`（带 mobileStyle）、`POST /api/events`（埋点上报，白名单+去重，详见 `埋点设计.md`）。
 
 管理接口（均需 `requireAdmin` 守卫 = 有效会话 + `x-requested-with: fetch` 自定义头防 CSRF）：`GET /api/admin/stats`（熔断/流量状态）、`POST|DELETE /api/admin/slides[/:id]`、`PUT /api/admin/slides/:id/move`、`GET /api/admin/next-version`、`GET /api/admin/build-info`、`GET /api/admin/build-files/:key`、`POST /api/admin/firmwares`（multipart：5 个 bin + 可选封面 + 元数据）、`PUT|DELETE /api/admin/firmwares/:id`。
 
@@ -96,6 +98,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 - **Web 端与真机行为差异**：仅"主菜单长按 B 进休眠"这一条路径在 Web 构建下被屏蔽（`processInput` 主场景分支的 `#if !defined(__EMSCRIPTEN__)`）；各场景内的长按 B 快捷操作 Web/真机一致正常响应。真机主场景长按 B 进深睡；Web 无深睡概念且该路径曾坠入死循环卡死页面，`enterDeepSleep()` 在 Web 下存档后直接返回作为兜底
 - **云端发版（首选，GitHub Actions）**：StickMon 仓库 `.github/workflows/release-simulator.yml`（在 main 分支）——push main 或手动触发 → 自动 merge main 到 web-simulator → emsdk 云编译 → 哈希化推送 flasher `public/sim/`。依赖仓库 Secret `FLASHER_PUSH_TOKEN`。**最后一公里**：Actions 只推到 GitHub，部署机需 `git pull` 才上线（静态文件即时生效，无需重启服务）。merge 冲突时 workflow 标红不发布，人工解冲突后重新触发
 - **一键发布（手动备用）**：StickMon 仓库执行 `tools/release_web.sh`（构建 → 拷贝产物 → 哈希化）。`web/index.html` 是模拟器页面唯一编辑源，禁止直接改 flasher 侧 `public/sim/index.html`
+- **埋点桥（postMessage 契约）**：iframe 内 `web/index.html` 通过 `parent.postMessage({type:'stickmon:notify', kind:ready|input|load_failed})` 通知外层（WASM 就绪 / 首次输入 / 加载失败），外层 `simulator.js` 监听并转交 `StickMonAnalytics`；两侧必须同构，改桥接协议时**先改 StickMon 源再同步 flasher**，否则 Actions 发版会覆盖丢失
 - 环境位置（沙箱 /tmp 会被清空，一律放 /workspace 持久区）：
   - StickMon 仓库：`/workspace/StickMon`（web-simulator 分支），凭证在 `/workspace/ssh/.git-credentials`（600 权限）；若 `~/.gitconfig` 被清，执行 `git config --global credential.helper 'store --file=/workspace/ssh/.git-credentials'` 恢复
   - emsdk：`/workspace/emsdk`（`tools/release_web.sh` 默认读这里，可用 `EMSDK` 环境变量覆盖）；flasher 路径默认 `/workspace/projects`，可用 `FLASHER` 覆盖
