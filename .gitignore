@@ -2,6 +2,9 @@ node_modules/
 data/
 *.log
 
+# 本地敏感配置（如 POSTHOG_PROJECT_TOKEN），绝不入库
+.env.local
+
 # Preview files
 .preview
 .cozeproj/reduction
