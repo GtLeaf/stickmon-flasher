@@ -266,7 +266,7 @@ document.addEventListener('keyup', (e) => {
 
 // ── Emscripten Module config ─────────────────────────────────────────
 // 哈希资产清单（scripts/hash-sim-assets.js 自动生成，请勿手改）
-var SIM_ASSETS = {"stickmon.wasm":"stickmon.86a1dc77d5.wasm","stickmon.data":"stickmon.949cbfd0e9.data"};
+var SIM_ASSETS = {"stickmon.wasm":"stickmon.519c62ef7e.wasm","stickmon.data":"stickmon.d353d1a22e.data"};
 
 var Module = {
   canvas: document.getElementById('stickmon-canvas'),
@@ -279,7 +279,7 @@ var Module = {
     }
     document.getElementById('loading').classList.add('done');
     runtimeReady = true;
-    notifyParent('ready', { simulatorVersion: SIM_ASSETS['stickmon.wasm'] || 'web' });
+    notifyParent('ready', { simulatorVersion: (typeof SIM_ASSETS !== 'undefined' && SIM_ASSETS['stickmon.wasm']) || 'web' });
     bindButton(document.getElementById('btn-a'), 0);
     bindButton(document.getElementById('btn-b'), 1);
     bindShakeControl(document.getElementById('shake-control'));
@@ -289,7 +289,7 @@ var Module = {
   printErr: function(text) { console.warn('[StickMon]', text); },
 };
 </script>
-<script src="stickmon.431d018b6a.js"></script>
+<script src="stickmon.17ec205ebb.js"></script>
 
 </body>
 </html>
