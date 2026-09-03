@@ -83,31 +83,36 @@ async function bootstrap() {
     if (count > 0) return;
     const files = fs.readdirSync(seedDir).filter((f) => /\.(png|jpe?g|webp)$/i.test(f)).sort();
     if (!files.length) return;
-    // 同步上传到对象存储（如果可用）
+    // 上传成功才落库（与手动上传路径同构）：杜绝「行在、对象不在」的断链行进备份链。
+    // 旧顺序「先插行（裸文件名）→ 成功才 UPDATE 为 key」在 PUT 失败时会把断链行
+    // 永久写进库（裸名拼出的对象 key 必 404，见 2026-09-04 线上 slide1 断链事故）
     (async () => {
+      let imported = 0;
       for (const f of files) {
         const id = crypto.randomUUID();
         const ext = path.extname(f).toLowerCase();
         const dest = `${id}${ext}`;
         const localPath = path.join(DATA_DIR, 'slides', dest);
         fs.copyFileSync(path.join(seedDir, f), localPath);
-        db.prepare('INSERT INTO slides (id, file, sort, created_at) VALUES (?, ?, ?, ?)')
-          .run(id, dest, files.indexOf(f) + 1, Date.now());
+        const mimeType = ext === '.png' ? 'image/png'
+          : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
+          : ext === '.webp' ? 'image/webp' : 'application/octet-stream';
+        let file = dest; // 本地模式：裸文件名（走 /files 本地兜底）
         if (useStorage) {
           try {
-            const mimeType = ext === '.png' ? 'image/png'
-              : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
-              : ext === '.webp' ? 'image/webp' : 'application/octet-stream';
-            const key = await storage.uploadSlide(id, localPath, mimeType);
-            // 更新数据库中的 file 字段为存储 key
-            db.prepare('UPDATE slides SET file = ? WHERE id = ?').run(key, id);
+            file = await storage.uploadSlide(id, localPath, mimeType); // 先传对象，成功拿 key
           } catch (e) {
-            console.warn(`[storage] 初始轮播图 ${f} 上传失败:`, e.message);
+            console.warn(`[storage] 初始轮播图 ${f} 上传失败，跳过该行（不产生断链数据）:`, e.message);
+            continue; // 上传失败不插行：空缺好过断链
           }
         }
+        db.prepare('INSERT INTO slides (id, file, sort, created_at) VALUES (?, ?, ?, ?)')
+          .run(id, file, imported + 1, Date.now());
+        imported++;
       }
-      if (useStorage) storage.scheduleBackup(dbPath);
-      console.log(`[slides] 已导入 ${files.length} 张初始轮播图（来自 seed_slides/）`);
+      // 只有真的导入了内容才调度备份（防空备份随部署积压，见 restore.js v1 教训）
+      if (imported > 0 && useStorage) storage.scheduleBackup(dbPath);
+      console.log(`[slides] 已导入 ${imported}/${files.length} 张初始轮播图（来自 seed_slides/）`);
     })();
   })();
 
