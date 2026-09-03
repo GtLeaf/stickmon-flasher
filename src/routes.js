@@ -256,6 +256,24 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     res.json(circuitStats());
   });
 
+  /**
+   * 导出数据库快照（管理员）：对象存储跨环境隔离，线上 DB 原文无法从沙箱侧获取，
+   * 提供此接口让管理员随时把当前库（含固件/广告/轮播全部行）下载到本地留档。
+   * 与 doBackup 同策略：先 TRUNCATE checkpoint 把 WAL 合并进主文件，导出的是自包含单文件快照。
+   */
+  app.get('/api/admin/db-export', requireAdmin, (req, res) => {
+    try {
+      const dbPath = ctx.dbPath;
+      if (!fs.existsSync(dbPath)) return res.status(404).json({ error: '数据库文件不存在' });
+      const { DatabaseSync } = require('node:sqlite');
+      const ck = new DatabaseSync(dbPath);
+      try { ck.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } finally { ck.close(); }
+      res.download(dbPath, `flasher-export-${Date.now()}.db`);
+    } catch (e) {
+      res.status(500).json({ error: '导出失败：' + e.message });
+    }
+  });
+
   /** 上传轮播图（管理员，一次最多 6 张） */
   app.post('/api/admin/slides', requireAdmin, imageUpload.array('images', 6), async (req, res) => {
     const files = req.files || [];

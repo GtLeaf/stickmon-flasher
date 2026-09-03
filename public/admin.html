@@ -136,6 +136,7 @@
       <div id="ad-msg" class="msg"></div>
     </div>
 
+    <button class="btn secondary" onclick="doDbExport()">导出数据库</button>
     <button class="btn secondary" onclick="doLogout()">退出登录</button>
   </div>
 </div>
@@ -194,6 +195,28 @@ async function doLogin() {
 async function doLogout() {
   await fetch('/api/logout', { method: 'POST', headers: H });
   location.reload();
+}
+
+// 导出当前数据库快照（checkpoint 过的自包含 .db，含固件/广告/轮播全部行）。
+// 跨域 fetch + blob 触发下载，避免 <a download> 属性被浏览器忽略。
+async function doDbExport() {
+  try {
+    const res = await fetch('/api/admin/db-export', { headers: H });
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      throw new Error(j.error || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `flasher-export-${Date.now()}.db`;
+    link.click();
+    URL.revokeObjectURL(url);
+    toast('数据库已导出');
+  } catch (e) {
+    toast('导出失败：' + e.message);
+  }
 }
 
 async function fillNextVersion() {
