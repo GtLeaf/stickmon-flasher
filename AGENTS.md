@@ -51,6 +51,7 @@ src/ratelimit.js per-IP 滑动窗口限流（API 120/min、登录 10/10min、下
 src/circuitbreaker.js 全局熔断器（速率闸 + 日出口字节闸），防多 IP 分布式攻击总量失控
 src/routes.js    全部 API 路由（公开浏览/下载 + 管理 CRUD + 构建产物拉取）
 src/storage.js   对象存储封装：上传/预签名 URL/删除/DB 备份恢复
+src/restore.js  内容级自愈恢复（见"灾备与迁移"节）：本地库无固件且无广告且未做过恢复时，从最新备份补齐 firmwares/ads/slides 三表
 src/online.js    在线人数统计（前端 30s 心跳 / 90s 离线 TTL，内存）
 src/analytics.js 用户行为埋点接收与 PostHog 转发：POST /api/events（事件白名单 + event_id 24h 内存去重 + 属性/批次强校验；POSTHOG_PROJECT_TOKEN 未配置时仅校验不外发；转发失败撤销去重标记允许客户端重试）
 public/analytics.js  埋点客户端 SDK（window.StickMonAnalytics）：会话/anonymous_id、sendBeacon 优先 + 批量队列 + 24h 重试上限
@@ -128,6 +129,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 - 每次写操作后经 `scheduleBackup` 调度（2s 防抖）触发 `doBackup`
 - 备份前执行 `PRAGMA wal_checkpoint(TRUNCATE)`：WAL 合并进主文件，**备份是自包含单文件快照**（不再上传 WAL/SHM——SDK 上传自动加随机后缀，WAL key 恢复时无法配对，历史孤儿文件由 `cleanupOldBackups` 扫除）
 - `restoreDb` 仅当本地库**不存在或为空**时才从对象存储恢复（返回 `restored`/`local`/`empty`）；本地有库时一律以本地为准，防止陈旧远端覆盖较新本地。如需强制回滚到远端快照：停服后删除 `data/flasher.db*` 再启动
+- **内容级自愈（src/restore.js）**：补 `restoreDb` 覆盖不到的场景——首启早于第一个远端备份的环境（本地库从播种起就永远跳过文件级恢复，其他环境上传的固件/广告对它不可见）。启动时若本地**无固件且无广告**、且 settings 无幂等标记 `content_restore_done`，则从最新备份把 firmwares/ads/slides 三表补进本地库（slides 整表替换、firmwares/ads 按主键 INSERT OR REPLACE，settings/sessions 不动），成功后调度一次备份。本地有内容或已恢复过则静默跳过；任何失败不抛出、不影响启动。线上固件"消失"（DB 分代）即靠此机制自愈
 - 留 5 份，按文件名时间戳（`flasher_<ts>.db`）倒序取最新
 
 ## 开发规范

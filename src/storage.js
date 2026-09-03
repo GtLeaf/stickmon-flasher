@@ -223,6 +223,17 @@ async function restoreDb(localPath) {
   }
 }
 
+/** 拉取最新数据库备份的原始内容（只读，不落地本地库路径）。返回 { key, buf } 或 null（无备份） */
+async function fetchLatestBackup() {
+  const storage = getStorage();
+  const backups = await listDbBackups();
+  if (!backups.length) return null;
+  const latestKey = backups[0].key;
+  const latestFullKey = latestKey.startsWith(STORAGE_PREFIX) ? latestKey : withPrefix(latestKey);
+  const buf = await storage.readFile({ fileKey: latestFullKey });
+  return { key: latestFullKey, buf };
+}
+
 /** 删除旧备份：保留最新 MAX_DB_BACKUPS 个主 .db，其余（含旧格式遗留的 wal/shm 孤儿文件）全部清除 */
 async function cleanupOldBackups() {
   const storage = getStorage();
@@ -304,5 +315,5 @@ module.exports = {
   // ads
   uploadAd, getAdUrl, deleteAd,
   // db backup
-  restoreDb, scheduleBackup,
+  restoreDb, fetchLatestBackup, scheduleBackup,
 };

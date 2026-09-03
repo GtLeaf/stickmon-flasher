@@ -17,6 +17,7 @@ const { initDb } = require('./src/db');
 const { ensureAdmin, loginHandler, logoutHandler, meHandler, requireAdmin } = require('./src/auth');
 const { apiLimiter, loginLimiter, downloadLimiter } = require('./src/ratelimit');
 const { registerRoutes } = require('./src/routes');
+const { restoreContentFromBackup } = require('./src/restore');
 const storage = require('./src/storage');
 
 const ROOT = __dirname;
@@ -58,6 +59,18 @@ async function bootstrap() {
 
   const db = initDb(dbPath);
   ensureAdmin(db);
+
+  // ---- 内容级自愈恢复：本地库从未恢复过备份且没有任何固件/广告时，从最新备份补齐 ----
+  // 背景：restoreDb 仅在本地库文件缺失时恢复；首启早于首个备份的环境（如线上发布机）会因
+  // 「本地有库一律以本地为准」永远跳过恢复，导致后续上传的固件/广告在其列表里不可见。
+  // 详细策略见 src/restore.js 文件头注释；幂等标记保证只自动执行一次，不动 settings/sessions。
+  if (useStorage) {
+    await restoreContentFromBackup(db, {
+      fetchLatest: storage.fetchLatestBackup,
+      backup: (p) => storage.scheduleBackup(p),
+      dbPath,
+    });
+  }
 
   // ---- 初始轮播图播种：slides 表为空且存在 seed_slides/ 时导入 ----
   (function seedSlides() {
