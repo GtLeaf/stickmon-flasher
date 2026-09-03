@@ -60,13 +60,16 @@ async function bootstrap() {
   const db = initDb(dbPath);
   ensureAdmin(db);
 
-  // ---- 内容级自愈恢复：本地库从未恢复过备份且没有任何固件/广告时，从最新备份补齐 ----
+  // ---- 内容级自愈恢复：本地库从未恢复过备份且没有任何固件/广告时，从备份补齐 ----
   // 背景：restoreDb 仅在本地库文件缺失时恢复；首启早于首个备份的环境（如线上发布机）会因
   // 「本地有库一律以本地为准」永远跳过恢复，导致后续上传的固件/广告在其列表里不可见。
-  // 详细策略见 src/restore.js 文件头注释；幂等标记保证只自动执行一次，不动 settings/sessions。
+  // v2 内容感知：备份按时间戳从新到旧扫描，第一份「有固件/广告」的胜出——防「最新备份恰好
+  // 为空」的断层；且只在真的补进内容时才调度备份（v1 曾因恢复空内容也备份，空备份随部署
+  // 积压，把含固件的旧备份挤出保留窗口）。详见 src/restore.js 文件头注释。
   if (useStorage) {
     await restoreContentFromBackup(db, {
-      fetchLatest: storage.fetchLatestBackup,
+      listBackups: storage.listDbBackups,
+      fetchBackup: storage.fetchBackup,
       backup: (p) => storage.scheduleBackup(p),
       dbPath,
     });

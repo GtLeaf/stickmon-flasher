@@ -168,7 +168,8 @@ const DB_BACKUP_PREFIX = 'db/';
 const DB_BACKUP_MAIN = 'flasher.db';
 const DB_BACKUP_WAL = 'flasher.db-wal';
 const DB_BACKUP_SHM = 'flasher.db-shm';
-const MAX_DB_BACKUPS = 5;
+// 保留 10 份：线上事故（2026-09）表明空备份会随部署积压，5 份窗口太窄会把含固件的旧备份挤掉
+const MAX_DB_BACKUPS = 10;
 
 /** 列出 db/ 前缀下的所有 db 文件，按时间倒序（最新的在前） */
 async function listDbBackups() {
@@ -223,15 +224,11 @@ async function restoreDb(localPath) {
   }
 }
 
-/** 拉取最新数据库备份的原始内容（只读，不落地本地库路径）。返回 { key, buf } 或 null（无备份） */
-async function fetchLatestBackup() {
+/** 读取指定 key 的数据库备份内容（只读，不落地本地库路径）。返回 Buffer */
+async function fetchBackup(key) {
   const storage = getStorage();
-  const backups = await listDbBackups();
-  if (!backups.length) return null;
-  const latestKey = backups[0].key;
-  const latestFullKey = latestKey.startsWith(STORAGE_PREFIX) ? latestKey : withPrefix(latestKey);
-  const buf = await storage.readFile({ fileKey: latestFullKey });
-  return { key: latestFullKey, buf };
+  const fullKey = key.startsWith(STORAGE_PREFIX) ? key : withPrefix(key);
+  return storage.readFile({ fileKey: fullKey });
 }
 
 /** 删除旧备份：保留最新 MAX_DB_BACKUPS 个主 .db，其余（含旧格式遗留的 wal/shm 孤儿文件）全部清除 */
@@ -315,5 +312,5 @@ module.exports = {
   // ads
   uploadAd, getAdUrl, deleteAd,
   // db backup
-  restoreDb, fetchLatestBackup, scheduleBackup,
+  restoreDb, listDbBackups, fetchBackup, scheduleBackup,
 };

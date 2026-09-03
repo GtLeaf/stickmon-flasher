@@ -51,7 +51,7 @@ src/ratelimit.js per-IP 滑动窗口限流（API 120/min、登录 10/10min、下
 src/circuitbreaker.js 全局熔断器（速率闸 + 日出口字节闸），防多 IP 分布式攻击总量失控
 src/routes.js    全部 API 路由（公开浏览/下载 + 管理 CRUD + 构建产物拉取）
 src/storage.js   对象存储封装：上传/预签名 URL/删除/DB 备份恢复
-src/restore.js  内容级自愈恢复（见"灾备与迁移"节）：本地库无固件且无广告且未做过恢复时，从最新备份补齐 firmwares/ads/slides 三表
+src/restore.js  内容级自愈恢复（见"灾备与迁移"节）：本地库无固件且无广告且未做过恢复时，备份按时间戳从新到旧扫描，第一份"有固件/广告"的胜出，补齐 firmwares/ads/slides 三表
 src/online.js    在线人数统计（前端 30s 心跳 / 90s 离线 TTL，内存）
 src/analytics.js 用户行为埋点接收与 PostHog 转发：POST /api/events（事件白名单 + event_id 24h 内存去重 + 属性/批次强校验；POSTHOG_PROJECT_TOKEN 未配置时仅校验不外发；转发失败撤销去重标记允许客户端重试）
 public/analytics.js  埋点客户端 SDK（window.StickMonAnalytics）：会话/anonymous_id、sendBeacon 优先 + 批量队列 + 24h 重试上限
@@ -114,7 +114,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 |------|----------|----------|
 | flasher 代码 | GitHub 私有库 `GtLeaf/stickmon-flasher`（main） | git clone |
 | 模拟器源码 | GitHub 私有库 `GtLeaf/StickMon`（web-simulator 分支） | git clone |
-| SQLite 数据库 | 对象存储 `stickmon-flasher/db/`（留 5 份）；另在 `backups/flasher.db` 随 main 分支入库一份快照（sessions 已清空） | 服务启动自动恢复（对象存储）；或从 git 取 `backups/flasher.db` 放回 `data/` |
+| SQLite 数据库 | 对象存储 `stickmon-flasher/db/`（留 10 份）；另在 `backups/flasher.db` 随 main 分支入库一份快照（sessions 已清空） | 服务启动自动恢复（对象存储）；或从 git 取 `backups/flasher.db` 放回 `data/` |
 | 轮播图/固件文件 | 对象存储 `stickmon-flasher/slides|firmwares|firmware-images/` | 无需恢复（DB 引用 key） |
 | Git 凭证 | `/workspace/ssh/.git-credentials`（600，**需人工备份**，沙箱外另存） | 重建后 bootstrap 读取 |
 | emsdk | `/workspace/emsdk`（可从零重装） | `bootstrap-env.sh --with-emsdk` |
@@ -129,8 +129,9 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 - 每次写操作后经 `scheduleBackup` 调度（2s 防抖）触发 `doBackup`
 - 备份前执行 `PRAGMA wal_checkpoint(TRUNCATE)`：WAL 合并进主文件，**备份是自包含单文件快照**（不再上传 WAL/SHM——SDK 上传自动加随机后缀，WAL key 恢复时无法配对，历史孤儿文件由 `cleanupOldBackups` 扫除）
 - `restoreDb` 仅当本地库**不存在或为空**时才从对象存储恢复（返回 `restored`/`local`/`empty`）；本地有库时一律以本地为准，防止陈旧远端覆盖较新本地。如需强制回滚到远端快照：停服后删除 `data/flasher.db*` 再启动
-- **内容级自愈（src/restore.js）**：补 `restoreDb` 覆盖不到的场景——首启早于第一个远端备份的环境（本地库从播种起就永远跳过文件级恢复，其他环境上传的固件/广告对它不可见）。启动时若本地**无固件且无广告**、且 settings 无幂等标记 `content_restore_done`，则从最新备份把 firmwares/ads/slides 三表补进本地库（slides 整表替换、firmwares/ads 按主键 INSERT OR REPLACE，settings/sessions 不动），成功后调度一次备份。本地有内容或已恢复过则静默跳过；任何失败不抛出、不影响启动。线上固件"消失"（DB 分代）即靠此机制自愈
-- 留 5 份，按文件名时间戳（`flasher_<ts>.db`）倒序取最新
+- **内容级自愈（src/restore.js，v2 内容感知）**：补 `restoreDb` 覆盖不到的场景——首启早于第一个远端备份的环境（本地库从播种起就永远跳过文件级恢复，其他环境上传的固件/广告对它不可见）。启动时若本地**无固件且无广告**、且 settings 无幂等标记 `content_restore_done_v2`，则把备份**按时间戳从新到旧逐份扫描**（上限 10 份），第一份「有固件或广告」的胜出，把 firmwares/ads/slides 三表补进本地库（slides 整表替换、firmwares/ads 按主键 INSERT OR REPLACE，settings/sessions 不动）。v1 教训（2026-09-03 线上事故）：只取「最新」备份会被一份内容为空的最新备份挡住，且 v1 在恢复 0 内容时也调度备份，空备份随每次部署积压一份，把含固件的旧备份挤出保留窗口（灾难正反馈）。v2 掐断该链路：**只有真的补进内容才调度备份**；所有备份均无内容时设标记终止重扫。本地有内容或已标记则静默跳过；任何失败不抛出、不影响启动
+- **预览与发布的对象存储完全隔离**（平台架构，2026-09-03 确认）：预签名 URL host 相同（`coze-coding-project.tos.coze.site`）但路径中的存储 ID 不同（预览 `coze_storage_7667392454571753507` / 发布 `coze_storage_7667399739981168640`）；`S3Storage` 的 `bucketName` 参数实际被忽略，SDK 按运行环境注入的真实 scope 走（沙箱 env 为 `bucket_1785204939689`）。**跨环境内容不互通**：沙箱上传的固件/轮播/备份，线上永远看不到，反之亦然；线上内容只能通过线上 `/admin`（或线上 API）上传。生产 `/tmp` 数据卷随每次重新部署清空，线上内容完全依赖「上传即写库+备份」链路
+- 留 10 份，按文件名时间戳（`flasher_<ts>.db`）倒序取最新
 
 ## 开发规范
 
@@ -162,3 +163,4 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 ### 待办
 - [ ] **限流与熔断为单进程内存实现**：多实例扩容后各实例独立计数，阈值等效 ×N；重启计数清零。扩容前需引入共享存储（Redis 等）做分布式限流/熔断
 - [ ] **无 L3/L4 网络层防护**：SYN Flood 等攻击应用层无法防御，依赖部署平台侧的 WAF/CDN。上量前确认平台防护能力或接入 CDN
+- [ ] **线上丢失的另外 2 个固件**（2026-09-03 事故善后）：用户 2026-09 前在线上 /admin 上传过 3 个固件，DB 行随生产 /tmp 清空丢失且未进入任何可见备份；bin 可能仍以孤儿形式留在生产存储 `firmwares/` 下（沙箱无法枚举生产 scope）。需用户在生产 /admin 重传，或后续在生产环境加「孤儿 bin 扫描回收」管理工具。测试版 0.1.0 已于 2026-09-03 经生产 admin API 代传恢复（新 id 1256f329）
