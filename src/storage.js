@@ -162,6 +162,50 @@ async function deleteAd(relKey) {
   return storage.deleteFile({ fileKey: withPrefix(relKey) }).catch(() => false);
 }
 
+// ---------- 游戏封面 / 设备图（多游戏多设备，schema v2） ----------
+
+function imgExt(contentType) {
+  return contentType === 'image/png' ? '.png'
+    : contentType === 'image/jpeg' ? '.jpg'
+    : contentType === 'image/webp' ? '.webp' : '.bin';
+}
+
+/** 上传游戏封面图，返回存储的 key */
+async function uploadGameCover(gameId, filePath, contentType) {
+  const storage = getStorage();
+  const buffer = fs.readFileSync(filePath);
+  const fullKey = await storage.uploadFile({
+    fileContent: buffer,
+    fileName: withPrefix(`game-covers/${gameId}${imgExt(contentType)}`),
+    contentType,
+  });
+  return stripPrefix(fullKey);
+}
+
+/** 上传设备图，返回存储的 key */
+async function uploadDeviceImage(deviceId, filePath, contentType) {
+  const storage = getStorage();
+  const buffer = fs.readFileSync(filePath);
+  const fullKey = await storage.uploadFile({
+    fileContent: buffer,
+    fileName: withPrefix(`device-images/${deviceId}${imgExt(contentType)}`),
+    contentType,
+  });
+  return stripPrefix(fullKey);
+}
+
+/** 通用图片预签名 URL（与 getFirmwareImageUrl 同实现，供游戏封面/设备图使用） */
+async function getImageUrl(relKey, expireSeconds = PRESIGN_TTL) {
+  const storage = getStorage();
+  return storage.generatePresignedUrl({ key: withPrefix(relKey), expireTime: expireSeconds });
+}
+
+/** 通用图片删除 */
+async function deleteImage(relKey) {
+  const storage = getStorage();
+  return storage.deleteFile({ fileKey: withPrefix(relKey) }).catch(() => false);
+}
+
 // ---------- 数据库备份 ----------
 
 const DB_BACKUP_PREFIX = 'db/';
@@ -311,6 +355,8 @@ module.exports = {
   uploadSlide, getSlideUrl, deleteSlide,
   // ads
   uploadAd, getAdUrl, deleteAd,
+  // games / devices images
+  uploadGameCover, uploadDeviceImage, getImageUrl, deleteImage,
   // db backup
   restoreDb, listDbBackups, fetchBackup, scheduleBackup,
 };

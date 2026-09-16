@@ -4,7 +4,9 @@
 
 ## 项目概览
 
-StickMon Web Flasher —— ESP32-S3（StickS3）固件分发与浏览器直刷服务。用户插 USB 打开网页即可一键刷机（esp-web-tools / esptool-js / Web Serial API），**固件字节不经过任何第三方服务器**，本站只承担分发。管理员在 `/admin` 上传、编辑、删除固件版本，并管理首页轮播图。首页还内嵌一个 WASM 模拟器（Emscripten 编译的真实游戏代码），可在浏览器里直接体验 StickMon。
+GtLeaf 的小屋（原 StickMon Web Flasher）—— 多游戏 × 多设备的固件分发与浏览器直刷平台。用户插 USB 打开网页即可一键刷机（esp-web-tools / esptool-js / Web Serial API），**固件字节不经过任何第三方服务器**，本站只承担分发。
+
+核心概念模型：**游戏 Game × 设备 Device → 组合 Combo**（games/devices/combos/simulators 四表，固件挂组合）。同一游戏在不同设备上是不同的 bin 与不同的 WASM 构建。管理员在 `/admin` 按 Tab 管理：固件（按组合上传）、游戏、设备（含烧录偏移模板）、模拟器（矩阵开关）、轮播、广告。展示端游戏优先：游戏选择条 → 设备选择器 → 固件列表 + 模拟器入口，URL `?g=<gameSlug>&d=<deviceSlug>` 可分享直达；单游戏单设备时选择器自动隐藏（页面与单游戏时期一致）。首个组合：StickMon（游戏）× StickS3/ESP32-S3（设备），由 schema v2 迁移自动播种。
 
 - 后端：Express 4 + Node.js 内置 `node:sqlite`（要求 Node >= 22.5，零原生依赖，无构建步骤）
 - 前端：原生 HTML/CSS/JS（`public/` 下，无构建步骤）
@@ -45,7 +47,7 @@ pnpm start            # 生产启动（NODE_ENV=production，数据目录默认 
 
 ```
 server.js        入口：目录初始化、DB 恢复、bootstrap、seed_slides 播种、安全头、静态资源缓存策略
-src/db.js        SQLite 初始化与建表（settings / sessions / firmwares / slides / ads，WAL 模式）+ 全部查询函数
+src/db.js        SQLite 初始化与建表（settings / sessions / firmwares / slides / ads / games / devices / combos / simulators，WAL 模式）+ 全部查询函数 + migrateToV2（schema v2：建四表、firmwares 加 game_id/device_id、播种默认游戏 stickmon 与设备 sticks3、存量固件挂默认组合、检测 public/sim/index.html 登记模拟器 dir=''）
 src/auth.js      管理员登录：scrypt 口令哈希 + httpOnly Cookie 会话（stickmon_admin，12h，SameSite=Strict）
 src/ratelimit.js per-IP 滑动窗口限流（API 120/min、登录 10/10min、下载 30 文件/10min）+ 每日下载字节配额
 src/circuitbreaker.js 全局熔断器（速率闸 + 日出口字节闸），防多 IP 分布式攻击总量失控
@@ -67,9 +69,9 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 
 ## API 路由速查（src/routes.js）
 
-公开接口：`POST /api/heartbeat`、`GET /api/firmwares`、`GET /api/firmwares/:id/image`（302 预签名 URL）、`GET /api/firmwares/:id/manifest.json`（esp-web-tools 刷机入口，记一次下载量）、`GET /files/:id/:filename`（仅本地模式，有每日字节闸）、`GET /api/slides` 及图片、`GET /api/ads`（带 mobileStyle）、`POST /api/events`（埋点上报，白名单+去重，详见 `埋点设计.md`）。
+公开接口：`POST /api/heartbeat`、`GET /api/firmwares`、`GET /api/firmwares/:id/image`（302 预签名 URL）、`GET /api/firmwares/:id/manifest.json`（esp-web-tools 刷机入口，记一次下载量；chipFamily 取自固件所属设备）、`GET /files/:id/:filename`（仅本地模式，有每日字节闸）、`GET /api/slides` 及图片、`GET /api/ads`（带 mobileStyle）、`POST /api/events`（埋点上报，白名单+去重，详见 `埋点设计.md`）。多游戏多设备：`GET /api/games`（enabled 游戏 + 可见组合矩阵，无固件且无模拟器的组合不返回）、`GET /api/combos/:gameSlug/:deviceSlug`（组合详情：游戏文案 + 设备参数 + simulator{available,entry} + 固件列表，展示端主数据源）、`GET /api/games/:id/cover`、`GET /api/devices/:id/image`（封面/设备图，302 签名或本地兜底）。
 
-管理接口（均需 `requireAdmin` 守卫 = 有效会话 + `x-requested-with: fetch` 自定义头防 CSRF）：`GET /api/admin/stats`（熔断/流量状态）、`POST|DELETE /api/admin/slides[/:id]`、`PUT /api/admin/slides/:id/move`、`GET /api/admin/next-version`、`GET /api/admin/build-info`、`GET /api/admin/build-files/:key`、`POST /api/admin/firmwares`（multipart：5 个 bin + 可选封面 + 元数据）、`PUT|DELETE /api/admin/firmwares/:id`。
+管理接口（均需 `requireAdmin` 守卫 = 有效会话 + `x-requested-with: fetch` 自定义头防 CSRF）：`GET /api/admin/stats`（熔断/流量状态）、`GET /api/admin/db-export`（DB 快照导出）、`POST|DELETE /api/admin/slides[/:id]`、`PUT /api/admin/slides/:id/move`、`GET /api/admin/next-version?gameId&deviceId`（按组合）、`GET /api/admin/build-info`、`GET /api/admin/build-files/:key`、`POST /api/admin/firmwares`（multipart：必填 gameId+deviceId（组合必须已建立）+ 5 个 bin + 可选封面 + 元数据；烧录偏移 = 设备模板为底、partitions.csv 覆盖）、`PUT|DELETE /api/admin/firmwares/:id`。游戏/设备/组合/模拟器：`GET|POST /api/admin/games`、`PUT|DELETE /api/admin/games/:id`（有组合或固件时 409 禁删）、`GET|POST /api/admin/devices`、`PUT|DELETE /api/admin/devices/:id`（offsets 为 5 路偏移 JSON，slug 创建后锁定）、`POST /api/admin/combos`、`PUT|DELETE /api/admin/combos/:gameId/:deviceId`（有固件时 409 禁删）、`GET /api/admin/simulators`（组合 × 模拟器状态矩阵）、`PUT /api/admin/simulators/:gameId/:deviceId`（enabled 开关）。slug 规则：小写字母开头 + 小写字母/数字/中划线，≤50。
 
 上传限制：单个 bin ≤ 20MB（一次最多 8 个文件），图片 ≤ 5MB（PNG/JPEG/WebP，MIME + 魔数双重校验），轮播一次最多 6 张。固件 bin 烧录偏移启动时从 `partitions.csv` 解析（第一个 app 分区 → firmware，spiffs/littlefs data 分区 → littlefs），失败回退到 `DEFAULT_OFFSETS`。
 
@@ -85,6 +87,8 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 
 ## 前端约定
 
+- 站点名「GtLeaf 的小屋」（GTLEAF'S CABIN），副标「刷入新游戏 · 先在这里试玩」；展示端信息架构游戏优先：boot() 拉 `/api/games` → URL 参数或默认选定组合 → `/api/combos/:g/:d` 渲染介绍区/固件列表/模拟器入口；切换组合局部刷新 + `history.replaceState` 写 URL + 埋点 `combo_selected`；固件/模拟器/刷机埋点统一带 `game`/`device` 属性
+- 模拟器按组合加载：`window.StickMonSimulator.setTarget({src, gameSlug, deviceSlug, gameName, deviceName})`（public/simulator.js），切换时自动销毁旧 iframe；组合无模拟器时入口隐藏（开着则先 `close()`）
 - 玩家可见文案集中在 `public/flasher-i18n.js`（`window.FLASHER_I18N`）：`dialog.exact` 是 esp-web-tools 弹窗的英中精确对照表（**值为空串表示整块隐藏该入口**，如 Logs & Console、Erase User Data），`dialog.patterns` 是带动态内容的正则替换，`debug` 是页面自带串口调试面板（Web Serial，115200）文案。新增弹窗文案先补对照表。
 - 刷机永不全片擦除（保留 NVS 存档）；manifest 用 `new_install_improv_wait_time: 0` 跳过固件不支持的 Improv 探测；安装成功后点「ok」直接关闭弹窗。弹窗交互固定适配 esp-web-tools@10.4.0 的内部字段（`_startInstall` / `_state` / `_manifest` / `_client`），升级版本时需复查。
 - WebSerial 强制 HTTPS；仅支持桌面 Chrome / Edge / Brave / Opera（Safari、Firefox 不支持），页面有不支持提示横幅。
@@ -95,6 +99,8 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 
 - 源码在 StickMon 仓库 `web-simulator` 分支：`src/platform/web/`（WebPlatform 实现全部 12 个平台接口）+ `tools/build_web.sh`（Emscripten 构建）
 - 构建产物经**内容哈希化**后部署到 `public/sim/`（`stickmon.<md5前10位>.js/wasm/data`、`device-body.<hash>.webp`），通过 `/assets/sim/` 访问；`sim/index.html` 中的引用由 `scripts/hash-sim-assets.js` 自动改写（SIM_ASSETS 清单 + locateFile 映射），**禁止手改哈希清单**
+- **多组合目录**：每个游戏×设备组合的模拟器产物放独立子目录 `public/sim/<game-slug>/<device-slug>/`，哈希化用 `node scripts/hash-sim-assets.js --dir <game>/<device> [--base <产物基础名>]`（默认根目录 + stickmon，兼容现状）；新组合上线后在管理端「模拟器」Tab 确认登记与开关（simulators 表 dir 相对 public/sim，空串=根目录）
+- 默认组合（stickmon×sticks3）的模拟器登记 dir=''（public/sim 根），公开接口返回 entry=`/assets/sim/index.html`，行为与单游戏时期一致
 - 首页入口按钮手风琴展开，iframe 懒加载（`/assets/sim/index.html`）隔离 Emscripten Module 全局；再次点击入口会销毁 iframe（停止 WASM / 音频 / 定时器，等同设备关机），下次点击重新创建；存档存浏览器 localStorage（`stickmon_` 前缀），与设备 NVS 无关
 - **Web 端与真机行为差异**：仅"主菜单长按 B 进休眠"这一条路径在 Web 构建下被屏蔽（`processInput` 主场景分支的 `#if !defined(__EMSCRIPTEN__)`）；各场景内的长按 B 快捷操作 Web/真机一致正常响应。真机主场景长按 B 进深睡；Web 无深睡概念且该路径曾坠入死循环卡死页面，`enterDeepSleep()` 在 Web 下存档后直接返回作为兜底
 - **云端发版（首选，GitHub Actions）**：StickMon 仓库 `.github/workflows/release-simulator.yml`（在 main 分支）——push main 或手动触发 → 自动 merge main 到 web-simulator → emsdk 云编译 → 哈希化推送 flasher `public/sim/`。依赖仓库 Secret `FLASHER_PUSH_TOKEN`。**最后一公里**：Actions 只推到 GitHub，部署机需 `git pull` 才上线（静态文件即时生效，无需重启服务）。merge 冲突时 workflow 标红不发布，人工解冲突后重新触发

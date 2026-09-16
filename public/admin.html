@@ -3,8 +3,39 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>StickMon 刷机站 · 管理</title>
-<link rel="stylesheet" href="/assets/style.css?v=6">
+<title>GtLeaf 的小屋 · 管理</title>
+<link rel="stylesheet" href="/assets/style.css?v=7">
+<style>
+/* Tab 导航 */
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 18px 0 14px; }
+.tab-btn { background: var(--panel); border: 1px solid var(--line); color: var(--dim);
+  padding: 8px 18px; cursor: pointer; font-size: 14px; font-family: inherit; }
+.tab-btn:hover { color: var(--fg); }
+.tab-btn.active { color: #111; background: var(--accent); border-color: var(--accent); font-weight: 700; }
+.tab-page.hidden { display: none; }
+/* 实体列表行（游戏/设备） */
+.entity-item { display: flex; align-items: center; gap: 12px; padding: 10px;
+  background: var(--panel-2); border: 1px solid var(--line); margin-bottom: 8px; flex-wrap: wrap; }
+.entity-item img { width: 56px; height: 56px; object-fit: cover; background: #fff; border: 1px solid var(--line); }
+.entity-item .meta { flex: 1; min-width: 200px; }
+.entity-item .ops { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { display: inline-block; padding: 2px 8px; margin: 2px 4px 2px 0; font-size: 12px;
+  background: var(--panel); border: 1px solid var(--line); color: var(--dim); }
+.chip.on { color: var(--accent); border-color: var(--accent); }
+/* 偏移模板输入组 */
+.offset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.offset-grid .field { margin: 0; }
+.offset-grid input { font-family: monospace; }
+/* 矩阵表 */
+.matrix-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.matrix-table th, .matrix-table td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; }
+.matrix-table th { color: var(--accent); background: var(--panel-2); }
+/* 组合勾选器 */
+.combo-picker { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 0; }
+.combo-picker label { display: flex; align-items: center; gap: 5px; font-size: 13px;
+  background: var(--panel); border: 1px solid var(--line); padding: 5px 10px; cursor: pointer; }
+.combo-picker label.checked { border-color: var(--accent); color: var(--accent); }
+</style>
 </head>
 <body>
 <div class="wrap">
@@ -13,8 +44,8 @@
     <div class="brand">
       <div class="logo">▞</div>
       <div>
-        <h1>FLASHER ADMIN</h1>
-        <small>固件发布管理</small>
+        <h1>GTLEAF'S CABIN ADMIN</h1>
+        <small>固件发布管理 · GtLeaf 的小屋</small>
       </div>
     </div>
     <a class="admin-link" href="/">← 返回主页</a>
@@ -35,105 +66,260 @@
   <!-- 管理台 -->
   <div id="dash" class="hidden">
 
-    <div class="panel">
-      <h2>发布新固件</h2>
-      <div class="field">
-        <label>固件名称</label>
-        <input type="text" id="f-name" placeholder="StickMon 电子宠物机">
-      </div>
-      <div class="field">
-        <label>版本号（已自动填入下一版本，可修改）</label>
-        <input type="text" id="f-version">
-      </div>
-      <div class="field">
-        <label>更新说明（显示在主页卡片上）</label>
-        <textarea id="f-notes" placeholder="- 新增 xx 精灵&#10;- 修复 xx 问题"></textarea>
-      </div>
+    <nav class="tabs" id="tabs">
+      <button class="tab-btn active" data-tab="firmware">固件</button>
+      <button class="tab-btn" data-tab="games">游戏</button>
+      <button class="tab-btn" data-tab="devices">设备</button>
+      <button class="tab-btn" data-tab="sims">模拟器</button>
+      <button class="tab-btn" data-tab="slides">轮播</button>
+      <button class="tab-btn" data-tab="ads">广告</button>
+    </nav>
 
-      <div class="field">
-        <label>固件文件（firmware 必选）</label>
-        <div class="drop-zone" id="drop-zone">
-          <div class="dz-icon">⇩</div>
-          <div>拖拽 bin 文件到此处，或点击选择（可多选）</div>
-          <div class="dz-hint mono">bootloader.bin / partitions.bin / boot_app0.bin / firmware.bin / littlefs.bin</div>
+    <!-- ========== 固件 Tab ========== -->
+    <div class="tab-page" id="tab-firmware">
+      <div class="panel">
+        <h2>发布新固件</h2>
+        <div class="field">
+          <label>目标组合（游戏 × 设备，固件归属决定烧录参数与展示位置）</label>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <select id="f-game" style="flex:1; min-width:160px;" onchange="onUploadGameChange()"></select>
+            <select id="f-device" style="flex:1; min-width:160px;" onchange="fillNextVersion()"></select>
+          </div>
+          <div class="hint">游戏未适配某设备？先到「游戏」页为其勾选适配设备建立组合。</div>
         </div>
-        <input type="file" id="dz-input" accept=".bin" multiple hidden>
-        <div id="file-rows"></div>
+        <div class="field">
+          <label>固件名称</label>
+          <input type="text" id="f-name" placeholder="StickMon 电子宠物机">
+        </div>
+        <div class="field">
+          <label>版本号（已自动填入下一版本，可修改）</label>
+          <input type="text" id="f-version">
+        </div>
+        <div class="field">
+          <label>更新说明（显示在主页卡片上）</label>
+          <textarea id="f-notes" placeholder="- 新增 xx 精灵&#10;- 修复 xx 问题"></textarea>
+        </div>
+
+        <div class="field">
+          <label>固件文件（firmware 必选）</label>
+          <div class="drop-zone" id="drop-zone">
+            <div class="dz-icon">⇩</div>
+            <div>拖拽 bin 文件到此处，或点击选择（可多选）</div>
+            <div class="dz-hint mono">bootloader.bin / partitions.bin / boot_app0.bin / firmware.bin / littlefs.bin</div>
+          </div>
+          <input type="file" id="dz-input" accept=".bin" multiple hidden>
+          <div id="file-rows"></div>
+        </div>
+
+        <div class="field">
+          <label>封面图（PNG / JPEG / WebP，≤ 5MB，主页卡片展示用）</label>
+          <input type="file" id="f-image" accept="image/png,image/jpeg,image/webp">
+        </div>
+
+        <button class="btn" id="upload-btn" onclick="doUpload()">上 传 发 布</button>
+        <div id="upload-msg" class="msg"></div>
       </div>
 
-      <div class="field">
-        <label>封面图（PNG / JPEG / WebP，≤ 5MB，主页卡片展示用）</label>
-        <input type="file" id="f-image" accept="image/png,image/jpeg,image/webp">
+      <div class="panel">
+        <h2>已发布版本</h2>
+        <div id="fw-groups"></div>
       </div>
-
-      <button class="btn" id="upload-btn" onclick="doUpload()">上 传 发 布</button>
-      <div id="upload-msg" class="msg"></div>
     </div>
 
-    <div class="panel">
-      <h2>已发布版本</h2>
-      <table class="admin-table">
-        <thead>
-          <tr><th>版本</th><th>名称</th><th>大小</th><th>刷机次数</th><th>发布时间</th><th>操作</th></tr>
-        </thead>
-        <tbody id="fw-tbody"></tbody>
-      </table>
+    <!-- ========== 游戏 Tab ========== -->
+    <div class="tab-page hidden" id="tab-games">
+      <div class="panel">
+        <h2 id="game-form-title">新增游戏</h2>
+        <div class="field" id="game-slug-field">
+          <label>slug（URL 与存储路径标识，创建后不可改；小写字母/数字/中划线/点）</label>
+          <input type="text" id="g-slug" placeholder="my-game">
+        </div>
+        <div class="field">
+          <label>游戏名称</label>
+          <input type="text" id="g-name" maxlength="64" placeholder="StickMon 电子宠物机">
+        </div>
+        <div class="field">
+          <label>一句话介绍（tagline，主页游戏卡片副文案）</label>
+          <input type="text" id="g-tagline" maxlength="100" placeholder="一只住在小屏幕里的像素宠物">
+        </div>
+        <div class="field">
+          <label>详细介绍（可选）</label>
+          <textarea id="g-description" placeholder="游戏背景、玩法说明…"></textarea>
+        </div>
+        <div class="field">
+          <label>封面图（PNG / JPEG / WebP，≤ 5MB，浏览器端自动压缩 WebP）</label>
+          <input type="file" id="g-cover" accept="image/png,image/jpeg,image/webp">
+        </div>
+        <div class="field">
+          <label>排序（小的在前） / 状态</label>
+          <div style="display:flex; gap:14px; align-items:center;">
+            <input type="number" id="g-sort" value="0" style="width:100px;">
+            <label style="display:flex; align-items:center; gap:6px; margin:0;">
+              <input type="checkbox" id="g-enabled" checked> 上架（主页可见）
+            </label>
+          </div>
+        </div>
+        <input type="hidden" id="g-edit-id">
+        <button class="btn" id="g-save-btn" onclick="doGameSave()">新 增 游 戏</button>
+        <button class="btn secondary hidden" id="g-cancel-btn" onclick="resetGameForm()">取消编辑</button>
+        <div id="g-msg" class="msg"></div>
+      </div>
+
+      <div class="panel">
+        <h2>游戏列表</h2>
+        <div class="hint" style="margin-bottom:10px;">点击「适配设备」展开勾选器：勾选即建立「游戏 × 设备」组合，之后才能往该组合上传固件。</div>
+        <div id="game-list"></div>
+      </div>
     </div>
 
-    <div class="panel">
-      <h2>首页轮播图</h2>
-      <div id="slide-list" class="slide-list"></div>
-      <div class="field" style="margin-top: 14px;">
-        <label>添加轮播图（PNG / JPEG / WebP，每张 ≤ 5MB，可多选）</label>
-        <input type="file" id="slide-files" accept="image/png,image/jpeg,image/webp" multiple>
+    <!-- ========== 设备 Tab ========== -->
+    <div class="tab-page hidden" id="tab-devices">
+      <div class="panel">
+        <h2 id="device-form-title">新增设备</h2>
+        <div class="field" id="device-slug-field">
+          <label>slug（创建后不可改，如 waves-amoled-1.8）</label>
+          <input type="text" id="d-slug" placeholder="waves-amoled-1.8">
+        </div>
+        <div class="field">
+          <label>设备名称</label>
+          <input type="text" id="d-name" maxlength="64" placeholder="微雪 AMOLED 1.8">
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <div class="field" style="flex:1; min-width:140px;">
+            <label>厂商（可选）</label>
+            <input type="text" id="d-vendor" maxlength="64" placeholder="Waveshare">
+          </div>
+          <div class="field" style="flex:1; min-width:140px;">
+            <label>芯片（esp-web-tools chipFamily）</label>
+            <select id="d-chip">
+              <option>ESP32-S3</option><option>ESP32</option><option>ESP32-S2</option>
+              <option>ESP32-C3</option><option>ESP32-C6</option><option>ESP32-H2</option>
+            </select>
+          </div>
+          <div class="field" style="width:120px;">
+            <label>Flash (MB)</label>
+            <input type="number" id="d-flash" value="8" min="1" max="128">
+          </div>
+        </div>
+        <div class="field">
+          <label>屏幕参数描述（展示用，如 368×448 AMOLED）</label>
+          <input type="text" id="d-screen" maxlength="100">
+        </div>
+        <div class="field">
+          <label>按键说明（展示用，如 A=确认 B=返回 摇杆=方向）</label>
+          <input type="text" id="d-buttons" maxlength="300">
+        </div>
+        <div class="field">
+          <label>烧录偏移模板（hex 或十进制；上传固件时若工程 partitions.csv 存在则覆盖 firmware/littlefs 两项）</label>
+          <div class="offset-grid">
+            <div class="field"><label>bootloader</label><input id="off-bootloader" value="0x0"></div>
+            <div class="field"><label>partitions</label><input id="off-partitions" value="0x8000"></div>
+            <div class="field"><label>boot_app0</label><input id="off-boot_app0" value="0xe000"></div>
+            <div class="field"><label>firmware</label><input id="off-firmware" value="0x10000"></div>
+            <div class="field"><label>littlefs</label><input id="off-littlefs" value="0x450000"></div>
+          </div>
+          <button class="btn secondary small" style="margin-top:6px;" onclick="fillOffsetTemplate()">填入 ESP32-S3 8MB 常用模板</button>
+        </div>
+        <div class="field">
+          <label>设备图（PNG / JPEG / WebP，≤ 5MB，主页设备卡片用）</label>
+          <input type="file" id="d-image" accept="image/png,image/jpeg,image/webp">
+        </div>
+        <div class="field">
+          <label>排序 / 状态</label>
+          <div style="display:flex; gap:14px; align-items:center;">
+            <input type="number" id="d-sort" value="0" style="width:100px;">
+            <label style="display:flex; align-items:center; gap:6px; margin:0;">
+              <input type="checkbox" id="d-enabled" checked> 启用（可被组合选用）
+            </label>
+          </div>
+        </div>
+        <input type="hidden" id="d-edit-id">
+        <button class="btn" id="d-save-btn" onclick="doDeviceSave()">新 增 设 备</button>
+        <button class="btn secondary hidden" id="d-cancel-btn" onclick="resetDeviceForm()">取消编辑</button>
+        <div id="d-msg" class="msg"></div>
       </div>
-      <button class="btn" id="slide-upload-btn" onclick="doSlideUpload()">上 传 图 片</button>
-      <div id="slide-msg" class="msg"></div>
+
+      <div class="panel">
+        <h2>设备列表</h2>
+        <div id="device-list"></div>
+      </div>
     </div>
 
-    <div class="panel">
-      <h2>侧边广告（二维码）</h2>
-      <div class="hint" style="margin-bottom: 10px;">
-        悬浮在主页两侧，仅宽屏（≥1400px）访客可见；每侧最多显示 2 条（按添加顺序取先添加的）。访客可点 × 关闭（仅对其本人不再显示）。换图请删除后重新上传。
+    <!-- ========== 模拟器 Tab ========== -->
+    <div class="tab-page hidden" id="tab-sims">
+      <div class="panel">
+        <h2>模拟器矩阵</h2>
+        <div class="hint" style="margin-bottom:10px;">
+          模拟器产物（WASM）由 StickMon 工程的 release_web.sh / GitHub Actions 推送到 public/sim/&lt;游戏&gt;/&lt;设备&gt;/ 并登记于此。
+          此处仅做状态查看与启停开关；目录列为空表示产物在 public/sim/ 根目录（历史默认组合）。
+        </div>
+        <table class="matrix-table">
+          <thead><tr><th>游戏</th><th>设备</th><th>固件数</th><th>模拟器目录</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody id="sim-tbody"></tbody>
+        </table>
       </div>
-      <div class="field">
-        <label>窄屏（手机）展示形态</label>
-        <select id="mobile-ad-style" onchange="saveMobileAdStyle()">
-          <option value="both">内嵌卡片 + 底部悬浮条（同时展示，便于对比）</option>
-          <option value="inline">仅内嵌卡片（页面底部内容区）</option>
-          <option value="bar">仅底部悬浮条</option>
-          <option value="none">窄屏不显示广告</option>
-        </select>
-        <div class="hint" id="mobile-ad-style-msg"></div>
+    </div>
+
+    <!-- ========== 轮播 Tab ========== -->
+    <div class="tab-page hidden" id="tab-slides">
+      <div class="panel">
+        <h2>首页轮播图</h2>
+        <div id="slide-list" class="slide-list"></div>
+        <div class="field" style="margin-top: 14px;">
+          <label>添加轮播图（PNG / JPEG / WebP，每张 ≤ 5MB，可多选）</label>
+          <input type="file" id="slide-files" accept="image/png,image/jpeg,image/webp" multiple>
+        </div>
+        <button class="btn" id="slide-upload-btn" onclick="doSlideUpload()">上 传 图 片</button>
+        <div id="slide-msg" class="msg"></div>
       </div>
-      <div id="ad-list" class="slide-list"></div>
-      <div class="field" id="ad-image-field" style="margin-top: 14px;">
-        <label>二维码图片（PNG / JPEG / WebP，≤ 5MB）</label>
-        <input type="file" id="ad-image" accept="image/png,image/jpeg,image/webp">
+    </div>
+
+    <!-- ========== 广告 Tab ========== -->
+    <div class="tab-page hidden" id="tab-ads">
+      <div class="panel">
+        <h2>侧边广告（二维码）</h2>
+        <div class="hint" style="margin-bottom: 10px;">
+          悬浮在主页两侧，仅宽屏（≥1400px）访客可见；每侧最多显示 2 条（按添加顺序取先添加的）。访客可点 × 关闭（仅对其本人不再显示）。换图请删除后重新上传。
+        </div>
+        <div class="field">
+          <label>窄屏（手机）展示形态</label>
+          <select id="mobile-ad-style" onchange="saveMobileAdStyle()">
+            <option value="both">内嵌卡片 + 底部悬浮条（同时展示，便于对比）</option>
+            <option value="inline">仅内嵌卡片（页面底部内容区）</option>
+            <option value="bar">仅底部悬浮条</option>
+            <option value="none">窄屏不显示广告</option>
+          </select>
+          <div class="hint" id="mobile-ad-style-msg"></div>
+        </div>
+        <div id="ad-list" class="slide-list"></div>
+        <div class="field" id="ad-image-field" style="margin-top: 14px;">
+          <label>二维码图片（PNG / JPEG / WebP，≤ 5MB）</label>
+          <input type="file" id="ad-image" accept="image/png,image/jpeg,image/webp">
+        </div>
+        <div class="field">
+          <label>标题（必填，如：支持作者其他作品）</label>
+          <input type="text" id="ad-title" maxlength="50" placeholder="支持作者其他作品">
+        </div>
+        <div class="field">
+          <label>副文案（可选，如：微信扫码 / 感谢支持）</label>
+          <input type="text" id="ad-note" maxlength="100">
+        </div>
+        <div class="field">
+          <label>点击跳转链接（可选，https:// 开头）</label>
+          <input type="text" id="ad-link" placeholder="https://">
+        </div>
+        <div class="field">
+          <label>显示位置</label>
+          <select id="ad-side">
+            <option value="right">右侧</option>
+            <option value="left">左侧</option>
+          </select>
+        </div>
+        <input type="hidden" id="ad-edit-id">
+        <button class="btn" id="ad-save-btn" onclick="doAdSave()">添 加 广 告</button>
+        <button class="btn secondary hidden" id="ad-cancel-btn" onclick="resetAdForm()">取消编辑</button>
+        <div id="ad-msg" class="msg"></div>
       </div>
-      <div class="field">
-        <label>标题（必填，如：支持作者其他作品）</label>
-        <input type="text" id="ad-title" maxlength="50" placeholder="支持作者其他作品">
-      </div>
-      <div class="field">
-        <label>副文案（可选，如：微信扫码 / 感谢支持）</label>
-        <input type="text" id="ad-note" maxlength="100">
-      </div>
-      <div class="field">
-        <label>点击跳转链接（可选，https:// 开头）</label>
-        <input type="text" id="ad-link" placeholder="https://">
-      </div>
-      <div class="field">
-        <label>显示位置</label>
-        <select id="ad-side">
-          <option value="right">右侧</option>
-          <option value="left">左侧</option>
-        </select>
-      </div>
-      <input type="hidden" id="ad-edit-id">
-      <button class="btn" id="ad-save-btn" onclick="doAdSave()">添 加 广 告</button>
-      <button class="btn secondary hidden" id="ad-cancel-btn" onclick="resetAdForm()">取消编辑</button>
-      <div id="ad-msg" class="msg"></div>
     </div>
 
     <button class="btn secondary" onclick="doDbExport()">导出数据库</button>
@@ -146,6 +332,9 @@
 <script>
 const BIN_KEYS = ['bootloader', 'partitions', 'boot_app0', 'firmware', 'littlefs'];
 const H = { 'X-Requested-With': 'fetch' };
+// 游戏/设备缓存：下拉、分组、组合勾选器共用（loadGames/loadDevices 后刷新）
+let gamesCache = [];
+let devicesCache = [];
 
 // 渲染文件上传行（大小紧跟文件框；手动选择文件时也即时更新大小）
 const rowsEl = document.getElementById('file-rows');
@@ -164,18 +353,38 @@ for (const key of BIN_KEYS) {
 }
 const hint = document.createElement('div');
 hint.className = 'hint';
-hint.textContent = '烧录偏移由服务端读取固件工程的 partitions.csv 自动确定，无需手动填写。';
+hint.textContent = '烧录偏移以设备模板为准；服务端检测到固件工程 partitions.csv 时自动覆盖 firmware/littlefs 两项。';
 rowsEl.appendChild(hint);
 
 function show(id) { document.getElementById(id).classList.remove('hidden'); }
 function hide(id) { document.getElementById(id).classList.add('hidden'); }
 function fmtSize(b) { return b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.round(b / 1024) + ' KB'; }
 function fmtDate(t) { return new Date(t).toLocaleString('zh-CN'); }
+function escHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// ---- Tab 切换 ----
+document.getElementById('tabs').addEventListener('click', (e) => {
+  const btn = e.target.closest('.tab-btn');
+  if (!btn) return;
+  document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+  document.querySelectorAll('.tab-page').forEach((p) => p.classList.add('hidden'));
+  show('tab-' + btn.dataset.tab);
+});
 
 async function checkSession() {
   const { admin } = await (await fetch('/api/me')).json();
-  if (admin) { show('dash'); loadList(); loadSlides(); loadAds(); loadMobileAdStyle(); fillNextVersion(); }
+  if (admin) { show('dash'); await initDash(); }
   else show('login-panel');
+}
+
+async function initDash() {
+  await loadGames();           // 游戏缓存先行：固件分组/下拉/设备组合勾选都依赖
+  await loadDevices();
+  renderUploadGameSelect();
+  loadList(); loadSlides(); loadAds(); loadMobileAdStyle(); loadSimMatrix();
+  renderGameList(); renderDeviceList();
 }
 
 async function doLogin() {
@@ -185,7 +394,7 @@ async function doLogin() {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...H },
     body: JSON.stringify({ password: document.getElementById('pw').value }),
   });
-  if (res.ok) { hide('login-panel'); show('dash'); loadList(); loadSlides(); loadAds(); loadMobileAdStyle(); fillNextVersion(); }
+  if (res.ok) { hide('login-panel'); show('dash'); await initDash(); }
   else {
     const { error } = await res.json().catch(() => ({ error: '登录失败' }));
     msg.className = 'msg err'; msg.textContent = error;
@@ -219,8 +428,12 @@ async function doDbExport() {
   }
 }
 
+/** 下一个建议版本号：按当前上传表单选中的组合维度推算 */
 async function fillNextVersion() {
-  const { version } = await (await fetch('/api/admin/next-version', { headers: H })).json();
+  const gameId = document.getElementById('f-game').value;
+  const deviceId = document.getElementById('f-device').value;
+  const qs = (gameId && deviceId) ? `?gameId=${gameId}&deviceId=${deviceId}` : '';
+  const { version } = await (await fetch('/api/admin/next-version' + qs, { headers: H })).json();
   document.getElementById('f-version').value = version;
 }
 
@@ -237,7 +450,6 @@ function toast(text, type = 'warn') {
 }
 
 // ---- 拖拽上传：按文件名自动映射到对应槽位 ----
-// 文件名（小写） → 槽位 key 的映射表
 const NAME_MAP = {
   'bootloader.bin': 'bootloader',
   'partitions.bin': 'partitions',
@@ -271,7 +483,6 @@ function handleDroppedFiles(files) {
 (function initDropZone() {
   const zone = document.getElementById('drop-zone');
   const picker = document.getElementById('dz-input');
-  // 阻止浏览器默认拖拽行为（拖入文件默认会打开文件）
   for (const el of [document, zone]) {
     el.addEventListener('dragover', (e) => e.preventDefault());
     el.addEventListener('drop', (e) => e.preventDefault());
@@ -290,7 +501,6 @@ function handleDroppedFiles(files) {
 })();
 
 // 上传前压缩图片：缩到 maxWidth 以内 + WebP（默认 q0.82），省流量也避免触发 5MB 限制。
-// 压缩失败或反而更大时回退原文件（不影响上传流程）。
 async function compressImage(file, maxWidth, quality = 0.82) {
   try {
     if (!/^image\//.test(file.type)) return file;
@@ -308,11 +518,45 @@ async function compressImage(file, maxWidth, quality = 0.82) {
   } catch { return file; }
 }
 
+// ---- 上传表单：游戏/设备联动下拉 ----
+function renderUploadGameSelect() {
+  const sel = document.getElementById('f-game');
+  sel.innerHTML = '';
+  for (const g of gamesCache.filter((x) => x.enabled)) {
+    const opt = document.createElement('option');
+    opt.value = g.id; opt.textContent = g.name;
+    sel.appendChild(opt);
+  }
+  onUploadGameChange();
+}
+
+function onUploadGameChange() {
+  const gameId = document.getElementById('f-game').value;
+  const game = gamesCache.find((g) => g.id === gameId);
+  const devSel = document.getElementById('f-device');
+  devSel.innerHTML = '';
+  // 设备下拉只列该游戏已启用组合中的设备（未建立组合的不能上传）
+  for (const c of (game ? game.combos : []).filter((x) => x.enabled)) {
+    const opt = document.createElement('option');
+    opt.value = c.deviceId; opt.textContent = c.deviceName;
+    devSel.appendChild(opt);
+  }
+  if (game) document.getElementById('f-name').placeholder = game.name;
+  fillNextVersion();
+}
+
 async function doUpload() {
   const msg = document.getElementById('upload-msg');
   const btn = document.getElementById('upload-btn');
   msg.className = 'msg'; msg.textContent = '';
+  const gameId = document.getElementById('f-game').value;
+  const deviceId = document.getElementById('f-device').value;
+  if (!gameId || !deviceId) {
+    msg.className = 'msg err'; msg.textContent = '请先选择目标组合（游戏 × 设备）'; return;
+  }
   const fd = new FormData();
+  fd.append('gameId', gameId);
+  fd.append('deviceId', deviceId);
   fd.append('name', document.getElementById('f-name').value);
   fd.append('version', document.getElementById('f-version').value);
   fd.append('notes', document.getElementById('f-notes').value);
@@ -344,33 +588,65 @@ async function doUpload() {
   }
 }
 
+// ---- 固件列表：按 游戏 → 设备 分组 ----
 async function loadList() {
   const { firmwares } = await (await fetch('/api/firmwares')).json();
-  const tbody = document.getElementById('fw-tbody');
-  tbody.innerHTML = '';
+  const box = document.getElementById('fw-groups');
+  box.innerHTML = '';
+  if (!firmwares.length) {
+    box.innerHTML = '<div class="hint">还没有固件，上传第一个版本吧。</div>';
+    return;
+  }
+  const gameName = (id) => { const g = gamesCache.find((x) => x.id === id); return g ? g.name : '（未挂载）'; };
+  const deviceName = (id) => { const d = devicesCache.find((x) => x.id === id); return d ? d.name : '（未知设备）'; };
+  // 分组：gameId → deviceId → [fw]
+  const groups = new Map();
   for (const fw of firmwares) {
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td class="mono">v${fw.version}</td>
-      <td>${fw.name}</td>
-      <td class="mono">${fmtSize(fw.totalSize)}</td>
-      <td class="mono">${fw.downloads}</td>
-      <td class="mono">${fmtDate(fw.createdAt)}</td>
-      <td></td>`;
-    const ops = tr.lastElementChild;
-
-    const editBtn = document.createElement('button');
-    editBtn.className = 'btn secondary small';
-    editBtn.textContent = '编辑';
-    editBtn.onclick = () => doEdit(fw);
-
-    const delBtn = document.createElement('button');
-    delBtn.className = 'btn danger small';
-    delBtn.textContent = '删除';
-    delBtn.onclick = () => doDelete(fw);
-
-    ops.append(editBtn, delBtn);
-    tbody.appendChild(tr);
+    const gk = fw.gameId || '_none';
+    const dk = fw.deviceId || '_none';
+    if (!groups.has(gk)) groups.set(gk, new Map());
+    if (!groups.get(gk).has(dk)) groups.get(gk).set(dk, []);
+    groups.get(gk).get(dk).push(fw);
+  }
+  for (const [gk, devices] of groups) {
+    const h = document.createElement('h3');
+    h.style.cssText = 'margin:14px 0 6px; color:var(--accent); font-size:15px;';
+    h.textContent = gameName(gk === '_none' ? null : gk);
+    box.appendChild(h);
+    for (const [dk, list] of devices) {
+      const sub = document.createElement('div');
+      sub.className = 'hint';
+      sub.style.margin = '4px 0';
+      sub.textContent = '设备：' + deviceName(dk === '_none' ? null : dk);
+      box.appendChild(sub);
+      const table = document.createElement('table');
+      table.className = 'admin-table';
+      table.innerHTML = '<thead><tr><th>版本</th><th>名称</th><th>大小</th><th>刷机次数</th><th>发布时间</th><th>操作</th></tr></thead>';
+      const tbody = document.createElement('tbody');
+      for (const fw of list) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td class="mono">v${fw.version}</td>
+          <td>${escHtml(fw.name)}</td>
+          <td class="mono">${fmtSize(fw.totalSize)}</td>
+          <td class="mono">${fw.downloads}</td>
+          <td class="mono">${fmtDate(fw.createdAt)}</td>
+          <td></td>`;
+        const ops = tr.lastElementChild;
+        const editBtn = document.createElement('button');
+        editBtn.className = 'btn secondary small';
+        editBtn.textContent = '编辑';
+        editBtn.onclick = () => doEdit(fw);
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn danger small';
+        delBtn.textContent = '删除';
+        delBtn.onclick = () => doDelete(fw);
+        ops.append(editBtn, delBtn);
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      box.appendChild(table);
+    }
   }
 }
 
@@ -396,7 +672,357 @@ async function doDelete(fw) {
   else alert((await res.json()).error || '删除失败');
 }
 
-// ---- 轮播图管理 ----
+// ==================== 游戏管理 ====================
+
+async function loadGames() {
+  const { games } = await (await fetch('/api/admin/games', { headers: H })).json();
+  gamesCache = games || [];
+}
+
+function renderGameList() {
+  const box = document.getElementById('game-list');
+  box.innerHTML = '';
+  if (!gamesCache.length) { box.innerHTML = '<div class="hint">还没有游戏。</div>'; return; }
+  for (const g of gamesCache) {
+    const item = document.createElement('div');
+    item.className = 'entity-item';
+    item.innerHTML = `
+      ${g.coverUrl ? `<img src="${g.coverUrl}" alt="">` : ''}
+      <div class="meta">
+        <div>${escHtml(g.name)} ${g.enabled ? '' : '<span class="hint">（已下架）</span>'}</div>
+        <div class="hint mono">${escHtml(g.slug)} · 组合 ${g.refs.combos} · 固件 ${g.refs.firmwares}</div>
+        <div class="hint">${escHtml(g.tagline || '')}</div>
+      </div>`;
+    const ops = document.createElement('div');
+    ops.className = 'ops';
+
+    const editBtn = document.createElement('button');
+    editBtn.className = 'btn secondary small'; editBtn.textContent = '编辑';
+    editBtn.onclick = () => fillGameForm(g);
+
+    const combosBtn = document.createElement('button');
+    combosBtn.className = 'btn secondary small'; combosBtn.textContent = '适配设备';
+    combosBtn.onclick = () => toggleComboPicker(item, g);
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.className = 'btn secondary small'; toggleBtn.textContent = g.enabled ? '下架' : '上架';
+    toggleBtn.onclick = () => toggleGame(g);
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'btn danger small'; delBtn.textContent = '删除';
+    delBtn.onclick = () => deleteGame(g);
+
+    ops.append(editBtn, combosBtn, toggleBtn, delBtn);
+    item.appendChild(ops);
+    box.appendChild(item);
+  }
+}
+
+/** 适配设备勾选器：行内展开全部设备的 checkbox，勾选变化即建/删组合 */
+function toggleComboPicker(item, game) {
+  const exist = item.querySelector('.combo-picker');
+  if (exist) { exist.remove(); return; }
+  const picker = document.createElement('div');
+  picker.className = 'combo-picker';
+  picker.style.flexBasis = '100%';
+  const current = new Set(game.combos.map((c) => c.deviceId));
+  for (const d of devicesCache) {
+    const label = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = current.has(d.id);
+    label.classList.toggle('checked', cb.checked);
+    cb.onchange = async () => {
+      const url = `/api/admin/combos/${game.id}/${d.id}`;
+      const res = cb.checked
+        ? await fetch('/api/admin/combos', {
+            method: 'POST', headers: { 'Content-Type': 'application/json', ...H },
+            body: JSON.stringify({ gameId: game.id, deviceId: d.id }),
+          })
+        : await fetch(url, { method: 'DELETE', headers: H });
+      if (res.ok) {
+        label.classList.toggle('checked', cb.checked);
+        await loadGames(); renderGameList(); renderUploadGameSelect(); loadSimMatrix();
+      } else {
+        const j = await res.json().catch(() => ({}));
+        alert(j.error || '操作失败');
+        cb.checked = !cb.checked;
+      }
+    };
+    label.append(cb, document.createTextNode(d.name + (d.enabled ? '' : '（停用）')));
+    picker.appendChild(label);
+  }
+  item.appendChild(picker);
+}
+
+function fillGameForm(g) {
+  document.getElementById('g-edit-id').value = g.id;
+  document.getElementById('g-slug').value = g.slug;
+  document.getElementById('game-slug-field').style.display = 'none'; // slug 创建后锁定
+  document.getElementById('g-name').value = g.name;
+  document.getElementById('g-tagline').value = g.tagline;
+  document.getElementById('g-description').value = g.description;
+  document.getElementById('g-sort').value = g.sort;
+  document.getElementById('g-enabled').checked = g.enabled;
+  document.getElementById('game-form-title').textContent = '编辑游戏：' + g.name;
+  document.getElementById('g-save-btn').textContent = '保 存 修 改';
+  show('g-cancel-btn');
+  document.getElementById('g-name').focus();
+}
+
+function resetGameForm() {
+  document.getElementById('g-edit-id').value = '';
+  document.getElementById('g-slug').value = '';
+  document.getElementById('game-slug-field').style.display = '';
+  document.getElementById('g-name').value = '';
+  document.getElementById('g-tagline').value = '';
+  document.getElementById('g-description').value = '';
+  document.getElementById('g-cover').value = '';
+  document.getElementById('g-sort').value = '0';
+  document.getElementById('g-enabled').checked = true;
+  document.getElementById('game-form-title').textContent = '新增游戏';
+  document.getElementById('g-save-btn').textContent = '新 增 游 戏';
+  hide('g-cancel-btn');
+  const msg = document.getElementById('g-msg');
+  msg.className = 'msg'; msg.textContent = '';
+}
+
+async function doGameSave() {
+  const msg = document.getElementById('g-msg');
+  const btn = document.getElementById('g-save-btn');
+  const editId = document.getElementById('g-edit-id').value;
+  msg.className = 'msg'; msg.textContent = '';
+  const fd = new FormData();
+  if (!editId) fd.append('slug', document.getElementById('g-slug').value.trim());
+  fd.append('name', document.getElementById('g-name').value.trim());
+  fd.append('tagline', document.getElementById('g-tagline').value.trim());
+  fd.append('description', document.getElementById('g-description').value.trim());
+  fd.append('sort', document.getElementById('g-sort').value);
+  fd.append('enabled', document.getElementById('g-enabled').checked ? '1' : '0');
+  const cover = document.getElementById('g-cover').files[0];
+  btn.disabled = true; btn.textContent = '保存中…';
+  try {
+    if (cover) fd.append('cover', await compressImage(cover, 800));
+    const res = await fetch(editId ? `/api/admin/games/${editId}` : '/api/admin/games', {
+      method: editId ? 'PUT' : 'POST', headers: H, body: fd,
+    });
+    const data = await res.json();
+    if (res.ok) {
+      msg.className = 'msg ok'; msg.textContent = editId ? '已保存修改' : '已新增游戏';
+      resetGameForm();
+      await loadGames(); renderGameList(); renderUploadGameSelect(); loadSimMatrix();
+    } else {
+      msg.className = 'msg err'; msg.textContent = data.error || '保存失败';
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = document.getElementById('g-edit-id').value ? '保 存 修 改' : '新 增 游 戏';
+  }
+}
+
+async function toggleGame(g) {
+  const fd = new FormData();
+  fd.append('name', g.name); fd.append('tagline', g.tagline); fd.append('description', g.description);
+  fd.append('sort', g.sort); fd.append('enabled', g.enabled ? '0' : '1');
+  const res = await fetch(`/api/admin/games/${g.id}`, { method: 'PUT', headers: H, body: fd });
+  if (res.ok) { await loadGames(); renderGameList(); renderUploadGameSelect(); }
+  else alert((await res.json()).error || '操作失败');
+}
+
+async function deleteGame(g) {
+  if (!confirm(`确认删除游戏「${g.name}」？封面图会一并删除。\n（存在组合或固件时将被拒绝，只能下架）`)) return;
+  const res = await fetch(`/api/admin/games/${g.id}`, { method: 'DELETE', headers: H });
+  if (res.ok) { await loadGames(); renderGameList(); renderUploadGameSelect(); }
+  else alert((await res.json()).error || '删除失败');
+}
+
+// ==================== 设备管理 ====================
+
+async function loadDevices() {
+  const { devices } = await (await fetch('/api/admin/devices', { headers: H })).json();
+  devicesCache = devices || [];
+}
+
+function renderDeviceList() {
+  const box = document.getElementById('device-list');
+  box.innerHTML = '';
+  if (!devicesCache.length) { box.innerHTML = '<div class="hint">还没有设备。</div>'; return; }
+  for (const d of devicesCache) {
+    const item = document.createElement('div');
+    item.className = 'entity-item';
+    item.innerHTML = `
+      ${d.imageUrl ? `<img src="${d.imageUrl}" alt="">` : ''}
+      <div class="meta">
+        <div>${escHtml(d.name)} ${d.enabled ? '' : '<span class="hint">（已停用）</span>'}</div>
+        <div class="hint mono">${escHtml(d.slug)} · ${escHtml(d.chipFamily)} · ${d.flashMb}MB</div>
+        <div class="hint">${escHtml(d.vendor || '')}${d.screenDesc ? ' · ' + escHtml(d.screenDesc) : ''} · 组合 ${d.refs.combos} · 固件 ${d.refs.firmwares}</div>
+      </div>`;
+    const ops = document.createElement('div');
+    ops.className = 'ops';
+    const editBtn = document.createElement('button');
+    editBtn.className = 'btn secondary small'; editBtn.textContent = '编辑';
+    editBtn.onclick = () => fillDeviceForm(d);
+    const toggleBtn = document.createElement('button');
+    toggleBtn.className = 'btn secondary small'; toggleBtn.textContent = d.enabled ? '停用' : '启用';
+    toggleBtn.onclick = () => toggleDevice(d);
+    const delBtn = document.createElement('button');
+    delBtn.className = 'btn danger small'; delBtn.textContent = '删除';
+    delBtn.onclick = () => deleteDevice(d);
+    ops.append(editBtn, toggleBtn, delBtn);
+    item.appendChild(ops);
+    box.appendChild(item);
+  }
+}
+
+function fillOffsetTemplate() {
+  // ESP32-S3 8MB 常用模板（与 StickMon 工程一致）
+  document.getElementById('off-bootloader').value = '0x0';
+  document.getElementById('off-partitions').value = '0x8000';
+  document.getElementById('off-boot_app0').value = '0xe000';
+  document.getElementById('off-firmware').value = '0x10000';
+  document.getElementById('off-littlefs').value = '0x450000';
+}
+
+function readOffsetsForm() {
+  const out = {};
+  for (const k of BIN_KEYS) out[k] = document.getElementById('off-' + k).value.trim();
+  return out;
+}
+
+function fillDeviceForm(d) {
+  document.getElementById('d-edit-id').value = d.id;
+  document.getElementById('d-slug').value = d.slug;
+  document.getElementById('device-slug-field').style.display = 'none';
+  document.getElementById('d-name').value = d.name;
+  document.getElementById('d-vendor').value = d.vendor;
+  document.getElementById('d-chip').value = d.chipFamily;
+  document.getElementById('d-flash').value = d.flashMb;
+  document.getElementById('d-screen').value = d.screenDesc;
+  document.getElementById('d-buttons').value = d.buttonDesc;
+  document.getElementById('d-sort').value = d.sort;
+  document.getElementById('d-enabled').checked = d.enabled;
+  for (const k of BIN_KEYS) {
+    const v = d.offsets && typeof d.offsets[k] === 'number' ? '0x' + d.offsets[k].toString(16) : '0x0';
+    document.getElementById('off-' + k).value = v;
+  }
+  document.getElementById('device-form-title').textContent = '编辑设备：' + d.name;
+  document.getElementById('d-save-btn').textContent = '保 存 修 改';
+  show('d-cancel-btn');
+  document.getElementById('d-name').focus();
+}
+
+function resetDeviceForm() {
+  document.getElementById('d-edit-id').value = '';
+  document.getElementById('d-slug').value = '';
+  document.getElementById('device-slug-field').style.display = '';
+  document.getElementById('d-name').value = '';
+  document.getElementById('d-vendor').value = '';
+  document.getElementById('d-chip').value = 'ESP32-S3';
+  document.getElementById('d-flash').value = '8';
+  document.getElementById('d-screen').value = '';
+  document.getElementById('d-buttons').value = '';
+  document.getElementById('d-image').value = '';
+  document.getElementById('d-sort').value = '0';
+  document.getElementById('d-enabled').checked = true;
+  fillOffsetTemplate();
+  document.getElementById('device-form-title').textContent = '新增设备';
+  document.getElementById('d-save-btn').textContent = '新 增 设 备';
+  hide('d-cancel-btn');
+  const msg = document.getElementById('d-msg');
+  msg.className = 'msg'; msg.textContent = '';
+}
+
+async function doDeviceSave() {
+  const msg = document.getElementById('d-msg');
+  const btn = document.getElementById('d-save-btn');
+  const editId = document.getElementById('d-edit-id').value;
+  msg.className = 'msg'; msg.textContent = '';
+  const fd = new FormData();
+  if (!editId) fd.append('slug', document.getElementById('d-slug').value.trim());
+  fd.append('name', document.getElementById('d-name').value.trim());
+  fd.append('vendor', document.getElementById('d-vendor').value.trim());
+  fd.append('chipFamily', document.getElementById('d-chip').value);
+  fd.append('flashMb', document.getElementById('d-flash').value);
+  fd.append('screenDesc', document.getElementById('d-screen').value.trim());
+  fd.append('buttonDesc', document.getElementById('d-buttons').value.trim());
+  fd.append('offsets', JSON.stringify(readOffsetsForm()));
+  fd.append('sort', document.getElementById('d-sort').value);
+  fd.append('enabled', document.getElementById('d-enabled').checked ? '1' : '0');
+  const img = document.getElementById('d-image').files[0];
+  btn.disabled = true; btn.textContent = '保存中…';
+  try {
+    if (img) fd.append('image', await compressImage(img, 800));
+    const res = await fetch(editId ? `/api/admin/devices/${editId}` : '/api/admin/devices', {
+      method: editId ? 'PUT' : 'POST', headers: H, body: fd,
+    });
+    const data = await res.json();
+    if (res.ok) {
+      msg.className = 'msg ok'; msg.textContent = editId ? '已保存修改' : '已新增设备';
+      resetDeviceForm();
+      await loadDevices(); renderDeviceList(); await loadGames(); renderGameList(); renderUploadGameSelect();
+    } else {
+      msg.className = 'msg err'; msg.textContent = data.error || '保存失败';
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = document.getElementById('d-edit-id').value ? '保 存 修 改' : '新 增 设 备';
+  }
+}
+
+async function toggleDevice(d) {
+  const fd = new FormData();
+  fd.append('name', d.name); fd.append('vendor', d.vendor); fd.append('chipFamily', d.chipFamily);
+  fd.append('flashMb', d.flashMb); fd.append('screenDesc', d.screenDesc); fd.append('buttonDesc', d.buttonDesc);
+  fd.append('offsets', JSON.stringify(d.offsets || {})); fd.append('sort', d.sort);
+  fd.append('enabled', d.enabled ? '0' : '1');
+  const res = await fetch(`/api/admin/devices/${d.id}`, { method: 'PUT', headers: H, body: fd });
+  if (res.ok) { await loadDevices(); renderDeviceList(); await loadGames(); renderGameList(); renderUploadGameSelect(); }
+  else alert((await res.json()).error || '操作失败');
+}
+
+async function deleteDevice(d) {
+  if (!confirm(`确认删除设备「${d.name}」？设备图会一并删除。\n（存在组合或固件时将被拒绝，只能停用）`)) return;
+  const res = await fetch(`/api/admin/devices/${d.id}`, { method: 'DELETE', headers: H });
+  if (res.ok) { await loadDevices(); renderDeviceList(); }
+  else alert((await res.json()).error || '删除失败');
+}
+
+// ==================== 模拟器矩阵 ====================
+
+async function loadSimMatrix() {
+  const { matrix } = await (await fetch('/api/admin/simulators', { headers: H })).json();
+  const tbody = document.getElementById('sim-tbody');
+  tbody.innerHTML = '';
+  for (const row of matrix || []) {
+    const tr = document.createElement('tr');
+    const sim = row.simulator;
+    tr.innerHTML = `
+      <td>${escHtml(row.gameName)}</td>
+      <td>${escHtml(row.deviceName)}${row.comboEnabled ? '' : ' <span class="hint">（组合停用）</span>'}</td>
+      <td class="mono">${row.firmwareCount}</td>
+      <td class="mono">${sim ? ('public/sim/' + (sim.dir || '（根目录）')) : '<span class="hint">未部署</span>'}</td>
+      <td>${sim ? (sim.enabled ? '<span class="chip on">启用</span>' : '<span class="chip">停用</span>') : '<span class="hint">—</span>'}</td>
+      <td></td>`;
+    const ops = tr.lastElementChild;
+    if (sim) {
+      const btn = document.createElement('button');
+      btn.className = 'btn secondary small';
+      btn.textContent = sim.enabled ? '停用' : '启用';
+      btn.onclick = async () => {
+        const res = await fetch(`/api/admin/simulators/${row.gameId}/${row.deviceId}`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json', ...H },
+          body: JSON.stringify({ enabled: !sim.enabled }),
+        });
+        if (res.ok) loadSimMatrix();
+        else alert((await res.json()).error || '操作失败');
+      };
+      ops.appendChild(btn);
+    }
+    tbody.appendChild(tr);
+  }
+}
+
+// ==================== 轮播图管理 ====================
 async function loadSlides() {
   const { slides } = await (await fetch('/api/slides')).json();
   const box = document.getElementById('slide-list');
@@ -471,7 +1097,7 @@ async function deleteSlide(id, n) {
   else alert((await res.json()).error || '删除失败');
 }
 
-// ---- 侧边广告管理 ----
+// ==================== 侧边广告管理 ====================
 async function loadMobileAdStyle() {
   try {
     const { mobileStyle } = await (await fetch('/api/ads')).json();
@@ -526,10 +1152,6 @@ async function loadAds() {
     row.appendChild(ops);
     box.appendChild(row);
   });
-}
-
-function escHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 function fillAdForm(a) {

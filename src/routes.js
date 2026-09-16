@@ -26,10 +26,11 @@ const MAX_IMG_SIZE = 5 * 1024 * 1024;
 /**
  * 解析 partitions.csv：第一个 app 分区 → firmware 偏移，
  * subtype 为 spiffs/littlefs 的 data 分区 → littlefs 偏移。
- * 解析失败时回退到 DEFAULT_OFFSETS。每次调用重新读文件，改分区表无需重启。
+ * 解析失败/缺项时回退到 base（默认 DEFAULT_OFFSETS；多设备场景传设备的偏移模板）。
+ * 每次调用重新读文件，改分区表无需重启。
  */
-function loadOffsetsFromCsv(csvPath) {
-  const offsets = { ...DEFAULT_OFFSETS };
+function loadOffsetsFromCsv(csvPath, base = DEFAULT_OFFSETS) {
+  const offsets = { ...base };
   let appSeen = false, fsSeen = false;
   try {
     for (const line of fs.readFileSync(csvPath, 'utf8').split('\n')) {
@@ -100,12 +101,105 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   /** 埋点批量接收：先做类型/白名单校验，再异步转发到 PostHog。 */
   app.post('/api/events', apiLimiter, analytics.handleEvents);
 
+  // ---------- 多游戏 × 多设备（schema v2）公开接口 ----------
+
+  /** 封面/设备图 URL 统一走公开路由（302 签名 / 本地文件），列表接口零签名开销 */
+  function presentGame(g) {
+    return {
+      slug: g.slug, name: g.name, tagline: g.tagline, description: g.description,
+      coverUrl: g.cover ? `/api/games/${g.id}/cover` : null,
+      sort: g.sort,
+    };
+  }
+
+  function presentDevice(d) {
+    return {
+      slug: d.slug, name: d.name, vendor: d.vendor, chipFamily: d.chipFamily,
+      flashMb: d.flashMb, screenDesc: d.screenDesc, buttonDesc: d.buttonDesc,
+      imageUrl: d.image ? `/api/devices/${d.id}/image` : null,
+      sort: d.sort,
+    };
+  }
+
+  /**
+   * GET /api/games —— 首页初始化数据源：启用游戏列表，每个游戏内嵌可见组合。
+   * 组合可见性规则：有固件 → 完整展示；无固件有模拟器 → 展示（前端刷机区置灰）；两者都无 → 不出现。
+   */
+  app.get('/api/games', apiLimiter, (req, res) => {
+    const games = store.listGames(db)
+      .filter((g) => g.enabled)
+      .map((g) => {
+        const combos = store.listCombosByGame(db, g.id)
+          .filter((c) => c.enabled && c.device.enabled)
+          .map((c) => ({
+            device: presentDevice(c.device),
+            firmwareCount: store.countFirmwaresByCombo(db, g.id, c.deviceId),
+            hasSimulator: store.hasSimulator(db, g.id, c.deviceId),
+          }))
+          .filter((c) => c.firmwareCount > 0 || c.hasSimulator);
+        return { ...presentGame(g), combos };
+      })
+      .filter((g) => g.combos.length > 0);
+    res.json({ games });
+  });
+
+  /**
+   * GET /api/combos/:gameSlug/:deviceSlug —— 组合详情：
+   * 游戏文案 + 设备参数 + 模拟器入口 + 该组合固件列表（展示端主数据源）。
+   */
+  app.get('/api/combos/:gameSlug/:deviceSlug', apiLimiter, (req, res) => {
+    const combo = store.getComboBySlugs(db, String(req.params.gameSlug), String(req.params.deviceSlug));
+    if (!combo) return res.status(404).json({ error: '组合不存在或未启用' });
+    const game = store.getGame(db, combo.gameId);
+    const device = store.getDevice(db, combo.deviceId);
+    const sim = store.getSimulator(db, combo.gameId, combo.deviceId);
+    const firmwares = store.listFirmwaresByCombo(db, combo.gameId, combo.deviceId).map((fw) => ({
+      id: fw.id, name: fw.name, version: fw.version, notes: fw.notes,
+      chip: device.chipFamily, downloads: fw.downloads, createdAt: fw.createdAt,
+      updatedAt: fw.updatedAt, totalSize: fw.totalSize,
+      image: fw.image ? `/api/firmwares/${fw.id}/image` : null,
+    }));
+    res.json({
+      game: presentGame(game),
+      device: presentDevice(device),
+      simulator: sim && sim.enabled
+        ? { available: true, entry: `/assets/sim/${sim.dir ? `${sim.dir}/` : ''}index.html` }
+        : { available: false },
+      firmwares,
+    });
+  });
+
+  /** 游戏封面 / 设备图（公开）：存储模式 302 签名 URL；本地模式从 data/images 读 */
+  function registerEntityImageRoute(route, field, fetchRow, label) {
+    app.get(route, apiLimiter, async (req, res) => {
+      const row = fetchRow(String(req.params.id));
+      if (!row || !row[field]) return res.status(404).json({ error: 'not found' });
+      if (storage) {
+        try {
+          const url = await storage.getImageUrl(row[field]);
+          return res.redirect(302, url);
+        } catch (e) {
+          console.warn(`[storage] 生成${label} URL 失败:`, e.message);
+          return res.status(500).json({ error: '无法获取图片' });
+        }
+      }
+      const p = path.join(imgRoot, path.basename(row[field]));
+      if (!p.startsWith(imgRoot) || !fs.existsSync(p)) return res.status(404).json({ error: 'not found' });
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.sendFile(p);
+    });
+  }
+
+  registerEntityImageRoute('/api/games/:id/cover', 'cover', (id) => store.getGame(db, id), '游戏封面');
+  registerEntityImageRoute('/api/devices/:id/image', 'image', (id) => store.getDevice(db, id), '设备图');
+
   /** 固件列表（主页画廊数据） */
   app.get('/api/firmwares', apiLimiter, async (req, res) => {
     const list = store.listFirmwares(db).map((fw) => ({
       id: fw.id, name: fw.name, version: fw.version, notes: fw.notes,
       chip: fw.chip, downloads: fw.downloads, createdAt: fw.createdAt,
       updatedAt: fw.updatedAt, totalSize: fw.totalSize,
+      gameId: fw.gameId, deviceId: fw.deviceId,
       image: fw.image ? `/api/firmwares/${fw.id}/image` : null,
     }));
     res.json({ firmwares: list });
@@ -162,6 +256,8 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       http_status: 200,
       request_id: requestId,
     });
+    // chipFamily 以固件所属设备的配置为准；历史数据（无 device_id）回退到固件行的 chip 字段
+    const fwDevice = fw.deviceId ? store.getDevice(db, fw.deviceId) : null;
     res.json({
       name: fw.name,
       version: fw.version,
@@ -169,7 +265,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       // StickMon 不支持 Improv Wi-Fi 配网，跳过探测可避免安装确认与串口关闭产生竞态。
       new_install_improv_wait_time: 0,
       builds: [{
-        chipFamily: fw.chip,
+        chipFamily: (fwDevice && fwDevice.chipFamily) || fw.chip,
         parts,
       }],
     });
@@ -486,9 +582,332 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
 
   // ---------- 管理员接口 ----------
 
-  /** 下一个建议版本号（上传表单自动填入） */
+  /** 下一个建议版本号（上传表单自动填入）；带 gameId/deviceId 时按组合维度推算 */
   app.get('/api/admin/next-version', requireAdmin, (req, res) => {
-    res.json({ version: store.suggestNextVersion(db) });
+    const { gameId, deviceId } = req.query || {};
+    res.json({ version: store.suggestNextVersion(db, gameId || undefined, deviceId || undefined) });
+  });
+
+  // ---------- 游戏管理 ----------
+
+  // slug 允许点号（设备型号常见，如 waves-amoled-1.8）；仅首尾必须是字母/数字由首字符约束
+  const SLUG_RE = /^[a-z0-9][a-z0-9.-]{0,49}$/;
+  const SLUG_HINT = 'slug 必填：小写字母/数字/中划线/点，字母或数字开头，最长 50';
+
+  /** 校验游戏表单字段（创建时 slug 必填且锁定，编辑时不允许改 slug） */
+  function parseGameFields(body, { isCreate }) {
+    const slug = String((body && body.slug) || '').trim().toLowerCase();
+    const name = String((body && body.name) || '').trim().slice(0, 64);
+    const tagline = String((body && body.tagline) || '').trim().slice(0, 100);
+    const description = String((body && body.description) || '').trim().slice(0, 2000);
+    const sort = Number.isInteger(Number(body && body.sort)) ? Number(body.sort) : 0;
+    if (isCreate && !SLUG_RE.test(slug)) {
+      return { error: SLUG_HINT };
+    }
+    if (!name) return { error: '游戏名称不能为空' };
+    return { slug, name, tagline, description, sort };
+  }
+
+  function isUniqueErr(e) {
+    return e && String(e.message || '').includes('UNIQUE');
+  }
+
+  /** 处理实体单图上传（游戏封面/设备图共用）：校验 → 存储/落盘，返回 { key } 或 { error } */
+  async function saveEntityImage(file, id, uploadFn) {
+    const type = IMAGE_TYPES[file.mimetype];
+    if (!type || file.size > MAX_IMG_SIZE || !hasMagic(file.path, type.magic)) {
+      return { error: '图片仅支持 PNG / JPEG / WebP，且不超过 5MB' };
+    }
+    if (storage) {
+      const key = await uploadFn(id, file.path, file.mimetype);
+      fs.rmSync(file.path, { force: true });
+      return { key };
+    }
+    const key = `${id}${type.ext}`;
+    fs.renameSync(file.path, path.join(imgRoot, key));
+    return { key };
+  }
+
+  /** 游戏列表（管理员）：含适配组合与引用计数（删除保护提示用） */
+  app.get('/api/admin/games', requireAdmin, (req, res) => {
+    const games = store.listGames(db).map((g) => ({
+      ...g,
+      coverUrl: g.cover ? `/api/games/${g.id}/cover` : null,
+      refs: store.countGameRefs(db, g.id),
+      combos: store.listCombosByGame(db, g.id).map((c) => ({
+        deviceId: c.deviceId, deviceSlug: c.device.slug, deviceName: c.device.name,
+        sort: c.sort, enabled: c.enabled,
+      })),
+    }));
+    res.json({ games });
+  });
+
+  /** 新增游戏（multipart：cover 图可选 + 文本字段） */
+  app.post('/api/admin/games', requireAdmin, imageUpload.single('cover'), async (req, res) => {
+    const f = req.file;
+    const cleanup = () => { try { if (f && fs.existsSync(f.path)) fs.rmSync(f.path, { force: true }); } catch {} };
+    try {
+      const fields = parseGameFields(req.body, { isCreate: true });
+      if (fields.error) return res.status(400).json({ error: fields.error });
+      const id = crypto.randomUUID();
+      let cover = null;
+      if (f) {
+        const r = await saveEntityImage(f, id, storage.uploadGameCover);
+        if (r.error) return res.status(400).json({ error: r.error });
+        cover = r.key;
+      }
+      try {
+        store.insertGame(db, { id, cover, ...fields });
+      } catch (e) {
+        if (isUniqueErr(e)) return res.status(409).json({ error: 'slug 已存在' });
+        throw e;
+      }
+      maybeBackup(ctx);
+      res.json({ ok: true, id });
+    } finally {
+      cleanup();
+    }
+  });
+
+  /** 编辑游戏（multipart：cover 图可选替换；slug 锁定不可改） */
+  app.put('/api/admin/games/:id', requireAdmin, imageUpload.single('cover'), async (req, res) => {
+    const f = req.file;
+    const cleanup = () => { try { if (f && fs.existsSync(f.path)) fs.rmSync(f.path, { force: true }); } catch {} };
+    try {
+      const game = store.getGame(db, req.params.id);
+      if (!game) return res.status(404).json({ error: 'not found' });
+      const fields = parseGameFields({ ...req.body, slug: game.slug }, { isCreate: false });
+      if (fields.error) return res.status(400).json({ error: fields.error });
+      let cover = game.cover;
+      if (f) {
+        const r = await saveEntityImage(f, game.id, storage.uploadGameCover);
+        if (r.error) return res.status(400).json({ error: r.error });
+        if (cover) {
+          if (storage) storage.deleteImage(cover).catch(() => {});
+          else fs.rmSync(path.join(imgRoot, path.basename(cover)), { force: true });
+        }
+        cover = r.key;
+      }
+      const enabled = req.body && typeof req.body.enabled !== 'undefined'
+        ? (req.body.enabled === '1' || req.body.enabled === 'true' || req.body.enabled === true)
+        : game.enabled;
+      store.updateGame(db, game.id, { ...fields, cover, enabled });
+      maybeBackup(ctx);
+      res.json({ ok: true });
+    } finally {
+      cleanup();
+    }
+  });
+
+  /** 删除游戏（保护：存在组合或固件时 409，只能下架） */
+  app.delete('/api/admin/games/:id', requireAdmin, (req, res) => {
+    const game = store.getGame(db, req.params.id);
+    if (!game) return res.status(404).json({ error: 'not found' });
+    const refs = store.countGameRefs(db, game.id);
+    if (refs.combos > 0 || refs.firmwares > 0) {
+      return res.status(409).json({ error: `游戏下仍有 ${refs.combos} 个设备组合 / ${refs.firmwares} 条固件，只能下架不能删除` });
+    }
+    store.deleteGame(db, game.id);
+    if (game.cover) {
+      if (storage) storage.deleteImage(game.cover).catch(() => {});
+      else fs.rmSync(path.join(imgRoot, path.basename(game.cover)), { force: true });
+    }
+    maybeBackup(ctx);
+    res.json({ ok: true });
+  });
+
+  // ---------- 设备管理 ----------
+
+  const CHIP_FAMILIES = new Set(['ESP32', 'ESP32-S2', 'ESP32-S3', 'ESP32-C3', 'ESP32-C6', 'ESP32-H2']);
+  const OFFSET_KEYS = ['bootloader', 'partitions', 'boot_app0', 'firmware', 'littlefs'];
+
+  /** 校验烧录偏移模板：五个键齐全，值为 0..16MB 整数（接受 "0x10000" 字符串或数字） */
+  function parseOffsets(input) {
+    let obj = input;
+    if (typeof input === 'string') {
+      try { obj = JSON.parse(input); } catch { return { error: 'offsets 必须是 JSON 对象' }; }
+    }
+    if (!obj || typeof obj !== 'object') return { error: 'offsets 必须是 JSON 对象' };
+    const out = {};
+    for (const k of OFFSET_KEYS) {
+      const v = Number(obj[k]);
+      if (!Number.isInteger(v) || v < 0 || v > 16 * 1024 * 1024) {
+        return { error: `offsets.${k} 必须是 0 ~ 16MB 的整数（收到 ${obj[k]}）` };
+      }
+      out[k] = v;
+    }
+    return out;
+  }
+
+  function parseDeviceFields(body, { isCreate }) {
+    const slug = String((body && body.slug) || '').trim().toLowerCase();
+    const name = String((body && body.name) || '').trim().slice(0, 64);
+    const vendor = String((body && body.vendor) || '').trim().slice(0, 64);
+    const chipFamily = String((body && body.chipFamily) || 'ESP32-S3').trim();
+    const flashMb = Number((body && body.flashMb) || 8);
+    const screenDesc = String((body && body.screenDesc) || '').trim().slice(0, 100);
+    const buttonDesc = String((body && body.buttonDesc) || '').trim().slice(0, 300);
+    const sort = Number.isInteger(Number(body && body.sort)) ? Number(body.sort) : 0;
+    if (isCreate && !SLUG_RE.test(slug)) {
+      return { error: SLUG_HINT };
+    }
+    if (!name) return { error: '设备名称不能为空' };
+    if (!CHIP_FAMILIES.has(chipFamily)) {
+      return { error: `chipFamily 必须是 ${[...CHIP_FAMILIES].join(' / ')}` };
+    }
+    if (!Number.isInteger(flashMb) || flashMb < 1 || flashMb > 128) {
+      return { error: 'flashMb 必须是 1 ~ 128 的整数' };
+    }
+    const offsets = parseOffsets((body && body.offsets) || DEFAULT_OFFSETS);
+    if (offsets.error) return offsets;
+    return { slug, name, vendor, chipFamily, flashMb, screenDesc, buttonDesc, offsets, sort };
+  }
+
+  /** 设备列表（管理员）：含引用计数 */
+  app.get('/api/admin/devices', requireAdmin, (req, res) => {
+    const devices = store.listDevices(db).map((d) => ({
+      ...d,
+      imageUrl: d.image ? `/api/devices/${d.id}/image` : null,
+      refs: store.countDeviceRefs(db, d.id),
+    }));
+    res.json({ devices });
+  });
+
+  /** 新增设备（multipart：image 设备图可选 + 文本字段，offsets 为 JSON 字符串） */
+  app.post('/api/admin/devices', requireAdmin, imageUpload.single('image'), async (req, res) => {
+    const f = req.file;
+    const cleanup = () => { try { if (f && fs.existsSync(f.path)) fs.rmSync(f.path, { force: true }); } catch {} };
+    try {
+      const fields = parseDeviceFields(req.body, { isCreate: true });
+      if (fields.error) return res.status(400).json({ error: fields.error });
+      const id = crypto.randomUUID();
+      let image = null;
+      if (f) {
+        const r = await saveEntityImage(f, id, storage.uploadDeviceImage);
+        if (r.error) return res.status(400).json({ error: r.error });
+        image = r.key;
+      }
+      try {
+        store.insertDevice(db, { id, image, ...fields });
+      } catch (e) {
+        if (isUniqueErr(e)) return res.status(409).json({ error: 'slug 已存在' });
+        throw e;
+      }
+      maybeBackup(ctx);
+      res.json({ ok: true, id });
+    } finally {
+      cleanup();
+    }
+  });
+
+  /** 编辑设备（multipart：image 可选替换；slug 锁定） */
+  app.put('/api/admin/devices/:id', requireAdmin, imageUpload.single('image'), async (req, res) => {
+    const f = req.file;
+    const cleanup = () => { try { if (f && fs.existsSync(f.path)) fs.rmSync(f.path, { force: true }); } catch {} };
+    try {
+      const device = store.getDevice(db, req.params.id);
+      if (!device) return res.status(404).json({ error: 'not found' });
+      const fields = parseDeviceFields({ ...req.body, slug: device.slug }, { isCreate: false });
+      if (fields.error) return res.status(400).json({ error: fields.error });
+      let image = device.image;
+      if (f) {
+        const r = await saveEntityImage(f, device.id, storage.uploadDeviceImage);
+        if (r.error) return res.status(400).json({ error: r.error });
+        if (image) {
+          if (storage) storage.deleteImage(image).catch(() => {});
+          else fs.rmSync(path.join(imgRoot, path.basename(image)), { force: true });
+        }
+        image = r.key;
+      }
+      const enabled = req.body && typeof req.body.enabled !== 'undefined'
+        ? (req.body.enabled === '1' || req.body.enabled === 'true' || req.body.enabled === true)
+        : device.enabled;
+      store.updateDevice(db, device.id, { ...fields, image, enabled });
+      maybeBackup(ctx);
+      res.json({ ok: true });
+    } finally {
+      cleanup();
+    }
+  });
+
+  /** 删除设备（保护：存在组合或固件时 409） */
+  app.delete('/api/admin/devices/:id', requireAdmin, (req, res) => {
+    const device = store.getDevice(db, req.params.id);
+    if (!device) return res.status(404).json({ error: 'not found' });
+    const refs = store.countDeviceRefs(db, device.id);
+    if (refs.combos > 0 || refs.firmwares > 0) {
+      return res.status(409).json({ error: `设备仍被 ${refs.combos} 个组合 / ${refs.firmwares} 条固件引用，只能下架不能删除` });
+    }
+    store.deleteDevice(db, device.id);
+    if (device.image) {
+      if (storage) storage.deleteImage(device.image).catch(() => {});
+      else fs.rmSync(path.join(imgRoot, path.basename(device.image)), { force: true });
+    }
+    maybeBackup(ctx);
+    res.json({ ok: true });
+  });
+
+  // ---------- 组合管理（游戏 × 设备 适配关系） ----------
+
+  /** 建立组合 */
+  app.post('/api/admin/combos', requireAdmin, (req, res) => {
+    const gameId = String((req.body && req.body.gameId) || '');
+    const deviceId = String((req.body && req.body.deviceId) || '');
+    const sort = Number.isInteger(Number(req.body && req.body.sort)) ? Number(req.body.sort) : 0;
+    if (!store.getGame(db, gameId)) return res.status(404).json({ error: '游戏不存在' });
+    if (!store.getDevice(db, deviceId)) return res.status(404).json({ error: '设备不存在' });
+    store.upsertCombo(db, { gameId, deviceId, sort, enabled: true });
+    maybeBackup(ctx);
+    res.json({ ok: true });
+  });
+
+  /** 更新组合（排序 / 启停） */
+  app.put('/api/admin/combos/:gameId/:deviceId', requireAdmin, (req, res) => {
+    const combo = store.getCombo(db, req.params.gameId, req.params.deviceId);
+    if (!combo) return res.status(404).json({ error: '组合不存在' });
+    const sort = Number.isInteger(Number(req.body && req.body.sort)) ? Number(req.body.sort) : combo.sort;
+    const enabled = req.body && typeof req.body.enabled === 'boolean' ? req.body.enabled : combo.enabled;
+    store.updateCombo(db, combo.gameId, combo.deviceId, { sort, enabled });
+    maybeBackup(ctx);
+    res.json({ ok: true });
+  });
+
+  /** 删除组合（保护：组合下有固件时 409） */
+  app.delete('/api/admin/combos/:gameId/:deviceId', requireAdmin, (req, res) => {
+    const { gameId, deviceId } = req.params;
+    const combo = store.getCombo(db, gameId, deviceId);
+    if (!combo) return res.status(404).json({ error: '组合不存在' });
+    const n = store.countFirmwaresByCombo(db, gameId, deviceId);
+    if (n > 0) return res.status(409).json({ error: `组合下仍有 ${n} 条固件，请先删除固件或停用组合` });
+    store.deleteCombo(db, gameId, deviceId);
+    // 组合删除后，其模拟器登记一并清理（目录文件保留，仅摘牌）
+    db.prepare('DELETE FROM simulators WHERE game_id = ? AND device_id = ?').run(gameId, deviceId);
+    maybeBackup(ctx);
+    res.json({ ok: true });
+  });
+
+  // ---------- 模拟器管理（状态矩阵 + 启停开关；产物文件仍由 Actions/脚本链路推送） ----------
+
+  /** 模拟器矩阵（管理员）：全部组合 × 模拟器登记状态 × 固件计数 */
+  app.get('/api/admin/simulators', requireAdmin, (req, res) => {
+    res.json({ matrix: store.listSimulatorMatrix(db) });
+  });
+
+  /** 模拟器启停 / 目录登记（管理员）：已登记的组合可开关；未登记的组合可补登记 dir */
+  app.put('/api/admin/simulators/:gameId/:deviceId', requireAdmin, (req, res) => {
+    const { gameId, deviceId } = req.params;
+    if (!store.getCombo(db, gameId, deviceId)) return res.status(404).json({ error: '组合不存在' });
+    const sim = store.getSimulator(db, gameId, deviceId);
+    const enabled = req.body && typeof req.body.enabled === 'boolean' ? req.body.enabled : (sim ? sim.enabled : true);
+    if (sim) {
+      const dir = typeof (req.body && req.body.dir) === 'string' ? String(req.body.dir).trim().slice(0, 100) : sim.dir;
+      store.upsertSimulator(db, { gameId, deviceId, dir, version: sim.version, enabled });
+    } else {
+      const dir = typeof (req.body && req.body.dir) === 'string' ? String(req.body.dir).trim().slice(0, 100) : '';
+      store.upsertSimulator(db, { gameId, deviceId, dir, version: '', enabled });
+    }
+    maybeBackup(ctx);
+    res.json({ ok: true });
   });
 
   // ---------- 构建产物自动拉取 ----------
@@ -544,13 +963,25 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       const name = String(req.body.name || '').trim().slice(0, 64);
       const version = String(req.body.version || '').trim().slice(0, 32);
       const notes = String(req.body.notes || '').trim().slice(0, 2000);
+      const gameId = String(req.body.gameId || '').trim();
+      const deviceId = String(req.body.deviceId || '').trim();
       if (!name || !version) return res.status(400).json({ error: '名称与版本号必填' });
+      // 固件必须挂在「游戏 × 设备」组合上：烧录偏移模板与 manifest chipFamily 都取自设备
+      const game = store.getGame(db, gameId);
+      const device = store.getDevice(db, deviceId);
+      if (!game || !device) return res.status(400).json({ error: '必须选择有效的游戏与设备' });
+      if (!store.getCombo(db, gameId, deviceId)) {
+        return res.status(400).json({ error: '该游戏未适配此设备，请先在「游戏」页建立组合' });
+      }
       if (!req.files || !req.files.firmware) {
         return res.status(400).json({ error: 'firmware.bin 必须上传' });
       }
 
       const id = crypto.randomUUID();
-      const offsets = loadOffsetsFromCsv(ctx.partitionsCsv);
+      // 偏移：以设备模板为基准，若工程 partitions.csv 存在则覆盖 firmware/littlefs 两项
+      const offsets = loadOffsetsFromCsv(ctx.partitionsCsv, device.offsets && Object.keys(device.offsets).length
+        ? { ...DEFAULT_OFFSETS, ...device.offsets }
+        : DEFAULT_OFFSETS);
       const files = [];
       for (const key of BIN_KEYS) {
         const arr = req.files[key];
@@ -597,7 +1028,8 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       const now = Date.now();
       store.insertFirmware(db, {
         id, name, version, notes, image: imageName, files,
-        chip: 'ESP32-S3', createdAt: now, updatedAt: now,
+        chip: device.chipFamily || 'ESP32-S3',
+        gameId, deviceId, createdAt: now, updatedAt: now,
       });
       maybeBackup(ctx);
       res.json({ ok: true, id });
@@ -637,4 +1069,4 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   });
 }
 
-module.exports = { registerRoutes, DEFAULT_OFFSETS };
+module.exports = { registerRoutes, DEFAULT_OFFSETS, loadOffsetsFromCsv };

@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>StickMon 刷机站</title>
-<link rel="stylesheet" href="/assets/style.css?v=8">
+<title>GtLeaf 的小屋 - 掌机游戏刷机站</title>
+<link rel="stylesheet" href="/assets/style.css?v=9">
 <script type="module"
   src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"></script>
 </head>
@@ -15,8 +15,8 @@
     <div class="brand">
       <div class="logo">▞</div>
       <div>
-        <h1>STICKMON FLASHER</h1>
-        <small>浏览器直刷 · 免安装 · 固件 + 数据一键写入</small>
+        <h1>GTLEAF'S CABIN</h1>
+        <small>GtLeaf 的小屋 · 刷入新游戏 · 先在这里试玩</small>
       </div>
     </div>
     <div class="admin-actions">
@@ -48,8 +48,21 @@
     <div class="dots" id="carousel-dots"></div>
   </div>
 
-  <!-- 模拟器入口 -->
-  <div class="sim-entry" id="sim-entry">
+  <!-- 游戏选择条（≥2 个游戏时才显示） -->
+  <div id="game-bar" class="game-bar hidden" role="tablist" aria-label="选择游戏"></div>
+
+  <!-- 当前游戏信息 + 设备选择器（设备 ≥2 个时设备条才显示） -->
+  <div id="game-intro" class="game-intro hidden">
+    <div class="game-intro-text">
+      <div class="game-intro-name" id="game-intro-name"></div>
+      <div class="game-intro-tagline hidden" id="game-intro-tagline"></div>
+      <div class="game-intro-desc hidden" id="game-intro-desc"></div>
+    </div>
+    <div id="device-bar" class="device-bar hidden" role="tablist" aria-label="选择设备"></div>
+  </div>
+
+  <!-- 模拟器入口（当前组合有模拟器时才显示） -->
+  <div class="sim-entry hidden" id="sim-entry">
     <button class="sim-entry-btn" id="sim-entry-btn" type="button" aria-controls="sim-panel" aria-expanded="false">
       <span class="sim-entry-icon">▞</span>
       <span class="sim-entry-text">在浏览器里体验 StickMon</span>
@@ -61,7 +74,7 @@
   <div class="banner warn">
     <b>刷机步骤</b>
     <ol>
-      <li>用 <b>USB 数据线</b>把 StickS3 连接到电脑（充电-only 线不行）</li>
+      <li>用 <b>USB 数据线</b>把 <span id="guide-device-name">设备</span> 连接到电脑（充电-only 线不行）</li>
       <li>在下方选择版本，点 <b>一键刷入</b> → <b>Connect</b>，在弹窗中选择设备串口</li>
       <li>等待 1~2 分钟写入完成，设备自动重启</li>
       <li>若连接失败 / 设备变砖：<b>按住机身 BOOT 键不放，再插拔一次 USB</b>，松开后重试 Connect</li>
@@ -76,7 +89,7 @@
   <div id="mobile-ad-inline" class="ma-inline hidden"></div>
 
   <footer>
-    STICKMON FLASHER · WebSerial / esptool-js · 刷机过程全程在本地浏览器完成
+    GTLEAF'S CABIN · WebSerial / esptool-js · 刷机过程全程在本地浏览器完成
   </footer>
 
   <!-- 串口调试弹窗（替代原 esp-web-tools 的 Logs & Console） -->
@@ -147,28 +160,139 @@ function fmtDate(ts) {
   return new Date(ts).toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
 }
 
-async function load() {
-  const startedAt = performance.now();
-  let firmwares;
-  try {
-    const res = await fetch('/api/firmwares');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    ({ firmwares } = await res.json());
-    const requestMs = Math.max(0, Math.round(performance.now() - startedAt));
-    A.track('firmware_list_loaded', { count: firmwares.length, request_ms: requestMs });
-  } catch (error) {
-    const requestMs = Math.max(0, Math.round(performance.now() - startedAt));
-    A.track('firmware_list_failed', { error_code: 'request_failed', request_ms: requestMs });
-    throw error;
+// ---- 多游戏 × 多设备：游戏条 / 设备选择器 / 组合数据加载 ----
+// 数据源：GET /api/games（游戏 + 可见组合矩阵）→ GET /api/combos/:g/:d（组合详情 + 固件列表）
+// URL 参数 ?g=<gameSlug>&d=<deviceSlug> 可分享直达；单游戏 / 单设备时对应选择器自动隐藏
+const gameBarEl = document.getElementById('game-bar');
+const introEl = document.getElementById('game-intro');
+const introNameEl = document.getElementById('game-intro-name');
+const introTaglineEl = document.getElementById('game-intro-tagline');
+const introDescEl = document.getElementById('game-intro-desc');
+const deviceBarEl = document.getElementById('device-bar');
+const simEntryEl = document.getElementById('sim-entry');
+const guideDeviceEl = document.getElementById('guide-device-name');
+
+const state = { games: [], gameSlug: null, deviceSlug: null };
+const findGame = (slug) => state.games.find((g) => g.slug === slug);
+const findCombo = (game, slug) => game && game.combos.find((c) => c.device.slug === slug);
+
+function renderGameBar() {
+  if (state.games.length < 2) { gameBarEl.classList.add('hidden'); return; }
+  gameBarEl.innerHTML = '';
+  for (const g of state.games) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'game-tab' + (g.slug === state.gameSlug ? ' on' : '');
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', g.slug === state.gameSlug ? 'true' : 'false');
+    btn.innerHTML = `${g.coverUrl ? `<img src="${g.coverUrl}" alt="">` : '<span class="game-tab-ph">▞</span>'}<span class="game-tab-name"></span>`;
+    btn.querySelector('.game-tab-name').textContent = g.name;
+    btn.onclick = () => {
+      if (g.slug === state.gameSlug) return;
+      const first = g.combos[0];
+      if (first) selectCombo(g.slug, first.device.slug).catch(showLoadError);
+    };
+    gameBarEl.appendChild(btn);
   }
-  A.markContentReady(firmwares.length);
-  if (!firmwares.length) { emptyEl.classList.remove('hidden'); return; }
+  gameBarEl.classList.remove('hidden');
+}
+
+function renderDeviceBar() {
+  const game = findGame(state.gameSlug);
+  if (!game || game.combos.length < 2) { deviceBarEl.classList.add('hidden'); return; }
+  deviceBarEl.innerHTML = '';
+  for (const c of game.combos) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'device-card' + (c.device.slug === state.deviceSlug ? ' on' : '');
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', c.device.slug === state.deviceSlug ? 'true' : 'false');
+    btn.innerHTML = `${c.device.imageUrl ? `<img src="${c.device.imageUrl}" alt="">` : '<span class="device-card-ph">▞</span>'}<span class="device-card-body"><b class="device-card-name"></b><small class="device-card-meta"></small></span>`;
+    btn.querySelector('.device-card-name').textContent = c.device.name;
+    const meta = [c.device.vendor, c.device.screenDesc].filter(Boolean).join(' · ');
+    btn.querySelector('.device-card-meta').textContent = meta || c.device.chipFamily;
+    btn.onclick = () => {
+      if (c.device.slug !== state.deviceSlug) selectCombo(game.slug, c.device.slug).catch(showLoadError);
+    };
+    deviceBarEl.appendChild(btn);
+  }
+  deviceBarEl.classList.remove('hidden');
+}
+
+async function selectCombo(gameSlug, deviceSlug, { initial = false } = {}) {
+  state.gameSlug = gameSlug;
+  state.deviceSlug = deviceSlug;
+  if (!initial) {
+    const url = new URL(location.href);
+    url.searchParams.set('g', gameSlug);
+    url.searchParams.set('d', deviceSlug);
+    history.replaceState(null, '', url);
+  }
+  renderGameBar();
+  renderDeviceBar();
+  const startedAt = performance.now();
+  const res = await fetch(`/api/combos/${gameSlug}/${deviceSlug}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const combo = await res.json();
+  // 介绍区
+  introNameEl.textContent = combo.game.name;
+  introTaglineEl.textContent = combo.game.tagline || '';
+  introTaglineEl.classList.toggle('hidden', !combo.game.tagline);
+  introDescEl.textContent = combo.game.description || '';
+  introDescEl.classList.toggle('hidden', !combo.game.description);
+  introEl.classList.remove('hidden');
+  guideDeviceEl.textContent = combo.device.name;
+  // 模拟器：当前组合有才显示入口；无模拟器时若旧面板开着先关闭（等同关机）
+  if (combo.simulator && combo.simulator.available) {
+    if (window.StickMonSimulator) {
+      window.StickMonSimulator.setTarget({
+        src: combo.simulator.entry,
+        gameSlug,
+        deviceSlug,
+        gameName: combo.game.name,
+        deviceName: combo.device.name,
+      });
+    }
+    simEntryEl.classList.remove('hidden');
+  } else {
+    if (window.StickMonSimulator && window.StickMonSimulator.isOpen()) window.StickMonSimulator.close();
+    simEntryEl.classList.add('hidden');
+  }
+  renderFirmwares(combo.firmwares, combo);
+  const requestMs = Math.max(0, Math.round(performance.now() - startedAt));
+  A.track('firmware_list_loaded', {
+    count: combo.firmwares.length, request_ms: requestMs, game: gameSlug, device: deviceSlug,
+  });
+  A.markContentReady(combo.firmwares.length);
+  if (!initial) A.track('combo_selected', { game: gameSlug, device: deviceSlug });
+}
+
+function showLoadError(e) {
+  emptyEl.textContent = '固件列表加载失败：' + e.message;
+  emptyEl.classList.remove('hidden');
+}
+
+function renderFirmwares(firmwares, combo) {
+  listEl.innerHTML = '';
+  emptyEl.classList.add('hidden');
+  firmwareBytesByManifest.clear();
+  firmwareMetaByManifest.clear();
+  attemptByManifest.clear();
+  if (!firmwares.length) {
+    emptyEl.textContent = combo.simulator && combo.simulator.available
+      ? '该设备的固件正在准备中，先用模拟器体验吧。'
+      : '该设备还没有发布固件版本。';
+    emptyEl.classList.remove('hidden');
+    return;
+  }
 
   firmwares.forEach((fw, i) => {
     const manifestPath = `/api/firmwares/${fw.id}/manifest.json`;
     const manifestUrl = new URL(manifestPath, location.href).href;
     firmwareBytesByManifest.set(manifestUrl, Number(fw.totalSize) || 0);
-    firmwareMetaByManifest.set(manifestUrl, { id: fw.id, version: fw.version, name: fw.name });
+    firmwareMetaByManifest.set(manifestUrl, {
+      id: fw.id, version: fw.version, name: fw.name, game: state.gameSlug, device: state.deviceSlug,
+    });
     const card = document.createElement('div');
     card.className = 'card';
     card.innerHTML = `
@@ -201,15 +325,36 @@ async function load() {
         firmware_version: fw.version,
         card_index: i,
         attempt_id: attemptId,
+        game: state.gameSlug,
+        device: state.deviceSlug,
       });
     });
   });
 }
 
-load().catch((e) => {
-  emptyEl.textContent = '固件列表加载失败：' + e.message;
-  emptyEl.classList.remove('hidden');
-});
+async function boot() {
+  const startedAt = performance.now();
+  try {
+    const res = await fetch('/api/games');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    state.games = data.games || [];
+    if (!state.games.length) { emptyEl.classList.remove('hidden'); return; }
+    const q = new URLSearchParams(location.search);
+    const game = findGame(q.get('g')) || state.games[0];
+    const combo = findCombo(game, q.get('d')) || game.combos[0];
+    if (!combo) { emptyEl.classList.remove('hidden'); return; }
+    await selectCombo(game.slug, combo.device.slug, { initial: true });
+  } catch (e) {
+    A.track('firmware_list_failed', {
+      error_code: 'request_failed',
+      request_ms: Math.max(0, Math.round(performance.now() - startedAt)),
+    });
+    showLoadError(e);
+  }
+}
+
+boot();
 
 // 跳过 esp-web-tools 的「Install / Logs & Console」菜单，直接进 Confirm Installation。
 // 注意：固定适配 esp-web-tools@10.4.0 的内部字段，升级版本时需复查。
@@ -283,6 +428,8 @@ function getInstallMeta(dlg) {
       attemptId: known?.attemptId || A.createId(),
       firmwareId: firmware.id,
       firmwareVersion: firmware.version,
+      game: firmware.game,
+      device: firmware.device,
       started: false,
       startedAt: 0,
       lastPhase: null,
@@ -293,6 +440,8 @@ function getInstallMeta(dlg) {
     A.track('install_dialog_opened', {
       attempt_id: meta.attemptId,
       firmware_id: meta.firmwareId,
+      game: firmware.game,
+      device: firmware.device,
     });
   }
   return meta;
@@ -331,6 +480,8 @@ function trackInstallState(dlg) {
       attempt_id: meta.attemptId,
       firmware_id: meta.firmwareId,
       firmware_version: meta.firmwareVersion,
+      game: meta.game,
+      device: meta.device,
     });
   }
 
@@ -364,6 +515,8 @@ function trackInstallState(dlg) {
       total_ms: meta.startedAt ? Math.max(0, now - meta.startedAt) : 0,
       attempt_id: meta.attemptId,
       firmware_version: meta.firmwareVersion,
+      game: meta.game,
+      device: meta.device,
     });
   }
 }
@@ -879,6 +1032,6 @@ async function skipToConfirm(dlg) {
   } catch { /* 广告加载失败静默忽略，不影响刷机主功能 */ }
 })();
 </script>
-<script src="/assets/simulator.js?v=8"></script>
+<script src="/assets/simulator.js?v=9"></script>
 </body>
 </html>

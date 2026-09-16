@@ -13,20 +13,44 @@
  *   哈希资产 → Cache-Control: public, max-age=1年, immutable（浏览器与 CDN 确定性缓存）
  *   index.html → Cache-Control: no-cache（入口每次协商，更新立即可见）
  *
- * 使用时机：每次从 StickMon 仓库 web-simulator 分支重新构建后：
- *   cp /path/to/StickMon/web/stickmon.{js,wasm,data} public/sim/
+ * 使用时机：每次从游戏仓库重新构建后：
+ *   cp /path/to/build/<base>.{js,wasm,data} public/sim/
  *   node scripts/hash-sim-assets.js
  * （device-body.webp 仅面板图变更时拷贝，脚本会沿用已有哈希版）
+ *
+ * 多游戏 × 多设备：每个组合的模拟器产物放在独立子目录，按目录哈希化：
+ *   node scripts/hash-sim-assets.js --dir stickmon/sticks3            # public/sim/stickmon/sticks3/
+ *   node scripts/hash-sim-assets.js --dir gameb/waves-amoled-1.8 --base gameb
+ * 默认（无参数）保持历史行为：处理 public/sim 根目录、基础名 stickmon。
  */
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const SIM_DIR = path.join(__dirname, '..', 'public', 'sim');
+// ---- 参数解析：--dir <子目录>（默认 '' = public/sim 根）、--base <产物基础名>（默认 stickmon） ----
+const argv = process.argv.slice(2);
+function argValue(flag, fallback) {
+  const i = argv.indexOf(flag);
+  return i >= 0 && argv[i + 1] ? String(argv[i + 1]) : fallback;
+}
+const SUB_DIR = argValue('--dir', '').replace(/^\/+|\/+$/g, '');
+const BASE = argValue('--base', 'stickmon');
+if (SUB_DIR && !/^[a-z0-9][a-z0-9/_-]*$/i.test(SUB_DIR) || SUB_DIR.includes('..')) {
+  console.error(`[hash-sim] 非法子目录: ${SUB_DIR}`);
+  process.exit(1);
+}
+
+const SIM_ROOT = path.join(__dirname, '..', 'public', 'sim');
+const SIM_DIR = SUB_DIR ? path.join(SIM_ROOT, SUB_DIR) : SIM_ROOT;
 const HASH_LEN = 10;
 const HASH_RE = /\.[0-9a-f]{10}\./;
 
-const REQUIRED = ['stickmon.js', 'stickmon.wasm', 'stickmon.data']; // 每次构建必须新鲜拷贝
+if (!fs.existsSync(path.join(SIM_DIR, 'index.html'))) {
+  console.error(`[hash-sim] 目录不存在或缺少 index.html: public/sim/${SUB_DIR}`);
+  process.exit(1);
+}
+
+const REQUIRED = [`${BASE}.js`, `${BASE}.wasm`, `${BASE}.data`]; // 每次构建必须新鲜拷贝
 const OPTIONAL = ['device-body.webp']; // 仅变更时拷贝，缺失则沿用已有哈希版
 
 function hashFile(file) {
@@ -78,10 +102,11 @@ const indexPath = path.join(SIM_DIR, 'index.html');
 let html = fs.readFileSync(indexPath, 'utf8');
 const before = html;
 
-// 1) <script src="stickmon[.hash].js(?v=N)">
+// 1) <script src="<base>[.hash].js(?v=N)">
+const baseEscaped = BASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 html = html.replace(
-  /src="stickmon(?:\.[0-9a-f]{10})?\.js(?:\?v=\d+)?"/,
-  `src="${hashed['stickmon.js']}"`
+  new RegExp(`src="${baseEscaped}(?:\\.[0-9a-f]{10})?\\.js(?:\\?v=\\d+)?"`),
+  `src="${hashed[`${BASE}.js`]}"`
 );
 // 2) CSS 中的 device-body[.hash].webp(?v=N)
 html = html.replace(
@@ -95,8 +120,8 @@ html = html.replace(
 );
 // 4) SIM_ASSETS 清单（必须在 Module 对象字面量之外）：已存在则替换，否则插到 var Module = { 之前
 const manifest = `var SIM_ASSETS = ${JSON.stringify({
-  'stickmon.wasm': hashed['stickmon.wasm'],
-  'stickmon.data': hashed['stickmon.data'],
+  [`${BASE}.wasm`]: hashed[`${BASE}.wasm`],
+  [`${BASE}.data`]: hashed[`${BASE}.data`],
 })};`;
 if (/var SIM_ASSETS = \{[^}]*\};/.test(html)) {
   html = html.replace(/var SIM_ASSETS = \{[^}]*\};/, manifest);

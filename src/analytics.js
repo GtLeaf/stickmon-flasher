@@ -24,6 +24,8 @@ const EVENT_NAMES = new Set([
   'simulator_load_failed', 'slide_impression', 'slide_changed',
   'ad_impression', 'ad_clicked', 'ad_preview_opened', 'ad_closed',
   'debug_opened', 'serial_connected', 'serial_connect_failed',
+  // 多游戏 × 多设备：切换游戏/设备组合
+  'combo_selected',
 ]);
 
 const TOKEN = String(process.env.POSTHOG_PROJECT_TOKEN || '').trim();

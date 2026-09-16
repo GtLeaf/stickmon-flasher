@@ -1,14 +1,20 @@
 /**
- * StickMon WASM 模拟器入口
- * 点击入口按钮 → 手风琴展开面板 → 懒加载 iframe（/sim/index.html）
+ * 模拟器入口（多游戏 × 多设备）
+ * 点击入口按钮 → 手风琴展开面板 → 懒加载 iframe（当前组合的模拟器产物）
  * 再次点击会销毁 iframe，停止 WASM / 音频 / 定时器，语义等同设备关机
  * iframe 内是 Emscripten 编译的真实游戏代码，与页面脚本完全隔离
+ *
+ * 多组合：index.html 通过 window.StickMonSimulator.setTarget({...}) 指定
+ * 当前组合的模拟器入口（src）与游戏/设备名；切换组合时若面板开着会先销毁。
+ * 埋点统一附带 game / device 属性，便于按组合拆分分析。
  */
 
 (function () {
   'use strict';
 
+  const entryBox = document.getElementById('sim-entry');
   const entryBtn = document.getElementById('sim-entry-btn');
+  const entryText = entryBtn && entryBtn.querySelector('.sim-entry-text');
   const panel = document.getElementById('sim-panel');
   if (!entryBtn || !panel) return;
   const A = window.StickMonAnalytics || {
@@ -17,9 +23,22 @@
     flushBeacon: () => {},
   };
 
+  // 默认目标（兼容旧调用：未 setTarget 时指向 StickMon × StickS3）
+  let target = {
+    src: '/assets/sim/index.html',
+    gameSlug: 'stickmon',
+    deviceSlug: 'sticks3',
+    gameName: 'StickMon',
+    deviceName: 'StickS3',
+  };
+
   let iframe = null;
   let open = false;
   let session = null;
+
+  function comboProps() {
+    return { game: target.gameSlug, device: target.deviceSlug };
+  }
 
   function activeMs(now = Date.now()) {
     if (!session) return 0;
@@ -40,6 +59,7 @@
   function emitHeartbeat() {
     if (!session || !session.ready || !open) return;
     A.track('simulator_heartbeat', {
+      ...comboProps(),
       simulator_session_id: session.id,
       active_ms: activeMs(),
       hidden_ms: hiddenMs(),
@@ -60,6 +80,7 @@
     session.ended = true;
     const event = reason === 'user_closed' ? 'simulator_closed' : 'simulator_session_ended';
     A.track(event, {
+      ...comboProps(),
       simulator_session_id: session.id,
       active_ms: activeMs(now),
       hidden_ms: hiddenMs(now),
@@ -81,6 +102,7 @@
       session.readyAt = Date.now();
       session.activeStart = document.visibilityState === 'visible' ? session.readyAt : null;
       A.track('simulator_ready', {
+        ...comboProps(),
         simulator_session_id: session.id,
         load_ms: Math.max(0, session.readyAt - session.openedAt),
         simulator_version: typeof data.simulatorVersion === 'string' ? data.simulatorVersion : 'web',
@@ -91,6 +113,7 @@
       if (!session.ended && !session.ready && !session.loadFailed) {
         session.loadFailed = true;
         A.track('simulator_load_failed', {
+          ...comboProps(),
           error_code: 'runtime_error',
           load_ms: Math.max(0, Date.now() - session.openedAt),
         });
@@ -104,6 +127,7 @@
     if (!session.firstInput) {
       session.firstInput = true;
       A.track('simulator_first_input', {
+        ...comboProps(),
         simulator_session_id: session.id,
         input_type: session.lastInputType,
         first_input_ms: Math.max(0, Date.now() - session.readyAt),
@@ -130,8 +154,9 @@
   window.addEventListener('pagehide', () => {
     if (open) endSession('pagehide');
   }, { once: true });
+
   function openPanel() {
-    A.track('simulator_open_clicked', { open_source: 'entry_button' });
+    A.track('simulator_open_clicked', { ...comboProps(), open_source: 'entry_button' });
     session = {
       id: A.createId(),
       openedAt: Date.now(),
@@ -150,14 +175,15 @@
     };
     if (!iframe) {
       iframe = document.createElement('iframe');
-      iframe.src = '/assets/sim/index.html';
+      iframe.src = target.src;
       iframe.className = 'sim-iframe';
-      iframe.setAttribute('title', 'StickMon 模拟器');
+      iframe.setAttribute('title', `${target.gameName} 模拟器`);
       iframe.setAttribute('allow', 'autoplay');
       iframe.addEventListener('error', () => {
         if (!session || session.ended || session.ready || session.loadFailed) return;
         session.loadFailed = true;
         A.track('simulator_load_failed', {
+          ...comboProps(),
           error_code: 'iframe_error',
           load_ms: Math.max(0, Date.now() - session.openedAt),
         });
@@ -169,6 +195,7 @@
       if (!session || session.ready || session.loadFailed || !open) return;
       session.loadFailed = true;
       A.track('simulator_load_failed', {
+        ...comboProps(),
         error_code: 'runtime_timeout',
         load_ms: Math.max(0, Date.now() - session.openedAt),
       });
@@ -177,7 +204,7 @@
     panel.classList.add('open');
     entryBtn.classList.add('active');
     entryBtn.setAttribute('aria-expanded', 'true');
-    entryBtn.setAttribute('aria-label', '关闭 StickMon 模拟器（设备关机）');
+    entryBtn.setAttribute('aria-label', `关闭 ${target.gameName} 模拟器（设备关机）`);
     open = true;
   }
 
@@ -198,4 +225,27 @@
     if (open) closePanel();
     else openPanel();
   });
+
+  function renderEntryText() {
+    if (entryText) entryText.textContent = `在浏览器里体验 ${target.gameName}`;
+  }
+
+  // 多组合入口：切换当前模拟器目标。面板开着时先销毁（等同关机），再指向新组合。
+  window.StickMonSimulator = {
+    setTarget(next) {
+      if (!next || !next.src) return;
+      if (open) closePanel();
+      target = {
+        src: next.src,
+        gameSlug: next.gameSlug || 'unknown',
+        deviceSlug: next.deviceSlug || 'unknown',
+        gameName: next.gameName || '模拟器',
+        deviceName: next.deviceName || '',
+      };
+      renderEntryText();
+    },
+    isOpen: () => open,
+    close: () => { if (open) closePanel(); },
+  };
+  renderEntryText();
 })();

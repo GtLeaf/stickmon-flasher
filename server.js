@@ -1,6 +1,6 @@
 'use strict';
 /**
- * StickMon Web Flasher — 固件分发与浏览器直刷服务
+ * GtLeaf 的小屋（原 StickMon Web Flasher）— 多游戏 × 多设备固件分发与浏览器直刷服务
  *
  * 技术栈：Express + node:sqlite（Node >= 22.5 内置，零原生依赖）
  * 前端刷机：esp-web-tools (esptool-js / Web Serial API)
@@ -13,10 +13,10 @@ const os = require('os');
 const crypto = require('crypto');
 const express = require('express');
 
-const { initDb } = require('./src/db');
+const { initDb, migrateToV2 } = require('./src/db');
 const { ensureAdmin, loginHandler, logoutHandler, meHandler, requireAdmin } = require('./src/auth');
 const { apiLimiter, loginLimiter, downloadLimiter } = require('./src/ratelimit');
-const { registerRoutes } = require('./src/routes');
+const { registerRoutes, loadOffsetsFromCsv, DEFAULT_OFFSETS } = require('./src/routes');
 const { restoreContentFromBackup } = require('./src/restore');
 const storage = require('./src/storage');
 
@@ -74,6 +74,14 @@ async function bootstrap() {
       dbPath,
     });
   }
+
+  // ---- schema v2 迁移（多游戏 × 多设备）：播种默认游戏/设备/组合，存量固件挂载 ----
+  // 必须放在内容级恢复之后：恢复补进来的固件行没有 game_id/device_id，由迁移统一挂载。
+  // 幂等（settings.schema_version 控制），旧库/新库/恢复库三条路径都安全。
+  migrateToV2(db, {
+    defaultOffsets: loadOffsetsFromCsv(PARTITIONS_CSV, DEFAULT_OFFSETS),
+    simulatorDir: fs.existsSync(path.join(ROOT, 'public', 'sim', 'index.html')) ? '' : null,
+  });
 
   // ---- 初始轮播图播种：slides 表为空且存在 seed_slides/ 时导入 ----
   (function seedSlides() {
@@ -181,7 +189,7 @@ async function bootstrap() {
   });
 
   app.listen(PORT, () => {
-    console.log(`StickMon Web Flasher listening on http://localhost:${PORT}`);
+    console.log(`GtLeaf 的小屋 listening on http://localhost:${PORT}`);
     console.log(`数据目录: ${DATA_DIR}`);
     if (useStorage) console.log('[storage] 持久化已启用（对象存储）');
   });
