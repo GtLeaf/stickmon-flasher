@@ -82,6 +82,13 @@
     </ol>
   </div>
 
+  <div id="flash-trouble" class="flash-trouble hidden">
+    <div class="ft-head">
+      <span>刷入失败排查</span>
+      <button id="flash-trouble-close" class="ft-close" aria-label="关闭">×</button>
+    </div>
+    <div id="flash-trouble-msg" class="ft-msg"></div>
+  </div>
   <div id="list" class="grid"></div>
   <div id="empty" class="banner hidden">还没有发布任何固件版本。</div>
 
@@ -320,6 +327,7 @@ function renderFirmwares(firmwares, combo) {
     flashButton?.addEventListener('click', () => {
       const attemptId = A.createId();
       attemptByManifest.set(manifestUrl, { attemptId, ...firmwareMetaByManifest.get(manifestUrl) });
+      hideFlashTrouble();
       A.track('firmware_flash_clicked', {
         firmware_id: fw.id,
         firmware_version: fw.version,
@@ -481,6 +489,43 @@ function flashLog(...args) {
   console.log('[flash]', ...args);
 }
 
+// 刷机失败时的页面排查建议（按 error_code 映射，serial_busy 是最常见：串口被占用）
+const FLASH_TROUBLE_TIPS = {
+  serial_busy: [
+    '串口打不开，几乎 always 是被占用。按顺序试：',
+    '1. 若刚用过本页「串口调试」面板，先回去点「断开」',
+    '2. 关闭 Arduino IDE 串口监视器、PlatformIO Monitor、其他刷机工具、其他浏览器标签页',
+    '3. 拔掉 USB 线重新插入，刷新本页后重试',
+    '4. 换一根数据线（必须是数据线，不是仅充电线）',
+    '5. 板子若用 ESP32-S3 原生 USB 口：按住 BOOT 键不放 → 插线（或点按 RESET）→ 松开 BOOT，进下载模式后重新选择端口',
+  ],
+  serial_timeout: [
+    '串口通信超时：重新插拔 USB、换数据线、关闭其他占用串口的程序后重试。',
+    '若板子是 ESP32-S3 原生 USB 口，按住 BOOT 再插线进下载模式。',
+  ],
+  chip_mismatch: ['芯片型号不符：固件按 ESP32-S3 构建，请确认插入的是目标设备且接线正确。'],
+  manifest_download_failed: ['固件清单下载失败：检查网络后刷新页面重试。'],
+  firmware_download_failed: ['固件文件下载失败：检查网络（对象存储域名需可访问）后重试。'],
+  flash_write_failed: ['写入失败：可能是烧录偏移超出设备实际 flash 容量，请联系站长核对设备信息中的 flash 大小。'],
+  verify_failed: ['写入后校验失败：重新插拔 USB 再刷一次；反复失败请换 USB 口/数据线。'],
+  user_cancelled: [],
+  unknown: [],
+};
+function showFlashTrouble(errCode, errMsg) {
+  const box = document.getElementById('flash-trouble');
+  const msg = document.getElementById('flash-trouble-msg');
+  const tips = FLASH_TROUBLE_TIPS[errCode] && FLASH_TROUBLE_TIPS[errCode].length
+    ? FLASH_TROUBLE_TIPS[errCode]
+    : ['请按 F12 打开 Console，把 [flash] 开头的日志（尤其「安装失败」一行）发给站长。'];
+  msg.innerHTML = tips.map(t => `<div>${t}</div>`).join('')
+    + (errMsg ? `<div class="ft-raw">原始错误：${errMsg}</div>` : '');
+  box.classList.remove('hidden');
+}
+function hideFlashTrouble() {
+  document.getElementById('flash-trouble').classList.add('hidden');
+}
+document.getElementById('flash-trouble-close').addEventListener('click', hideFlashTrouble);
+
 function trackInstallState(dlg) {
   const meta = getInstallMeta(dlg);
   const state = dlg._installState;
@@ -489,6 +534,7 @@ function trackInstallState(dlg) {
     meta.started = true;
     meta.startedAt = now;
     flashLog('开始安装', { firmware: meta.firmwareId, version: meta.firmwareVersion, game: meta.game, device: meta.device });
+    hideFlashTrouble();
     A.track('install_started', {
       attempt_id: meta.attemptId,
       firmware_id: meta.firmwareId,
@@ -504,6 +550,7 @@ function trackInstallState(dlg) {
       const errCode = installErrorCode(dlg, state);
       const errMsg = installErrorMessage(dlg, state);
       flashLog('安装失败', { phase: meta.lastPhase || 'dialog_opened', error_code: errCode, error: errMsg, raw_state: state });
+      showFlashTrouble(errCode, errMsg);
       A.track('install_failed', {
         phase: meta.lastPhase || 'dialog_opened',
         error_code: errCode,
@@ -533,6 +580,7 @@ function trackInstallState(dlg) {
   if (state?.state === 'finished' && meta.outcome !== 'succeeded') {
     meta.outcome = 'succeeded';
     flashLog('安装成功', { version: meta.firmwareVersion, total_ms: meta.startedAt ? now - meta.startedAt : 0 });
+    hideFlashTrouble();
     A.track('install_succeeded', {
       total_ms: meta.startedAt ? Math.max(0, now - meta.startedAt) : 0,
       attempt_id: meta.attemptId,
