@@ -51,6 +51,48 @@ function loadOffsetsFromCsv(csvPath, base = DEFAULT_OFFSETS) {
   return offsets;
 }
 
+/**
+ * 解析 ESP-IDF 分区表二进制（partitions.bin，gen_esp32part 格式）：
+ * 每条目 32 字节 = magic(0x50AA) + type + subtype + offset(LE32) + size(LE32) + label(16B) + flags(4B)；
+ * MD5 校验行（magic 0xEBEB）出现即结束。解析不到任何条目时返回空数组。
+ */
+function parsePartitionTable(buf) {
+  const entries = [];
+  if (!Buffer.isBuffer(buf)) return entries;
+  for (let off = 0; off + 32 <= buf.length; off += 32) {
+    const magic = buf.readUInt16LE(off);
+    if (magic === 0xEBEB) break;
+    if (magic !== 0x50AA) continue;
+    entries.push({
+      type: buf[off + 2],
+      subtype: buf[off + 3],
+      offset: buf.readUInt32LE(off + 4),
+      size: buf.readUInt32LE(off + 8),
+      label: buf.subarray(off + 12, off + 28).toString('latin1').replace(/\0[\s\S]*$/, ''),
+    });
+  }
+  return entries;
+}
+
+/**
+ * 从 partitions.bin 推导烧录偏移（只产出 firmware / littlefs 两项；bootloader/partitions/boot_app0
+ * 在 ESP32-S3 上是芯片固定位置，无需从分区表推导）：
+ * - firmware：factory(subtype 0x00) 优先，其次 ota_0(0x10)，再次任意第一个 app 分区
+ * - littlefs：data 分区中 subtype 为 spiffs(0x82) / littlefs(0x83) 的第一个
+ *   （微雪布局中 resources 分区即 0x82，是资源镜像的烧录目标）
+ */
+function offsetsFromPartitionBin(buf) {
+  const entries = parsePartitionTable(buf);
+  if (!entries.length) return {};
+  const apps = entries.filter((e) => e.type === 0x00);
+  const app = apps.find((e) => e.subtype === 0x00) || apps.find((e) => e.subtype === 0x10) || apps[0];
+  const fsEntry = entries.find((e) => e.type === 0x01 && (e.subtype === 0x82 || e.subtype === 0x83));
+  const out = {};
+  if (app) out.firmware = app.offset;
+  if (fsEntry) out.littlefs = fsEntry.offset;
+  return out;
+}
+
 const IMAGE_TYPES = {
   'image/png': { ext: '.png', magic: [0x89, 0x50, 0x4e, 0x47] },
   'image/jpeg': { ext: '.jpg', magic: [0xff, 0xd8, 0xff] },
@@ -603,12 +645,16 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   const SLUG_HINT = 'slug 必填：小写字母/数字/中划线/点，字母或数字开头，最长 50';
 
   /** 校验游戏表单字段（创建时 slug 必填且锁定，编辑时不允许改 slug） */
-  function parseGameFields(body, { isCreate }) {
-    const slug = String((body && body.slug) || '').trim().toLowerCase();
-    const name = String((body && body.name) || '').trim().slice(0, 64);
-    const tagline = String((body && body.tagline) || '').trim().slice(0, 100);
-    const description = String((body && body.description) || '').trim().slice(0, 2000);
-    const sort = Number.isInteger(Number(body && body.sort)) ? Number(body.sort) : 0;
+  // 编辑场景字段缺省时沿用现值（区分「字段未提交」与「提交了空串」）
+  function parseGameFields(body, { isCreate, existing }) {
+    const b = body || {};
+    const pick = (k, dft) => (typeof b[k] === 'undefined' ? (existing ? existing[k] : dft) : b[k]);
+    const slug = String(b.slug || '').trim().toLowerCase();
+    const name = String(pick('name', '')).trim().slice(0, 64);
+    const tagline = String(pick('tagline', '')).trim().slice(0, 100);
+    const description = String(pick('description', '')).trim().slice(0, 2000);
+    const sortRaw = pick('sort', 0);
+    const sort = Number.isInteger(Number(sortRaw)) ? Number(sortRaw) : 0;
     if (isCreate && !SLUG_RE.test(slug)) {
       return { error: SLUG_HINT };
     }
@@ -684,7 +730,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     try {
       const game = store.getGame(db, req.params.id);
       if (!game) return res.status(404).json({ error: 'not found' });
-      const fields = parseGameFields({ ...req.body, slug: game.slug }, { isCreate: false });
+      const fields = parseGameFields({ ...req.body, slug: game.slug }, { isCreate: false, existing: game });
       if (fields.error) return res.status(400).json({ error: fields.error });
       let cover = game.cover;
       if (f) {
@@ -747,15 +793,18 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     return out;
   }
 
-  function parseDeviceFields(body, { isCreate }) {
-    const slug = String((body && body.slug) || '').trim().toLowerCase();
-    const name = String((body && body.name) || '').trim().slice(0, 64);
-    const vendor = String((body && body.vendor) || '').trim().slice(0, 64);
-    const chipFamily = String((body && body.chipFamily) || 'ESP32-S3').trim();
-    const flashMb = Number((body && body.flashMb) || 8);
-    const screenDesc = String((body && body.screenDesc) || '').trim().slice(0, 100);
-    const buttonDesc = String((body && body.buttonDesc) || '').trim().slice(0, 300);
-    const sort = Number.isInteger(Number(body && body.sort)) ? Number(body.sort) : 0;
+  function parseDeviceFields(body, { isCreate, existing }) {
+    const b = body || {};
+    const pick = (k, dft) => (typeof b[k] === 'undefined' ? (existing ? existing[k] : dft) : b[k]);
+    const slug = String(b.slug || '').trim().toLowerCase();
+    const name = String(pick('name', '')).trim().slice(0, 64);
+    const vendor = String(pick('vendor', '')).trim().slice(0, 64);
+    const chipFamily = String(pick('chipFamily', 'ESP32-S3')).trim();
+    const flashMb = Number(pick('flashMb', 8));
+    const screenDesc = String(pick('screenDesc', '')).trim().slice(0, 100);
+    const buttonDesc = String(pick('buttonDesc', '')).trim().slice(0, 300);
+    const sortRaw = pick('sort', 0);
+    const sort = Number.isInteger(Number(sortRaw)) ? Number(sortRaw) : 0;
     if (isCreate && !SLUG_RE.test(slug)) {
       return { error: SLUG_HINT };
     }
@@ -766,7 +815,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     if (!Number.isInteger(flashMb) || flashMb < 1 || flashMb > 128) {
       return { error: 'flashMb 必须是 1 ~ 128 的整数' };
     }
-    const offsets = parseOffsets((body && body.offsets) || DEFAULT_OFFSETS);
+    const offsets = parseOffsets(pick('offsets', DEFAULT_OFFSETS));
     if (offsets.error) return offsets;
     return { slug, name, vendor, chipFamily, flashMb, screenDesc, buttonDesc, offsets, sort };
   }
@@ -815,7 +864,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     try {
       const device = store.getDevice(db, req.params.id);
       if (!device) return res.status(404).json({ error: 'not found' });
-      const fields = parseDeviceFields({ ...req.body, slug: device.slug }, { isCreate: false });
+      const fields = parseDeviceFields({ ...req.body, slug: device.slug }, { isCreate: false, existing: device });
       if (fields.error) return res.status(400).json({ error: fields.error });
       let image = device.image;
       if (f) {
@@ -986,17 +1035,32 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       }
 
       const id = crypto.randomUUID();
-      // 偏移：以设备模板为基准，若工程 partitions.csv 存在则覆盖 firmware/littlefs 两项
+      // 偏移三级优先：上传包内 partitions.bin（真实布局权威来源）> 工程 partitions.csv > 设备模板
       const offsets = loadOffsetsFromCsv(ctx.partitionsCsv, device.offsets && Object.keys(device.offsets).length
         ? { ...DEFAULT_OFFSETS, ...device.offsets }
         : DEFAULT_OFFSETS);
+      let binOffsets = {};
+      const partArr = req.files.partitions;
+      if (partArr && partArr.length) {
+        try {
+          binOffsets = offsetsFromPartitionBin(fs.readFileSync(partArr[0].path));
+          if (Object.keys(binOffsets).length) {
+            console.log('[upload] partitions.bin 解析命中: %s',
+              Object.entries(binOffsets).map(([k, v]) => `${k}=0x${v.toString(16)}`).join(' '));
+          } else {
+            console.warn('[upload] partitions.bin 无法解析，回退模板/CSV 偏移');
+          }
+        } catch {
+          console.warn('[upload] partitions.bin 读取失败，回退模板/CSV 偏移');
+        }
+      }
       const files = [];
       for (const key of BIN_KEYS) {
         const arr = req.files[key];
         if (!arr || !arr.length) continue;
         const f = arr[0];
         const entry = {
-          key, offset: offsets[key],
+          key, offset: binOffsets[key] !== undefined ? binOffsets[key] : offsets[key],
           file: `${key}.bin`,
           size: f.size,
           sha256: sha256File(f.path),
@@ -1077,4 +1141,4 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   });
 }
 
-module.exports = { registerRoutes, DEFAULT_OFFSETS, loadOffsetsFromCsv };
+module.exports = { registerRoutes, DEFAULT_OFFSETS, loadOffsetsFromCsv, parsePartitionTable, offsetsFromPartitionBin };

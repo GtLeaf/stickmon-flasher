@@ -73,7 +73,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 
 管理接口（均需 `requireAdmin` 守卫 = 有效会话 + `x-requested-with: fetch` 自定义头防 CSRF）：`GET /api/admin/stats`（熔断/流量状态）、`GET /api/admin/db-export`（DB 快照导出）、`POST|DELETE /api/admin/slides[/:id]`、`PUT /api/admin/slides/:id/move`、`GET /api/admin/next-version?gameId&deviceId`（按组合）、`GET /api/admin/build-info`、`GET /api/admin/build-files/:key`、`POST /api/admin/firmwares`（multipart：必填 gameId+deviceId（组合必须已建立）+ 5 个 bin + 可选封面 + 元数据；烧录偏移 = 设备模板为底、partitions.csv 覆盖）、`PUT|DELETE /api/admin/firmwares/:id`。游戏/设备/组合/模拟器：`GET|POST /api/admin/games`、`PUT|DELETE /api/admin/games/:id`（有组合或固件时 409 禁删）、`GET|POST /api/admin/devices`、`PUT|DELETE /api/admin/devices/:id`（offsets 为 5 路偏移 JSON，slug 创建后锁定）、`POST /api/admin/combos`、`PUT|DELETE /api/admin/combos/:gameId/:deviceId`（有固件时 409 禁删）、`GET /api/admin/simulators`（组合 × 模拟器状态矩阵）、`PUT /api/admin/simulators/:gameId/:deviceId`（enabled 开关）。slug 规则：小写字母开头 + 小写字母/数字/中划线，≤50。
 
-上传限制：单个 bin ≤ 20MB（一次最多 8 个文件），图片 ≤ 5MB（PNG/JPEG/WebP，MIME + 魔数双重校验），轮播一次最多 6 张。固件 bin 烧录偏移启动时从 `partitions.csv` 解析（第一个 app 分区 → firmware，spiffs/littlefs data 分区 → littlefs），失败回退到 `DEFAULT_OFFSETS`。
+上传限制：单个 bin ≤ 20MB（一次最多 8 个文件），图片 ≤ 5MB（PNG/JPEG/WebP，MIME + 魔数双重校验），轮播一次最多 6 张。固件 bin 烧录偏移三级优先（routes.js）：**上传包内 partitions.bin**（`offsetsFromPartitionBin` 解析 gen_esp32part 二进制，magic 0x50AA LE；factory>ota_0>首个 app → firmware，首个 spiffs 0x82/littlefs 0x83 data 分区 → littlefs）> 工程 `partitions.csv`（`loadOffsetsFromCsv`）> 设备模板 offsets_json。教训（2026-09-17 微雪刷机事故）：只用设备模板会把 firmware 写错位置（StickS3 模板 0x10000 vs 微雪 ota_0 实际 0x20000），bootloader 报 `invalid magic byte / No bootable app partitions`——partitions.bin 是真实布局的权威来源，上传时务必带上。游戏/设备 PUT 编辑支持部分更新（未提交字段沿用现值）。
 
 ## 流量攻击防御（成本控制）
 
