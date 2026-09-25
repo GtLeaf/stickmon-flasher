@@ -258,6 +258,14 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     });
     // chipFamily 以固件所属设备的配置为准；历史数据（无 device_id）回退到固件行的 chip 字段
     const fwDevice = fw.deviceId ? store.getDevice(db, fw.deviceId) : null;
+    // 刷机链路排查日志：每次 esp-web-tools 拉取 manifest 都记录（app.log 可查）
+    console.log('[manifest] fw=%s "%s" v%s device=%s chip=%s parts=%d offsets=[%s] storage=%s',
+      fw.id, fw.name, fw.version,
+      fwDevice ? fwDevice.slug : '(未挂设备)',
+      (fwDevice && fwDevice.chipFamily) || fw.chip,
+      parts.length,
+      parts.map((p) => p.offset).join(','),
+      storage ? 'presigned' : 'local');
     res.json({
       name: fw.name,
       version: fw.version,

@@ -465,8 +465,20 @@ function installErrorCode(dlg, state) {
   if (/manifest/.test(text)) return 'manifest_download_failed';
   if (/download|network|fetch/.test(text)) return 'firmware_download_failed';
   if (/verify/.test(text)) return 'verify_failed';
+  if (/chip|family|not.?support/.test(text)) return 'chip_mismatch';
   if (/write|flash|install/.test(text)) return 'flash_write_failed';
   return 'unknown';
+}
+
+// 原始错误文本（埋点属性值上限 128 字符，截断保留关键前缀）
+function installErrorMessage(dlg, state) {
+  const raw = String(dlg._error || state?.message || '').trim();
+  return raw.length > 120 ? raw.slice(0, 120) : raw;
+}
+
+// 刷机排查日志：浏览器控制台（F12）可见，统一 [flash] 前缀
+function flashLog(...args) {
+  console.log('[flash]', ...args);
 }
 
 function trackInstallState(dlg) {
@@ -476,6 +488,7 @@ function trackInstallState(dlg) {
   if (dlg._state === 'INSTALL' && !meta.started) {
     meta.started = true;
     meta.startedAt = now;
+    flashLog('开始安装', { firmware: meta.firmwareId, version: meta.firmwareVersion, game: meta.game, device: meta.device });
     A.track('install_started', {
       attempt_id: meta.attemptId,
       firmware_id: meta.firmwareId,
@@ -488,11 +501,18 @@ function trackInstallState(dlg) {
   if (dlg._state === 'ERROR' || state?.state === 'error') {
     if (!meta.outcome) {
       meta.outcome = 'failed';
+      const errCode = installErrorCode(dlg, state);
+      const errMsg = installErrorMessage(dlg, state);
+      flashLog('安装失败', { phase: meta.lastPhase || 'dialog_opened', error_code: errCode, error: errMsg, raw_state: state });
       A.track('install_failed', {
         phase: meta.lastPhase || 'dialog_opened',
-        error_code: installErrorCode(dlg, state),
+        error_code: errCode,
+        error_message: errMsg,
         total_ms: meta.startedAt ? Math.max(0, now - meta.startedAt) : 0,
         attempt_id: meta.attemptId,
+        firmware_id: meta.firmwareId,
+        game: meta.game,
+        device: meta.device,
       });
     }
     return;
@@ -503,6 +523,7 @@ function trackInstallState(dlg) {
     const phaseElapsed = meta.lastPhaseAt ? Math.max(0, now - meta.lastPhaseAt) : 0;
     meta.lastPhase = phase;
     meta.lastPhaseAt = now;
+    flashLog('阶段 →', phase, `(+${phaseElapsed}ms)`);
     A.track('install_phase_changed', {
       phase,
       phase_elapsed_ms: phaseElapsed,
@@ -511,6 +532,7 @@ function trackInstallState(dlg) {
   }
   if (state?.state === 'finished' && meta.outcome !== 'succeeded') {
     meta.outcome = 'succeeded';
+    flashLog('安装成功', { version: meta.firmwareVersion, total_ms: meta.startedAt ? now - meta.startedAt : 0 });
     A.track('install_succeeded', {
       total_ms: meta.startedAt ? Math.max(0, now - meta.startedAt) : 0,
       attempt_id: meta.attemptId,

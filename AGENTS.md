@@ -153,6 +153,16 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 - 代码风格：CommonJS、`'use strict'`、同步 `node:sqlite` API、中文注释；新增模块遵循现有文件头注释格式（说明用途 + 环境变量）
 - 一切运行时状态只写 `DATA_DIR` 及其子目录；仓库目录内不放运行时产物（`data/` 已在 .gitignore）
 
+## 刷机失败排查（日志位置）
+
+「一键刷入」链路：浏览器 esp-web-tools → `GET /api/firmwares/:id/manifest.json` → 预签名 URL 下载 5 个 bin → Web Serial 写入设备。三层日志：
+
+1. **浏览器控制台（F12 → Console，用户侧最直接）**：刷机弹窗全阶段打 `[flash]` 前缀日志——开始安装（固件/版本/游戏/设备）→ 阶段切换（serial_initializing / firmware_downloading / writing / verifying / finished）→ 失败时打 `安装失败` + error_code + **原始错误文本**（esp-web-tools `dlg._error`）+ raw_state
+2. **服务端日志**（沙箱 `/app/work/logs/bypass//flasher-dev.log`，线上走运行日志）：每次 manifest 拉取打 `[manifest] fw=... device=... chip=... parts=N offsets=[...]`——确认浏览器是否真的来拿了固件、拿的是哪个组合
+3. **PostHog 埋点**：`install_failed` 事件带 `phase`（失败阶段）+ `error_code`（归类）+ `error_message`（原始文本截断 120）+ `firmware_id/game/device`；`install_phase_changed` 带每阶段耗时——可还原失败时间线
+
+error_code 归类：user_cancelled / serial_timeout / serial_busy（串口被占或驱动问题）/ manifest_download_failed / firmware_download_failed（bin 下载失败）/ chip_mismatch（芯片型号不符）/ verify_failed / flash_write_failed（写入失败，疑似偏移越界或 flash 不足）/ unknown
+
 ## 测试
 
 **项目没有自动化测试**（无测试框架、无测试目录）。改动后的验证方式：
