@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GtLeaf 的小屋 - 掌机游戏刷机站</title>
-<link rel="stylesheet" href="/assets/style.css?v=9">
+<link rel="stylesheet" href="/assets/style.css?v=11">
 <script type="module"
   src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"></script>
 </head>
@@ -82,6 +82,25 @@
     </ol>
   </div>
 
+  <section id="device-backup" class="device-backup hidden" aria-labelledby="device-backup-heading">
+    <b id="device-backup-heading">存档与设置备份</b>
+    <div class="backup-entry-actions">
+      <button type="button" id="backup-export" class="btn small backup-primary">备份到电脑</button>
+      <button type="button" id="backup-import" class="btn secondary small">从备份恢复</button>
+    </div>
+    <p id="backup-inline-status" class="hint" role="status"></p>
+  </section>
+
+  <dialog id="backup-dialog" class="backup-dialog" aria-labelledby="backup-title" aria-describedby="backup-note">
+    <div class="backup-head"><h2 id="backup-title"></h2><button type="button" id="backup-close" class="btn secondary small">关闭</button></div>
+    <p id="backup-note"></p>
+    <div id="backup-detail"></div>
+    <progress id="backup-progress" max="100" value="0" hidden aria-label="设备操作进度"></progress>
+    <p id="backup-status" role="status" aria-live="polite"></p>
+    <div id="backup-actions"></div>
+    <input id="backup-file" type="file" accept=".stickmon-backup,application/json" hidden>
+  </dialog>
+
   <div id="flash-trouble" class="flash-trouble hidden">
     <div class="ft-head">
       <span>刷入失败排查</span>
@@ -133,10 +152,14 @@
   </div>
 </div>
 
-<script src="/assets/flasher-i18n.js?v=4"></script>
+<script src="/assets/flasher-i18n.js?v=6"></script>
 <script>window.STICKMON_PAGE_VERSION = location.hostname.includes('.dev.') ? 'dev' : 'prod';</script>
 <script src="/assets/analytics.js?v=3"></script>
 <script src="/assets/online.js?v=2"></script>
+<script src="/assets/vendor/spark-md5-3.0.2.js"></script>
+<script src="/assets/device-backup-core.js?v=1"></script>
+<script src="/assets/device-backup-driver.js?v=2"></script>
+<script src="/assets/device-backup.js?v=3"></script>
 <script type="module">
 const listEl = document.getElementById('list');
 const emptyEl = document.getElementById('empty');
@@ -227,6 +250,10 @@ function renderDeviceBar() {
 }
 
 async function selectCombo(gameSlug, deviceSlug, { initial = false } = {}) {
+  if (window.StickMonDeviceBackup?.isBusy()) return;
+  window.StickMonDeviceBackup?.setTarget(null);
+  // 等新组合就绪后再开放刷机，避免旧卡片绕过当前设备的备份提示。
+  listEl.inert = true;
   state.gameSlug = gameSlug;
   state.deviceSlug = deviceSlug;
   if (!initial) {
@@ -241,6 +268,8 @@ async function selectCombo(gameSlug, deviceSlug, { initial = false } = {}) {
   const res = await fetch(`/api/combos/${gameSlug}/${deviceSlug}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const combo = await res.json();
+  if (state.gameSlug !== gameSlug || state.deviceSlug !== deviceSlug) return;
+  window.StickMonDeviceBackup?.setTarget(combo);
   // 介绍区
   introNameEl.textContent = combo.game.name;
   introTaglineEl.textContent = combo.game.tagline || '';
@@ -266,6 +295,7 @@ async function selectCombo(gameSlug, deviceSlug, { initial = false } = {}) {
     simEntryEl.classList.add('hidden');
   }
   renderFirmwares(combo.firmwares, combo);
+  listEl.inert = false;
   const requestMs = Math.max(0, Math.round(performance.now() - startedAt));
   A.track('firmware_list_loaded', {
     count: combo.firmwares.length, request_ms: requestMs, game: gameSlug, device: deviceSlug,
@@ -324,6 +354,7 @@ function renderFirmwares(firmwares, combo) {
       </div>`;
     listEl.appendChild(card);
     const flashButton = card.querySelector('.flash-btn');
+    flashButton?.addEventListener('click', event => window.StickMonDeviceBackup?.guardFlash(event,flashButton), true);
     flashButton?.addEventListener('click', () => {
       const attemptId = A.createId();
       attemptByManifest.set(manifestUrl, { attemptId, ...firmwareMetaByManifest.get(manifestUrl) });
@@ -818,11 +849,13 @@ async function skipToConfirm(dlg) {
     const r = reader; reader = null;
     if (r) await r.cancel().catch(() => {});
     if (port) { await port.close().catch(() => {}); port = null; }
+    window.StickMonDeviceBackup?.setDebugConnected(false);
     connBtn.textContent = T.connect;
     statusEl.textContent = T.statusIdle;
   }
 
   async function connect() {
+    if (window.StickMonDeviceBackup?.isBusy()) { append('设备正在备份或恢复，请结束后再连接调试。\n'); return; }
     try {
       port = await navigator.serial.requestPort();
     } catch { port = null; return; } // 用户取消选择，静默返回
@@ -835,6 +868,7 @@ async function skipToConfirm(dlg) {
       return;
     }
     A.track('serial_connected', { debug_source: 'debug_console' });
+    window.StickMonDeviceBackup?.setDebugConnected(true);
     connBtn.textContent = T.disconnect;
     statusEl.textContent = T.statusConnected;
     const decoder = new TextDecoder();
@@ -1102,6 +1136,6 @@ async function skipToConfirm(dlg) {
   } catch { /* 广告加载失败静默忽略，不影响刷机主功能 */ }
 })();
 </script>
-<script src="/assets/simulator.js?v=9"></script>
+<script src="/assets/simulator.js?v=10"></script>
 </body>
 </html>

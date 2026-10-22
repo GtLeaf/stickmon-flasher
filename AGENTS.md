@@ -71,9 +71,9 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 
 公开接口：`POST /api/heartbeat`、`GET /api/firmwares`、`GET /api/firmwares/:id/image`（302 预签名 URL）、`GET /api/firmwares/:id/manifest.json`（esp-web-tools 刷机入口，记一次下载量；chipFamily 取自固件所属设备）、`GET /files/:id/:filename`（仅本地模式，有每日字节闸）、`GET /api/slides` 及图片、`GET /api/ads`（带 mobileStyle）、`POST /api/events`（埋点上报，白名单+去重，详见 `埋点设计.md`）。多游戏多设备：`GET /api/games`（enabled 游戏 + 可见组合矩阵，无固件且无模拟器的组合不返回）、`GET /api/combos/:gameSlug/:deviceSlug`（组合详情：游戏文案 + 设备参数 + simulator{available,entry} + 固件列表，展示端主数据源）、`GET /api/games/:id/cover`、`GET /api/devices/:id/image`（封面/设备图，302 签名或本地兜底）。
 
-管理接口（均需 `requireAdmin` 守卫 = 有效会话 + `x-requested-with: fetch` 自定义头防 CSRF）：`GET /api/admin/stats`（熔断/流量状态）、`GET /api/admin/db-export`（DB 快照导出）、`POST|DELETE /api/admin/slides[/:id]`、`PUT /api/admin/slides/:id/move`、`GET /api/admin/next-version?gameId&deviceId`（按组合）、`GET /api/admin/build-info`、`GET /api/admin/build-files/:key`、`POST /api/admin/firmwares`（multipart：必填 gameId+deviceId（组合必须已建立）+ 5 个 bin + 可选封面 + 元数据；烧录偏移 = 设备模板为底、partitions.csv 覆盖）、`PUT|DELETE /api/admin/firmwares/:id`。游戏/设备/组合/模拟器：`GET|POST /api/admin/games`、`PUT|DELETE /api/admin/games/:id`（有组合或固件时 409 禁删）、`GET|POST /api/admin/devices`、`PUT|DELETE /api/admin/devices/:id`（offsets 为 5 路偏移 JSON，slug 创建后锁定）、`POST /api/admin/combos`、`PUT|DELETE /api/admin/combos/:gameId/:deviceId`（有固件时 409 禁删）、`GET /api/admin/simulators`（组合 × 模拟器状态矩阵）、`PUT /api/admin/simulators/:gameId/:deviceId`（enabled 开关）。slug 规则：小写字母开头 + 小写字母/数字/中划线，≤50。
+管理接口（均需 `requireAdmin` 守卫 = 有效会话 + `x-requested-with: fetch` 自定义头防 CSRF）：`GET /api/admin/stats`（熔断/流量状态）、`GET /api/admin/db-export`（DB 快照导出）、`POST|DELETE /api/admin/slides[/:id]`、`PUT /api/admin/slides/:id/move`、`GET /api/admin/next-version?gameId&deviceId`（按组合）、`GET /api/admin/build-info`、`GET /api/admin/build-files/:key`、`POST /api/admin/firmwares`（multipart：必填 gameId+deviceId（组合必须已建立）+ 5 个 bin + 可选封面 + 元数据；烧录偏移 = 上传 partitions.bin 优先，设备模板次之，缺模板再读 partitions.csv）、`PUT|DELETE /api/admin/firmwares/:id`。游戏/设备/组合/模拟器：`GET|POST /api/admin/games`、`PUT|DELETE /api/admin/games/:id`（有组合或固件时 409 禁删）、`GET|POST /api/admin/devices`、`PUT|DELETE /api/admin/devices/:id`（offsets 为 5 路偏移 JSON，slug 创建后锁定）、`POST /api/admin/combos`、`PUT|DELETE /api/admin/combos/:gameId/:deviceId`（有固件时 409 禁删）、`GET /api/admin/simulators`（组合 × 模拟器状态矩阵）、`PUT /api/admin/simulators/:gameId/:deviceId`（enabled 开关）。slug 规则：小写字母开头 + 小写字母/数字/中划线，≤50。
 
-上传限制：单个 bin ≤ 20MB（一次最多 8 个文件），图片 ≤ 5MB（PNG/JPEG/WebP，MIME + 魔数双重校验），轮播一次最多 6 张。固件 bin 烧录偏移三级优先（routes.js）：**上传包内 partitions.bin**（`offsetsFromPartitionBin` 解析 gen_esp32part 二进制，magic 0x50AA LE；factory>ota_0>首个 app → firmware，首个 spiffs 0x82/littlefs 0x83 data 分区 → littlefs）> 工程 `partitions.csv`（`loadOffsetsFromCsv`）> 设备模板 offsets_json。教训（2026-09-17 微雪刷机事故）：只用设备模板会把 firmware 写错位置（StickS3 模板 0x10000 vs 微雪 ota_0 实际 0x20000），bootloader 报 `invalid magic byte / No bootable app partitions`——partitions.bin 是真实布局的权威来源，上传时务必带上。游戏/设备 PUT 编辑支持部分更新（未提交字段沿用现值）。
+上传限制：单个 bin ≤ 20MB（一次最多 8 个文件），图片 ≤ 5MB（PNG/JPEG/WebP，MIME + 魔数双重校验），轮播一次最多 6 张。固件 bin 烧录偏移三级优先（routes.js）：**上传包内 partitions.bin**（`offsetsFromPartitionBin` 解析 gen_esp32part 二进制，magic 0x50AA LE；factory>ota_0>首个 app → firmware，首个 spiffs 0x82/littlefs 0x83 data 分区 → littlefs）> 设备模板 offsets_json > 工程 `partitions.csv`（`loadOffsetsFromCsv`，仅缺少设备模板时兜底）。教训（2026-09-17 微雪刷机事故）：只用设备模板会把 firmware 写错位置（StickS3 模板 0x10000 vs 微雪 ota_0 实际 0x20000），bootloader 报 `invalid magic byte / No bootable app partitions`——partitions.bin 是真实布局的权威来源，上传时务必带上。游戏/设备 PUT 编辑支持部分更新（未提交字段沿用现值）。
 
 ## 流量攻击防御（成本控制）
 
@@ -95,17 +95,27 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 - 管理端上传图片（轮播 / 固件封面）在 admin.html 浏览器端用 canvas 压缩为 WebP q0.82（轮播 ≤1600px、封面 ≤800px，仅当压缩后更小时才替换）后再提交，服务端无需图像依赖。
 - **X-Frame-Options 为 SAMEORIGIN**（模拟器 iframe 需要），禁止改回 DENY。
 
+## 实体设备存档备份
+
+- 第一版只为 `stickmon` × `waveshare-amoled-1-8-v2` 显示入口，位于刷机步骤与固件列表之间；独立于模拟器存档。完整操作与实机验收见 `设备存档备份说明.md`。
+- `public/device-backup-core.js` 校验文件、芯片身份、分区及恢复回读；`device-backup-driver.js` 使用本站托管固定版 esptool-js；`device-backup.js` 管理弹窗/本地下载/串口互斥，文案在 `flasher-i18n.js` 的 `backup`。
+- 仅支持 16MB ESP32-S3、未加密 NVS（0x9000/0x6000）与同设备恢复。设备校验通过后「确认恢复」直接可用，保存恢复前备份为可选操作；禁止全片擦除或写回分区表，写后必须回读比对。备份可能包含凭据，绝不上传或写入日志、埋点。
+- `public/vendor/` 包含 esptool-js 0.7.0、spark-md5 3.0.2 及许可；`pnpm run vendor:backup` 从固定版本开发依赖复制，无部署构建步骤。升级依赖须复核 RAM stub 读回 MD5 帧、重启和写入边界。
+- 自动测试与合成设备浏览器流程不能代替实机 USB/恢复/中断验收；`tests/browser-backup-server.js` 仅供本机测试，不接真实串口。
+
 ## WASM 模拟器
 
-- 源码在 StickMon 仓库 `web-simulator` 分支：`src/platform/web/`（WebPlatform 实现全部 12 个平台接口）+ `tools/build_web.sh`（Emscripten 构建）
+- 源码已进入 StickMon 当前源码树（历史适配来自 `web-simulator` 分支）：`src/platform/web/`（WebPlatform 实现全部 12 个平台接口）+ `tools/build_web.sh --target sticks3|amoled-v2`（Emscripten 构建）
 - 构建产物经**内容哈希化**后部署到 `public/sim/`（`stickmon.<md5前10位>.js/wasm/data`、`device-body.<hash>.webp`），通过 `/assets/sim/` 访问；`sim/index.html` 中的引用由 `scripts/hash-sim-assets.js` 自动改写（SIM_ASSETS 清单 + locateFile 映射），**禁止手改哈希清单**
 - **多组合目录**：每个游戏×设备组合的模拟器产物放独立子目录 `public/sim/<game-slug>/<device-slug>/`，哈希化用 `node scripts/hash-sim-assets.js --dir <game>/<device> [--base <产物基础名>]`（默认根目录 + stickmon，兼容现状）；新组合上线后在管理端「模拟器」Tab 确认登记与开关（simulators 表 dir 相对 public/sim，空串=根目录）
 - 默认组合（stickmon×sticks3）的模拟器登记 dir=''（public/sim 根），公开接口返回 entry=`/assets/sim/index.html`，行为与单游戏时期一致
 - 首页入口按钮手风琴展开，iframe 懒加载（`/assets/sim/index.html`）隔离 Emscripten Module 全局；再次点击入口会销毁 iframe（停止 WASM / 音频 / 定时器，等同设备关机），下次点击重新创建；存档存浏览器 localStorage（`stickmon_` 前缀），与设备 NVS 无关
 - **Web 端与真机行为差异**：仅"主菜单长按 B 进休眠"这一条路径在 Web 构建下被屏蔽（`processInput` 主场景分支的 `#if !defined(__EMSCRIPTEN__)`）；各场景内的长按 B 快捷操作 Web/真机一致正常响应。真机主场景长按 B 进深睡；Web 无深睡概念且该路径曾坠入死循环卡死页面，`enterDeepSleep()` 在 Web 下存档后直接返回作为兜底
-- **云端发版（首选，GitHub Actions）**：StickMon 仓库 `.github/workflows/release-simulator.yml`（在 main 分支）——push main 或手动触发 → 自动 merge main 到 web-simulator → emsdk 云编译 → 哈希化推送 flasher `public/sim/`。依赖仓库 Secret `FLASHER_PUSH_TOKEN`。**最后一公里**：Actions 只推到 GitHub，部署机需 `git pull` 才上线（静态文件即时生效，无需重启服务）。merge 冲突时 workflow 标红不发布，人工解冲突后重新触发
-- **一键发布（手动备用）**：StickMon 仓库执行 `tools/release_web.sh`（构建 → 拷贝产物 → 哈希化）。`web/index.html` 是模拟器页面唯一编辑源，禁止直接改 flasher 侧 `public/sim/index.html`
-- **埋点桥（postMessage 契约）**：iframe 内 `web/index.html` 通过 `parent.postMessage({type:'stickmon:notify', kind:ready|input|load_failed})` 通知外层（WASM 就绪 / 首次输入 / 加载失败），外层 `simulator.js` 监听并转交 `StickMonAnalytics`；两侧必须同构，改桥接协议时**先改 StickMon 源再同步 flasher**，否则 Actions 发版会覆盖丢失
+- **云端发版（GitHub Actions）**：StickMon `.github/workflows/release-simulator.yml` 从同一提交构建 Stick/微雪 V2，固定 emsdk 版本，校验后推送本站产物；不再临时合并旧 Web 分支。依赖 `FLASHER_PUSH_TOKEN`，部署机拉取后生效；首次更新需先合入本站新的发布/校验脚本。
+- **本地发布**：StickMon `python3 tools/publish_web.py --flasher <本站路径> [--target amoled-v2]`；先在临时目录哈希/校验，再复制哈希资源并最后切换入口。保留旧哈希，避免进行中的加载遇到 404。
+- **微雪 V2**：页面源为 StickMon `web/amoled-v2/index.html`，产物目录 `public/sim/stickmon/waveshare-amoled-1-8-v2/`，368x448 触摸画面。独立存档、单写锁、隐藏暂停、close/closed 保存确认和 resize 消息；旧 Stick 不支持确认协议时仍按原逻辑关闭。
+- **登记与校验**：`src/simulators.js` 校验目录、入口和 JS/WASM/data。启动时仅为已有 V2 组合补登记，不覆盖停用状态；启动后新建组合可在管理端“模拟器”页登记目录。缺包时公开 API 不报告可用，管理端拒绝启用。自定义 V2 slug 沿用 `OTA_DEVICE_SLUG`。
+- **埋点桥（postMessage 契约）**：iframe 内页面通过 `parent.postMessage({source:'stickmon-simulator', type:ready|input|load_failed})` 通知外层（WASM 就绪 / 首次输入 / 加载失败），外层 `simulator.js` 监听并转交 `StickMonAnalytics`；两侧必须同构，改桥接协议时**先改 StickMon 源再同步 flasher**，否则 Actions 发版会覆盖丢失
 - 环境位置（沙箱 /tmp 会被清空，一律放 /workspace 持久区）：
   - StickMon 仓库：`/workspace/StickMon`（web-simulator 分支），凭证在 `/workspace/ssh/.git-credentials`（600 权限）；若 `~/.gitconfig` 被清，执行 `git config --global credential.helper 'store --file=/workspace/ssh/.git-credentials'` 恢复
   - emsdk：`/workspace/emsdk`（`tools/release_web.sh` 默认读这里，可用 `EMSDK` 环境变量覆盖）；flasher 路径默认 `/workspace/projects`，可用 `FLASHER` 覆盖
@@ -165,7 +175,7 @@ error_code 归类：user_cancelled / serial_timeout / serial_busy（串口被占
 
 ## 测试
 
-**项目没有自动化测试**（无测试框架、无测试目录）。改动后的验证方式：
+新增测试通过 `pnpm test`（`node --test tests/*.test.js`）执行，覆盖 OTA、模拟器校验/登记/API/哈希发布及实体设备备份；仍需浏览器验证与设备实测。改动后的验证方式：
 
 1. `pnpm run dev` 启动，确认控制台无报错、DB 恢复日志符合预期
 2. 公开链路：浏览器打开 `http://localhost:7100`，检查固件列表/轮播/在线人数；管理链路：`/admin` 登录后走一遍上传/编辑/删除（需 `ADMIN_PASSWORD`）

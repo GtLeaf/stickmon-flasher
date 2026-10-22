@@ -35,6 +35,14 @@
   let iframe = null;
   let open = false;
   let session = null;
+  let closing = null;
+  let closeReply = null;
+  let targetRevision = 0;
+  const warning = document.createElement('p');
+  warning.className = 'sim-warning';
+  warning.setAttribute('role', 'status');
+  warning.hidden = true;
+  panel.after(warning);
 
   function comboProps() {
     return { game: target.gameSlug, device: target.deviceSlug };
@@ -96,9 +104,22 @@
     if (!iframe || event.source !== iframe.contentWindow || event.origin !== location.origin) return;
     const data = event.data;
     if (!data || data.source !== 'stickmon-simulator' || !session) return;
+    if (data.type === 'resize') {
+      if (Number.isFinite(data.height)) {
+        const height = Math.max(280, Math.min(1600, Math.ceil(data.height)));
+        iframe.style.height = `${height}px`;
+        panel.style.setProperty('--sim-height', `${height}px`);
+      }
+      return;
+    }
+    if (data.type === 'closed') {
+      if (closeReply && data.requestId === closeReply.requestId) closeReply.resolve(data.saved === true);
+      return;
+    }
     if (data.type === 'ready') {
       if (session.ready) return;
       session.ready = true;
+      session.lifecycleVersion = data.lifecycleVersion === 1 ? 1 : 0;
       session.readyAt = Date.now();
       session.activeStart = document.visibilityState === 'visible' ? session.readyAt : null;
       A.track('simulator_ready', {
@@ -123,7 +144,7 @@
     }
     if (data.type !== 'input' || !session.ready || session.ended) return;
     session.inputCount += 1;
-    session.lastInputType = ['button', 'keyboard', 'shake'].includes(data.inputType) ? data.inputType : 'button';
+    session.lastInputType = ['button', 'keyboard', 'shake', 'touch'].includes(data.inputType) ? data.inputType : 'button';
     if (!session.firstInput) {
       session.firstInput = true;
       A.track('simulator_first_input', {
@@ -140,6 +161,7 @@
     if (!session || !session.ready || session.ended) return;
     const now = Date.now();
     if (document.visibilityState === 'hidden') {
+      if (iframe && session.lifecycleVersion) iframe.contentWindow.postMessage({source:'stickmon-host',type:'pause'}, location.origin);
       settleActive(now);
       if (session.hiddenStart === null) session.hiddenStart = now;
       emitHeartbeat();
@@ -149,6 +171,7 @@
         session.hiddenStart = null;
       }
       session.activeStart = now;
+      if (iframe && session.lifecycleVersion) iframe.contentWindow.postMessage({source:'stickmon-host',type:'resume'}, location.origin);
     }
   });
   window.addEventListener('pagehide', () => {
@@ -156,6 +179,9 @@
   }, { once: true });
 
   function openPanel() {
+    if (closing) return;
+    warning.hidden = true;
+    panel.style.removeProperty('--sim-height');
     A.track('simulator_open_clicked', { ...comboProps(), open_source: 'entry_button' });
     session = {
       id: A.createId(),
@@ -177,7 +203,7 @@
       iframe = document.createElement('iframe');
       iframe.src = target.src;
       iframe.className = 'sim-iframe';
-      iframe.setAttribute('title', `${target.gameName} 模拟器`);
+      iframe.setAttribute('title', `${target.gameName} · ${target.deviceName} 模拟器`);
       iframe.setAttribute('allow', 'autoplay');
       iframe.addEventListener('error', () => {
         if (!session || session.ended || session.ready || session.loadFailed) return;
@@ -209,16 +235,36 @@
   }
 
   function closePanel() {
-    endSession('user_closed');
-    panel.classList.remove('open');
-    entryBtn.classList.remove('active');
-    entryBtn.setAttribute('aria-expanded', 'false');
-    entryBtn.removeAttribute('aria-label');
-    if (iframe) {
-      iframe.remove();
+    if (closing) return closing;
+    if (!open) return Promise.resolve();
+    const currentFrame = iframe;
+    // Older Stick bundles do not implement the save handshake.
+    const needsSave = currentFrame && session && session.ready && session.lifecycleVersion === 1;
+    closing = (async () => {
+      entryBtn.disabled = true;
+      if (needsSave) {
+        const saved = await new Promise(resolve => {
+          const requestId = A.createId();
+          const timer = setTimeout(() => resolve(false), 2000);
+          closeReply = {requestId, resolve: value => {clearTimeout(timer); resolve(value);}};
+          currentFrame.contentWindow.postMessage({source:'stickmon-host',type:'close',requestId}, location.origin);
+        });
+        closeReply = null;
+        if (!saved) {
+          warning.textContent = '试玩进度未能确认保存，下次打开将恢复最近一次成功保存的进度。';
+          warning.hidden = false;
+        }
+      }
+      endSession('user_closed');
+      panel.classList.remove('open');
+      entryBtn.classList.remove('active');
+      entryBtn.setAttribute('aria-expanded', 'false');
+      entryBtn.removeAttribute('aria-label');
+      if (currentFrame) currentFrame.remove();
       iframe = null;
-    }
-    open = false;
+      open = false;
+    })().finally(() => {closing = null; entryBtn.disabled = false;});
+    return closing;
   }
 
   entryBtn.addEventListener('click', () => {
@@ -227,14 +273,16 @@
   });
 
   function renderEntryText() {
-    if (entryText) entryText.textContent = `在浏览器里体验 ${target.gameName}`;
+    if (entryText) entryText.textContent = `试玩 ${target.deviceName || target.gameName}`;
   }
 
   // 多组合入口：切换当前模拟器目标。面板开着时先销毁（等同关机），再指向新组合。
   window.StickMonSimulator = {
-    setTarget(next) {
+    async setTarget(next) {
       if (!next || !next.src) return;
-      if (open) closePanel();
+      const revision = ++targetRevision;
+      if (open) await closePanel();
+      if (revision !== targetRevision) return;
       target = {
         src: next.src,
         gameSlug: next.gameSlug || 'unknown',
@@ -245,7 +293,7 @@
       renderEntryText();
     },
     isOpen: () => open,
-    close: () => { if (open) closePanel(); },
+    close: () => { ++targetRevision; return closePanel(); },
   };
   renderEntryText();
 })();

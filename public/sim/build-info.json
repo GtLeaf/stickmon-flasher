@@ -1,0 +1,9 @@
+{
+  "target": "sticks3",
+  "sourceCommit": "be6f31f2c5940e853da8beb3e0d8b48ea5cc77a4",
+  "sourceDirty": true,
+  "compiler": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.9-git",
+  "resourceSha256": "c26aaefd390cd21c5b30571f98ba4c21dc30c9ccc12804122531ee67e33a61f0",
+  "saveVersion": 5,
+  "saveSchema": 3
+}

@@ -1,0 +1,9 @@
+{
+  "target": "amoled-v2",
+  "sourceCommit": "be6f31f2c5940e853da8beb3e0d8b48ea5cc77a4",
+  "sourceDirty": true,
+  "compiler": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.9-git",
+  "resourceSha256": "50cceaa26a96fe011babff36fbfe32538672286bf62594ecc6948048564977a9",
+  "saveVersion": 5,
+  "saveSchema": 3
+}

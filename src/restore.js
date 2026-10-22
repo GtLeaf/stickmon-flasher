@@ -42,16 +42,13 @@ function readBackupRows(buf) {
   let src = null;
   try {
     src = new DatabaseSync(tmpPath, { readOnly: true });
-    const firmwares = src.prepare(
-      'SELECT id, name, version, notes, image, files, chip, downloads, created_at, updated_at FROM firmwares ORDER BY created_at'
-    ).all();
-    const ads = src.prepare(
-      'SELECT id, file, title, note, link, side, sort, enabled, created_at FROM ads ORDER BY sort, created_at'
-    ).all();
-    const slides = src.prepare(
-      'SELECT id, file, sort, created_at FROM slides ORDER BY sort, created_at'
-    ).all();
-    return { firmwares, ads, slides };
+    const rows = {};
+    for (const table of ['games', 'devices', 'combos', 'simulators', 'firmwares', 'ads', 'slides', 'ota_releases', 'ota_channels']) {
+      const exists = src.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
+      rows[table] = exists ? src.prepare(`SELECT * FROM ${table}`).all() : [];
+    }
+    rows.ota_settings = src.prepare("SELECT key,value FROM settings WHERE key LIKE 'ota_high_%'").all();
+    return rows;
   } finally {
     try { if (src) src.close(); } catch { /* 忽略 */ }
     for (const suffix of ['', '-wal', '-shm']) {
@@ -112,22 +109,20 @@ async function restoreContentFromBackup(db, opts) {
     db.exec('BEGIN');
     try {
       db.exec('DELETE FROM slides');
-      const insSlide = db.prepare('INSERT INTO slides (id, file, sort, created_at) VALUES (?, ?, ?, ?)');
-      for (const r of rows.slides) insSlide.run(r.id, r.file, r.sort, r.created_at);
-
-      const insFw = db.prepare(
-        'INSERT OR REPLACE INTO firmwares (id, name, version, notes, image, files, chip, downloads, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      );
-      for (const r of rows.firmwares) {
-        insFw.run(r.id, r.name, r.version, r.notes, r.image, r.files, r.chip, r.downloads, r.created_at, r.updated_at);
+      // 新备份连同游戏/设备关系及 OTA 通道恢复；老备份没有这些表仍可读取。
+      if (rows.games.length) {
+        db.exec('DELETE FROM ota_channels; DELETE FROM ota_releases; DELETE FROM simulators; DELETE FROM combos; DELETE FROM devices; DELETE FROM games;');
       }
-
-      const insAd = db.prepare(
-        'INSERT OR REPLACE INTO ads (id, file, title, note, link, side, sort, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      );
-      for (const r of rows.ads) {
-        insAd.run(r.id, r.file, r.title, r.note, r.link, r.side, r.sort, r.enabled, r.created_at);
+      for (const table of ['games', 'devices', 'combos', 'simulators', 'firmwares', 'ads', 'slides', 'ota_releases', 'ota_channels']) {
+        const local = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+        for (const row of rows[table]) {
+          const columns = local.filter(c => Object.hasOwn(row, c));
+          const insert = db.prepare(`INSERT OR REPLACE INTO ${table} (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`);
+          insert.run(...columns.map(c => row[c]));
+        }
       }
+      for (const row of rows.ota_settings) setSetting(db, row.key, row.value);
+      if (rows.games.length) setSetting(db, 'schema_version', '2');
 
       setSetting(db, MARKER_KEY, String(Date.now()));
       db.exec('COMMIT');

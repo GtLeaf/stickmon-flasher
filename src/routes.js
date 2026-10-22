@@ -8,6 +8,7 @@ const multer = require('multer');
 const store = require('./db');
 const online = require('./online');
 const analytics = require('./analytics');
+const { inspectSimulator } = require('./simulators');
 const { consumeBytes, DAILY_BYTE_CAP } = require('./ratelimit');
 
 // ESP32-S3 固定偏移（bootloader / partitions / boot_app0 由芯片与 SDK 约定），
@@ -176,7 +177,10 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
           .map((c) => ({
             device: presentDevice(c.device),
             firmwareCount: store.countFirmwaresByCombo(db, g.id, c.deviceId),
-            hasSimulator: store.hasSimulator(db, g.id, c.deviceId),
+            hasSimulator: (() => {
+              const sim = store.getSimulator(db, g.id, c.deviceId);
+              return !!(sim && sim.enabled && inspectSimulator(sim.dir, ctx.simRoot).available);
+            })(),
           }))
           .filter((c) => c.firmwareCount > 0 || c.hasSimulator);
         return { ...presentGame(g), combos };
@@ -195,6 +199,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     const game = store.getGame(db, combo.gameId);
     const device = store.getDevice(db, combo.deviceId);
     const sim = store.getSimulator(db, combo.gameId, combo.deviceId);
+    const simulator = sim && sim.enabled ? inspectSimulator(sim.dir, ctx.simRoot) : { available: false };
     const firmwares = store.listFirmwaresByCombo(db, combo.gameId, combo.deviceId).map((fw) => ({
       id: fw.id, name: fw.name, version: fw.version, notes: fw.notes,
       chip: device.chipFamily, downloads: fw.downloads, createdAt: fw.createdAt,
@@ -204,8 +209,8 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     res.json({
       game: presentGame(game),
       device: presentDevice(device),
-      simulator: sim && sim.enabled
-        ? { available: true, entry: `/assets/sim/${sim.dir ? `${sim.dir}/` : ''}index.html` }
+      simulator: simulator.available
+        ? { available: true, entry: simulator.entry }
         : { available: false },
       firmwares,
     });
@@ -956,6 +961,13 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     if (!store.getCombo(db, gameId, deviceId)) return res.status(404).json({ error: '组合不存在' });
     const sim = store.getSimulator(db, gameId, deviceId);
     const enabled = req.body && typeof req.body.enabled === 'boolean' ? req.body.enabled : (sim ? sim.enabled : true);
+    const requestedDir = typeof (req.body && req.body.dir) === 'string' ? req.body.dir.trim() : (sim ? sim.dir : '');
+    const inspection = inspectSimulator(requestedDir, ctx.simRoot);
+    if (enabled && !inspection.available) return res.status(400).json({ error: inspection.error });
+    if (!enabled && (typeof requestedDir !== 'string' || requestedDir.length > 100 ||
+        (requestedDir !== '' && !/^[a-z0-9_-]+(?:\/[a-z0-9_-]+)*$/i.test(requestedDir)))) {
+      return res.status(400).json({ error: '模拟器目录格式无效' });
+    }
     if (sim) {
       const dir = typeof (req.body && req.body.dir) === 'string' ? String(req.body.dir).trim().slice(0, 100) : sim.dir;
       store.upsertSimulator(db, { gameId, deviceId, dir, version: sim.version, enabled });
@@ -1035,10 +1047,10 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       }
 
       const id = crypto.randomUUID();
-      // 偏移三级优先：上传包内 partitions.bin（真实布局权威来源）> 工程 partitions.csv > 设备模板
-      const offsets = loadOffsetsFromCsv(ctx.partitionsCsv, device.offsets && Object.keys(device.offsets).length
+      // 上传包的真实分区表优先；缺少时沿用设备模板，避免被其他设备的全局 CSV 覆盖。
+      const offsets = device.offsets && Object.keys(device.offsets).length
         ? { ...DEFAULT_OFFSETS, ...device.offsets }
-        : DEFAULT_OFFSETS);
+        : loadOffsetsFromCsv(ctx.partitionsCsv, DEFAULT_OFFSETS);
       let binOffsets = {};
       const partArr = req.files.partitions;
       if (partArr && partArr.length) {
@@ -1127,6 +1139,9 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   app.delete('/api/admin/firmwares/:id', requireAdmin, async (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
     if (!fw) return res.status(404).json({ error: 'not found' });
+    if (db.prepare('SELECT 1 FROM ota_releases WHERE firmware_id=?').get(fw.id)) {
+      return res.status(409).json({ error: '此固件被 OTA 发布引用，保留文件供已开始的下载完成；可撤回更新通道' });
+    }
     store.deleteFirmware(db, fw.id);
     if (storage) {
       // 异步删除对象存储文件，不等待

@@ -10,13 +10,20 @@ importers:
     dependencies:
       coze-coding-dev-sdk:
         specifier: ^0.7.24
-        version: 0.7.24(openai@6.49.0(ws@8.21.1)(zod@4.4.3))(ws@8.21.1)
+        version: 0.7.24(debug@4.4.3)(openai@6.49.0(ws@8.21.1)(zod@4.4.3))(ws@8.21.1)
       express:
         specifier: ^4.21.2
         version: 4.22.2
       multer:
         specifier: ^2.0.1
         version: 2.2.0
+    devDependencies:
+      esptool-js:
+        specifier: 0.7.0
+        version: 0.7.0
+      spark-md5:
+        specifier: 3.0.2
+        version: 3.0.2
 
 packages:
 
@@ -85,6 +92,9 @@ packages:
 
   asynckit@0.4.0:
     resolution: {integrity: sha512-Oei9OH4tRh0YqU3GxhX79dM/mwVgvbZJaSNaRk+bshkj0S5cfHcgYakreBjrHwatXKbz+IoIdYLxrKim2MjW0Q==}
+
+  atob-lite@2.0.0:
+    resolution: {integrity: sha512-LEeSAWeh2Gfa2FtlQE1shxQ8zi5F9GHarrGKz08TMdODD5T4eH6BMsvtnhbWZ+XQn+Gb6om/917ucvRu7l7ukw==}
 
   axios@1.18.1:
     resolution: {integrity: sha512-3nTvFlvpn9Zu/RkHUqtc7/+al4UpRW5az71ap5zccp6e8RAYEzhMTecX8Dz1wWDYrPpUoB1HAQEGEAEvUr7S9g==}
@@ -201,6 +211,9 @@ packages:
 
   escape-html@1.0.3:
     resolution: {integrity: sha512-NiSupZ4OeuGwr68lGIeym/ksIZMJodUGOSCZ/FSnTxcrekbvqrgdUxlJOMpijaKZVjAJrWrGs/6Jy8OMuyj9ow==}
+
+  esptool-js@0.7.0:
+    resolution: {integrity: sha512-9wHuW/s9t4Vs6HKcr3pra3gbRVWwaN0eabMWodWH4KEJHEYZxgmWwZ3s0F4xcWVCZOc/L98bGZ4uWoZvR8KBKA==}
 
   etag@1.8.1:
     resolution: {integrity: sha512-aIL5Fx7mawVa300al2BnEE4iNvo1qETxLrPI/o05L7z6go7fCw1J6EQmbK4FmJ2AS7kgVF/KEZWufBfdClMcPg==}
@@ -397,6 +410,9 @@ packages:
     resolution: {integrity: sha512-rhIwUycgwwKcP9yTOOFK/AKsAopjjCakVqLHePO3CC6Mir1Z99xT+R63jZxAT5lFZLa2inS5h+ZS2GvR99/FBg==}
     engines: {node: '>=8'}
 
+  pako@2.2.0:
+    resolution: {integrity: sha512-zJq6RP/5q+TO2OpFV3FHzlPnFjmkb7Nc99a5SNjJE+uu/PkpChs+NIZSSzbBoD+6kjiISXjfYdwj1ZRQ81dz/w==}
+
   parseurl@1.3.3:
     resolution: {integrity: sha512-CiyeOxFT/JZyN5m0z9PfXw4SCBJ6Sygz1Dpl0wqjlhDEGGBP1GnsUVEL0p63hoG1fcj3fHynXi9NYO4nWOL+qQ==}
     engines: {node: '>= 0.8'}
@@ -510,6 +526,9 @@ packages:
   side-channel@1.1.1:
     resolution: {integrity: sha512-6x6dK6zJdpTzF4sQeNYxwtvBzf6Eg4GtlesS94HOvTudUeyK2WXAaIfmDgsyslYrRBeFIlsi54AYsFGUuhmvrQ==}
     engines: {node: '>= 0.4'}
+
+  spark-md5@3.0.2:
+    resolution: {integrity: sha512-wcFzz9cDfbuqe0FZzfi2or1sgyIrsDwmPwfZC4hiNidPdPINjeUwNfv5kldczoEAcjl9Y1L3SM7Uz2PUEQzxQw==}
 
   split2@4.2.0:
     resolution: {integrity: sha512-UcjcJOWknrNkF6PLX83qcHM6KHgVKNkV62Y8a5uYDVv9ydGQVwAHMKqHdJje1VTWpljG0WYpCDhrCdAOYH4TWg==}
@@ -676,9 +695,11 @@ snapshots:
 
   asynckit@0.4.0: {}
 
-  axios@1.18.1:
+  atob-lite@2.0.0: {}
+
+  axios@1.18.1(debug@4.4.3):
     dependencies:
-      follow-redirects: 1.16.0
+      follow-redirects: 1.16.0(debug@4.4.3)
       form-data: 4.0.6
       https-proxy-agent: 5.0.1
       proxy-from-env: 2.1.0
@@ -744,12 +765,12 @@ snapshots:
 
   cookie@0.7.2: {}
 
-  coze-coding-dev-sdk@0.7.24(openai@6.49.0(ws@8.21.1)(zod@4.4.3))(ws@8.21.1):
+  coze-coding-dev-sdk@0.7.24(debug@4.4.3)(openai@6.49.0(ws@8.21.1)(zod@4.4.3))(ws@8.21.1):
     dependencies:
       '@langchain/core': 1.2.3(openai@6.49.0(ws@8.21.1)(zod@4.4.3))(ws@8.21.1)
       '@langchain/openai': 1.5.5(@langchain/core@1.2.3(openai@6.49.0(ws@8.21.1)(zod@4.4.3))(ws@8.21.1))(ws@8.21.1)
       '@supabase/supabase-js': 2.95.3
-      axios: 1.18.1
+      axios: 1.18.1(debug@4.4.3)
       pg: 8.22.0
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
@@ -807,6 +828,11 @@ snapshots:
 
   escape-html@1.0.3: {}
 
+  esptool-js@0.7.0:
+    dependencies:
+      atob-lite: 2.0.0
+      pako: 2.2.0
+
   etag@1.8.1: {}
 
   eventemitter3@4.0.7: {}
@@ -859,7 +885,9 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  follow-redirects@1.16.0: {}
+  follow-redirects@1.16.0(debug@4.4.3):
+    optionalDependencies:
+      debug: 4.4.3
 
   form-data@4.0.6:
     dependencies:
@@ -993,6 +1021,8 @@ snapshots:
   p-timeout@3.2.0:
     dependencies:
       p-finally: 1.0.0
+
+  pako@2.2.0: {}
 
   parseurl@1.3.3: {}
 
@@ -1130,6 +1160,8 @@ snapshots:
       side-channel-list: 1.0.1
       side-channel-map: 1.0.1
       side-channel-weakmap: 1.0.2
+
+  spark-md5@3.0.2: {}
 
   split2@4.2.0: {}
 

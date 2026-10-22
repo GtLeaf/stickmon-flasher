@@ -68,12 +68,26 @@
 
     <nav class="tabs" id="tabs">
       <button class="tab-btn active" data-tab="firmware">固件</button>
+      <button class="tab-btn" data-tab="ota">OTA 更新</button>
       <button class="tab-btn" data-tab="games">游戏</button>
       <button class="tab-btn" data-tab="devices">设备</button>
       <button class="tab-btn" data-tab="sims">模拟器</button>
       <button class="tab-btn" data-tab="slides">轮播</button>
       <button class="tab-btn" data-tab="ads">广告</button>
     </nav>
+
+    <div class="tab-page hidden" id="tab-ota">
+      <div class="panel">
+        <h2>微雪 V2 系统更新</h2>
+        <p>先上传完整 V2 固件，再选择匹配的签名文件。设备仅更新应用，保留素材与存档。Lite 和 Claw 使用各自的更新通道。</p>
+        <div class="field"><label>已上传固件</label><select id="ota-firmware"></select></div>
+        <div class="field"><label>签名发布文件 ota-release.json</label><input id="ota-file" type="file" accept=".json"></div>
+        <button class="btn" onclick="importOtaRelease()">验证并保存发布</button>
+        <button class="btn secondary" onclick="loadOta()">刷新</button>
+        <p id="ota-message" class="msg"></p>
+        <div id="ota-list"></div>
+      </div>
+    </div>
 
     <!-- ========== 固件 Tab ========== -->
     <div class="tab-page" id="tab-firmware">
@@ -353,7 +367,7 @@ for (const key of BIN_KEYS) {
 }
 const hint = document.createElement('div');
 hint.className = 'hint';
-hint.textContent = '烧录偏移以设备模板为准；服务端检测到固件工程 partitions.csv 时自动覆盖 firmware/littlefs 两项。';
+hint.textContent = '烧录偏移以设备模板为准；未配置模板时才从默认固件工程读取。微雪 V2 请使用自己的完整模板。';
 rowsEl.appendChild(hint);
 
 function show(id) { document.getElementById(id).classList.remove('hidden'); }
@@ -371,6 +385,7 @@ document.getElementById('tabs').addEventListener('click', (e) => {
   document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
   document.querySelectorAll('.tab-page').forEach((p) => p.classList.add('hidden'));
   show('tab-' + btn.dataset.tab);
+  if (btn.dataset.tab === 'ota') loadOta();
 });
 
 async function checkSession() {
@@ -383,7 +398,7 @@ async function initDash() {
   await loadGames();           // 游戏缓存先行：固件分组/下拉/设备组合勾选都依赖
   await loadDevices();
   renderUploadGameSelect();
-  loadList(); loadSlides(); loadAds(); loadMobileAdStyle(); loadSimMatrix();
+  loadOta(); loadList(); loadSlides(); loadAds(); loadMobileAdStyle(); loadSimMatrix();
   renderGameList(); renderDeviceList();
 }
 
@@ -1000,7 +1015,7 @@ async function loadSimMatrix() {
       <td>${escHtml(row.gameName)}</td>
       <td>${escHtml(row.deviceName)}${row.comboEnabled ? '' : ' <span class="hint">（组合停用）</span>'}</td>
       <td class="mono">${row.firmwareCount}</td>
-      <td class="mono">${sim ? ('public/sim/' + (sim.dir || '（根目录）')) : '<span class="hint">未部署</span>'}</td>
+      <td class="mono">${sim ? escHtml('public/sim/' + (sim.dir || '（根目录）')) : '<span class="hint">未部署</span>'}</td>
       <td>${sim ? (sim.enabled ? '<span class="chip on">启用</span>' : '<span class="chip">停用</span>') : '<span class="hint">—</span>'}</td>
       <td></td>`;
     const ops = tr.lastElementChild;
@@ -1015,6 +1030,21 @@ async function loadSimMatrix() {
         });
         if (res.ok) loadSimMatrix();
         else alert((await res.json()).error || '操作失败');
+      };
+      ops.appendChild(btn);
+    } else {
+      const btn = document.createElement('button');
+      btn.className = 'btn secondary small';
+      btn.textContent = '登记并启用';
+      btn.onclick = async () => {
+        const dir = prompt('模拟器目录（相对于 public/sim，文件需已部署）', `${row.gameSlug}/${row.deviceSlug}`);
+        if (dir === null) return;
+        const res = await fetch(`/api/admin/simulators/${row.gameId}/${row.deviceId}`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json', ...H },
+          body: JSON.stringify({ enabled: true, dir }),
+        });
+        if (res.ok) loadSimMatrix();
+        else alert((await res.json()).error || '登记失败');
       };
       ops.appendChild(btn);
     }
@@ -1241,5 +1271,6 @@ async function deleteAd(a) {
 
 checkSession();
 </script>
+<script src="/assets/admin-ota.js"></script>
 </body>
 </html>

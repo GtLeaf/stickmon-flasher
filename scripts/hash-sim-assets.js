@@ -35,12 +35,13 @@ function argValue(flag, fallback) {
 }
 const SUB_DIR = argValue('--dir', '').replace(/^\/+|\/+$/g, '');
 const BASE = argValue('--base', 'stickmon');
+if (!/^[a-z0-9_-]+$/i.test(BASE)) { console.error('[hash-sim] 非法基础名'); process.exit(1); }
 if (SUB_DIR && !/^[a-z0-9][a-z0-9/_-]*$/i.test(SUB_DIR) || SUB_DIR.includes('..')) {
   console.error(`[hash-sim] 非法子目录: ${SUB_DIR}`);
   process.exit(1);
 }
 
-const SIM_ROOT = path.join(__dirname, '..', 'public', 'sim');
+const SIM_ROOT = path.resolve(argValue('--root', path.join(__dirname, '..', 'public', 'sim')));
 const SIM_DIR = SUB_DIR ? path.join(SIM_ROOT, SUB_DIR) : SIM_ROOT;
 const HASH_LEN = 10;
 const HASH_RE = /\.[0-9a-f]{10}\./;
@@ -51,7 +52,7 @@ if (!fs.existsSync(path.join(SIM_DIR, 'index.html'))) {
 }
 
 const REQUIRED = [`${BASE}.js`, `${BASE}.wasm`, `${BASE}.data`]; // 每次构建必须新鲜拷贝
-const OPTIONAL = ['device-body.webp']; // 仅变更时拷贝，缺失则沿用已有哈希版
+const OPTIONAL = fs.existsSync(path.join(SIM_DIR, 'device-body.webp')) || /device-body/.test(fs.readFileSync(path.join(SIM_DIR, 'index.html'), 'utf8')) ? ['device-body.webp'] : []; // 仅变更时拷贝，缺失则沿用已有哈希版
 
 function hashFile(file) {
   return crypto.createHash('md5').update(fs.readFileSync(file)).digest('hex').slice(0, HASH_LEN);
@@ -60,6 +61,13 @@ function hashFile(file) {
 function hashedName(name, h) {
   const ext = path.extname(name);
   return `${path.basename(name, ext)}.${h}${ext}`;
+}
+
+for (const name of REQUIRED) {
+  if (!fs.existsSync(path.join(SIM_DIR, name))) {
+    console.error(`[hash-sim] 缺少完整构建产物: ${name}`);
+    process.exit(1);
+  }
 }
 
 const hashed = {}; // 原名 -> 哈希名
@@ -85,13 +93,8 @@ for (const name of [...REQUIRED, ...OPTIONAL]) {
   }
   const h = hashFile(src);
   const target = hashedName(name, h);
-  // 清理同族旧哈希文件，避免堆积
-  for (const f of fs.readdirSync(SIM_DIR)) {
-    if (f.startsWith(`${base}.`) && f.endsWith(ext) && HASH_RE.test(f) && f !== target) {
-      fs.unlinkSync(path.join(SIM_DIR, f));
-      console.log(`drop stale ${f}`);
-    }
-  }
+  // Keep old hashes: a cached old entry may still be fetching its WASM/data.
+  // Prune only during an explicit maintenance window, never on publication.
   fs.renameSync(src, path.join(SIM_DIR, target));
   hashed[name] = target;
   console.log(`hash ${name} -> ${target}`);
@@ -138,6 +141,8 @@ if (html === before) {
   // 产物内容未变（哈希相同）时引用无需改写，属正常幂等场景
   console.log('[hash-sim] index.html 引用无需变更（产物哈希未变）');
 } else {
-  fs.writeFileSync(indexPath, html);
+  const temporary = indexPath + '.tmp';
+  fs.writeFileSync(temporary, html);
+  fs.renameSync(temporary, indexPath);
   console.log('[hash-sim] index.html 引用已更新');
 }

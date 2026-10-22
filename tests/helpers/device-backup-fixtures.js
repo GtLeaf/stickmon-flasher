@@ -1,0 +1,47 @@
+'use strict';
+const crypto = require('node:crypto');
+const C = require('../../public/device-backup-core');
+const md5 = bytes => crypto.createHash('md5').update(bytes).digest('hex');
+function table(entries = [
+  {label:'nvs',type:1,subtype:2,offset:0x9000,size:0x6000},
+  {label:'otadata',type:1,subtype:0,offset:0xf000,size:0x2000},
+  {label:'phy_init',type:1,subtype:1,offset:0x11000,size:0x1000},
+  {label:'ota_0',type:0,subtype:0x10,offset:0x20000,size:0x300000},
+  {label:'ota_1',type:0,subtype:0x11,offset:0x320000,size:0x300000},
+  {label:'resources',type:1,subtype:0x82,offset:0x620000,size:0x400000},
+]) {
+  const bytes = new Uint8Array(4096).fill(255), view = new DataView(bytes.buffer);
+  entries.forEach((entry,i) => {
+    const at = i * 32;view.setUint16(at,0x50aa,true);bytes[at+2]=entry.type;bytes[at+3]=entry.subtype;
+    view.setUint32(at+4,entry.offset,true);view.setUint32(at+8,entry.size,true);
+    bytes.fill(0,at+12,at+28);bytes.set(Buffer.from(entry.label),at+12);view.setUint32(at+28,entry.flags||0,true);
+  });
+  const at = entries.length * 32;view.setUint16(at,0xebeb,true);
+  bytes.set(Buffer.from(md5(bytes.subarray(0,at)),'hex'),at+16);
+  return bytes;
+}
+function nvs(marker = 42) {
+  const bytes = new Uint8Array(0x6000).fill(255);
+  new DataView(bytes.buffer).setUint32(0,0xfffffffe,true);
+  bytes[8]=0xfe;bytes[128]=marker;
+  return bytes;
+}
+function device() {
+  return {
+    chip:{family:'ESP32-S3',mac:'12:34:56:78:9a:bc',flashSize:16*1024*1024},table:table(),data:nvs(),writes:[],reads:[],writeStarted:false,
+    async identity() {return {...this.chip};},
+    async read(offset,size) {
+      this.reads.push({offset,size});
+      if(offset===0x8000 && size===4096) return this.table.slice();
+      if(offset===0x9000 && size===0x6000) return this.data.slice();
+      throw Error('测试拦截：访问存档以外的地址');
+    },
+    async write(offset,data) {this.writeStarted=true;this.writes.push({offset,size:data.length});this.data=data.slice();},
+    async close() {return {resetFailed:false};},
+  };
+}
+async function rehash(file) {
+  const {sha256,...body}=file;
+  return {...body,sha256:await C.sha256(new TextEncoder().encode(C.canonical(body)))};
+}
+module.exports={table,nvs,md5,device,rehash};

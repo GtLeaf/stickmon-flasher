@@ -99,6 +99,7 @@ function initDb(dbPath) {
   const fwCols = db.prepare('PRAGMA table_info(firmwares)').all().map((c) => c.name);
   if (!fwCols.includes('game_id')) db.exec('ALTER TABLE firmwares ADD COLUMN game_id TEXT');
   if (!fwCols.includes('device_id')) db.exec('ALTER TABLE firmwares ADD COLUMN device_id TEXT');
+  require('./ota').initOtaSchema(db);
   // 定期清理过期 session
   setInterval(() => {
     try {

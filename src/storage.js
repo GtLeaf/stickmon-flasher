@@ -310,7 +310,7 @@ function scheduleBackup(localPath, delayMs = 2000) {
     _backupPending = false;
     try {
       await doBackup(localPath);
-      await cleanupOldBackups();
+      await cleanupOldBackups().catch(e => console.warn('[storage] 清理旧备份失败:', e.message));
     } catch (e) {
       console.warn('[storage] 数据库备份失败:', e.message);
     }
@@ -326,10 +326,11 @@ async function doBackup(localPath) {
   try {
     const { DatabaseSync } = require('node:sqlite');
     const ck = new DatabaseSync(localPath);
-    ck.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    const result = ck.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+    if (result.busy) { ck.close(); throw new Error('数据库 checkpoint 忙'); }
     ck.close();
   } catch (e) {
-    console.warn('[storage] 备份前 checkpoint 失败，按原样备份主文件:', e.message);
+    throw new Error('数据库 checkpoint 失败：' + e.message);
   }
   // 备份主 db 文件（使用时间戳确保唯一性，同时便于恢复时找最新的）
   const timestamp = Date.now();
@@ -341,7 +342,7 @@ async function doBackup(localPath) {
     contentType: 'application/octet-stream',
   });
   console.log(`[storage] 数据库已备份到对象存储（${buf.length} 字节，时间戳 ${timestamp}）`);
-  await cleanupOldBackups();
+  await cleanupOldBackups().catch(e => console.warn('[storage] 清理旧备份失败:', e.message));
 }
 
 module.exports = {
@@ -358,5 +359,5 @@ module.exports = {
   // games / devices images
   uploadGameCover, uploadDeviceImage, getImageUrl, deleteImage,
   // db backup
-  restoreDb, listDbBackups, fetchBackup, scheduleBackup,
+  restoreDb, listDbBackups, fetchBackup, scheduleBackup, backupNow: doBackup,
 };

@@ -1,0 +1,131 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const express = require('express');
+const store = require('../src/db');
+const { decodeRelease, registerOtaRoutes } = require('../src/ota');
+const { requireAdmin } = require('../src/auth');
+const { registerRoutes } = require('../src/routes');
+const { restoreContentFromBackup } = require('../src/restore');
+const pair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+const bytes = Buffer.from([0xe9, ...new Array(2047).fill(42)]);
+const baseMeta = { debug: false, schema: 1, target: 'waveshare-amoled-1.8-v2', flavor: 'lite',
+  layout: 'waveshare-v2-16m-v1', saveSchema: 2, saveVersion: 4, build: 100, version: '0.2.0',
+  resourceSha256: 'a'.repeat(64), size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+function signed(changes = {}) {
+  const payload = Buffer.from(JSON.stringify({ ...baseMeta, ...changes }));
+  return { payload: payload.toString('base64'), signature: crypto.sign('sha256', payload, pair.privateKey).toString('base64') };
+}
+function seed(db, dir) {
+  store.insertGame(db, { id: 'game', slug: 'stickmon', name: 'StickMon' });
+  store.insertDevice(db, { id: 'device', slug: 'waveshare-amoled-1-8-v2', name: 'V2', flashMb: 16,
+    offsets: { bootloader: 0, partitions: 0x8000, boot_app0: 0xf000, firmware: 0x20000, littlefs: 0x620000 } });
+  store.upsertCombo(db, { gameId: 'game', deviceId: 'device' });
+  store.insertFirmware(db, { id: 'fw', name: 'V2 Lite', version: '0.2.0', notes: '', image: null, gameId: 'game', deviceId: 'device',
+    files: [{ key: 'firmware', file: 'firmware.bin', offset: 0x20000, size: bytes.length, sha256: baseMeta.sha256, storageKey: 'object/app' },
+      { key: 'littlefs', file: 'littlefs.bin', offset: 0x620000, size: 1, sha256: 'a'.repeat(64) },
+      { key: 'boot_app0', file: 'boot_app0.bin', offset: 0xf000, size: 1, sha256: 'b'.repeat(64) }], createdAt: 1, updatedAt: 1 });
+  fs.mkdirSync(path.join(dir, 'firmware/fw'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'firmware/fw/firmware.bin'), bytes);
+}
+async function fixture(t, storage) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stickmon-ota-test-'));
+  const dbPath = path.join(dir, 'test.db'), db = store.initDb(dbPath); seed(db, dir);
+  for (const name of ['images', 'slides', 'ads', 'tmp']) fs.mkdirSync(path.join(dir, name));
+  db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('session', 1, Date.now() + 60000);
+  const ctx = { db, dataDir: dir, dbPath, storage, otaPublicKey: pair.publicKey, partitionsCsv: path.join(dir, 'partitions.csv'), buildDir: dir };
+  const pass = (req, res, next) => next();
+  const guards = { apiLimiter: pass, downloadLimiter: pass, heavyGuard: pass, requireAdmin: requireAdmin(ctx) };
+  const app = express(); app.use(express.json()); registerOtaRoutes(app, ctx, guards); registerRoutes(app, ctx, guards);
+  const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  const root = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => { await new Promise(r => server.close(r)); db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  async function api(url, method = 'GET', body, admin = true) {
+    return fetch(root + url, { method, headers: { 'Content-Type': 'application/json', ...(admin ? { Cookie: 'stickmon_admin=session', 'X-Requested-With': 'fetch' } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body), redirect: 'manual' });
+  }
+  return { db, dir, dbPath, api, ctx };
+}
+test('ECDSA 验证拒绝篡改、错误公钥与不支持的目标', () => {
+  assert.equal(decodeRelease(signed(), pair.publicKey).build, 100);
+  const tampered = signed(); tampered.payload = Buffer.from(JSON.stringify({ ...baseMeta, build: 999 })).toString('base64');
+  assert.throws(() => decodeRelease(tampered, pair.publicKey), /签名/);
+  assert.throws(() => decodeRelease(signed()), /签名/);
+  for (const changes of [{ target: 'waveshare-v1' }, { flavor: 'stick' }, { size: 0x300001 }, { saveSchema: 3 }, { layout: 'wrong' }, { build: 1.5 }, { debug: true }])
+    assert.throws(() => decodeRelease(signed(changes), pair.publicKey));
+});
+test('发布与通道隔离、下载一致性、撤回及禁删', async t => {
+  process.env.OTA_PUBLIC_BASE_URL = 'https://updates.example.test';
+  t.after(() => delete process.env.OTA_PUBLIC_BASE_URL);
+  const { api } = await fixture(t);
+  assert.equal((await api('/api/admin/ota', 'GET', undefined, false)).status, 401);
+  assert.equal((await api('/api/admin/ota/releases', 'POST', { firmwareId: 'fw', envelope: signed({ sha256: 'f'.repeat(64) }) })).status, 400);
+  const res = await api('/api/admin/ota/releases', 'POST', { firmwareId: 'fw', envelope: signed() });
+  assert.equal(res.status, 200); const { id } = await res.json();
+  const latest = '/api/ota/v1/latest?target=waveshare-amoled-1.8-v2&flavor=lite';
+  assert.deepEqual(await (await api(latest)).json(), { noUpdate: true });
+  assert.equal((await api('/api/admin/ota/channels/claw/stable', 'PUT', { releaseId: id })).status, 400);
+  assert.equal((await api('/api/admin/ota/channels/lite/stable', 'PUT', { releaseId: id })).status, 200);
+  const payload = await (await api(latest)).json();
+  assert.deepEqual(await (await api(latest + "&build=100")).json(), { noUpdate: true });
+  assert.equal(decodeRelease(payload, pair.publicKey).sha256, baseMeta.sha256);
+  assert.equal(payload.url, `https://updates.example.test/api/ota/v1/releases/${id}/firmware.bin`);
+  assert.deepEqual(await (await api(latest.replace('flavor=lite', 'flavor=claw'))).json(), { noUpdate: true });
+  assert.equal((await api('/api/admin/firmwares/fw', 'DELETE')).status, 409);
+  assert.equal((await api('/api/admin/ota/channels/lite/stable', 'PUT', { releaseId: null })).status, 200);
+  assert.deepEqual(await (await api(latest)).json(), { noUpdate: true });
+  const download = await api(`/api/ota/v1/releases/${id}/firmware.bin`);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
+  const old = await (await api('/api/admin/ota/releases', 'POST', { firmwareId: 'fw', envelope: signed({ build: 99 }) })).json();
+  assert.equal((await api('/api/admin/ota/channels/lite/stable', 'PUT', { releaseId: old.id })).status, 400);
+});
+test('对象存储返回即时 HTTPS 下载地址，备份失败不推送', async t => {
+  let failing = false, backups = 0;
+  const storage = { backupNow: async () => { backups++; if (failing) throw new Error('offline'); },
+    getFirmwareBinUrl: async key => `https://objects.example.test/${key}?fresh=1`, scheduleBackup: () => {} };
+  const { api, db } = await fixture(t, storage);
+  const { id } = await (await api('/api/admin/ota/releases', 'POST', { firmwareId: 'fw', envelope: signed() })).json();
+  failing = true;
+  assert.equal((await api('/api/admin/ota/channels/lite/stable', 'PUT', { releaseId: id })).status, 400);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM ota_channels').get().n, 0);
+  assert.equal(store.getSetting(db, 'ota_high_lite_stable'), null);
+  failing = false;
+  assert.equal((await api('/api/admin/ota/channels/lite/stable', 'PUT', { releaseId: id })).status, 200);
+  const latest = await (await api('/api/ota/v1/latest?target=waveshare-amoled-1.8-v2&flavor=lite')).json();
+  assert.equal(latest.url, 'https://objects.example.test/object/app?fresh=1');
+  assert.ok(backups >= 3);
+});
+test('内容恢复保留 V2 设备关系、签名发布与更新通道', async t => {
+  const { db, dbPath, api } = await fixture(t);
+  const { id } = await (await api('/api/admin/ota/releases', 'POST', { firmwareId: 'fw', envelope: signed() })).json();
+  await api('/api/admin/ota/channels/lite/stable', 'PUT', { releaseId: id });
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); const bytes = fs.readFileSync(dbPath);
+  const dest = store.initDb(':memory:'); t.after(() => dest.close());
+  store.setSetting(dest, 'admin_hash', 'local-admin');
+  const result = await restoreContentFromBackup(dest, { listBackups: async () => [{ key: 'backup' }], fetchBackup: async () => bytes });
+  assert.equal(result.restored.firmwares, 1);
+  assert.equal(store.getFirmware(dest, 'fw').deviceId, 'device');
+  assert.equal(store.getDevice(dest, 'device').flashMb, 16);
+  assert.equal(dest.prepare('SELECT release_id FROM ota_channels').get().release_id, id);
+  assert.equal(store.getSetting(dest, 'ota_high_lite_stable'), '100');
+  assert.equal(store.getSetting(dest, 'admin_hash'), 'local-admin');
+});
+test('备份完成前不向设备暴露新通道', async t => {
+  let hold = false, entered, release;
+  const starting = new Promise(resolve => { entered = resolve; });
+  const pending = new Promise(resolve => { release = resolve; });
+  const storage = { backupNow: async () => { if (hold) { entered(); await pending; } },
+    getFirmwareBinUrl: async () => 'https://objects.example.test/firmware.bin' };
+  const { api } = await fixture(t, storage);
+  const { id } = await (await api('/api/admin/ota/releases', 'POST', { firmwareId: 'fw', envelope: signed() })).json();
+  hold = true;
+  const publish = api('/api/admin/ota/channels/lite/stable', 'PUT', { releaseId: id });
+  await starting;
+  assert.equal((await api('/api/ota/v1/latest?target=waveshare-amoled-1.8-v2&flavor=lite')).status, 503);
+  release(); assert.equal((await publish).status, 200);
+  assert.equal((await api('/api/ota/v1/latest?target=waveshare-amoled-1.8-v2&flavor=lite')).status, 200);
+});

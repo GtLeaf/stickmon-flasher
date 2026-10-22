@@ -83,6 +83,10 @@ async function bootstrap() {
     simulatorDir: fs.existsSync(path.join(ROOT, 'public', 'sim', 'index.html')) ? '' : null,
   });
 
+  if (require('./src/simulators').registerBundledSimulators(db) && useStorage) {
+    storage.scheduleBackup(dbPath);
+  }
+
   // ---- 初始轮播图播种：slides 表为空且存在 seed_slides/ 时导入 ----
   (function seedSlides() {
     const seedDir = path.join(ROOT, 'seed_slides');
@@ -173,6 +177,8 @@ async function bootstrap() {
   app.get('/api/me', meHandler(ctx));
 
   registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin: requireAdmin(ctx), heavyGuard: circuit.heavyGuard, circuitStats: circuit.stats });
+
+  require('./src/ota').registerOtaRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin: requireAdmin(ctx), heavyGuard: circuit.heavyGuard });
 
   // ---- 页面 ----
   app.get('/', apiLimiter, (req, res) => res.sendFile(path.join(ROOT, 'public', 'index.html')));
