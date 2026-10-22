@@ -8,7 +8,7 @@ const multer = require('multer');
 const store = require('./db');
 const online = require('./online');
 const analytics = require('./analytics');
-const { inspectSimulator } = require('./simulators');
+const { inspectSimulator, registerBundledSimulators } = require('./simulators');
 const { consumeBytes, DAILY_BYTE_CAP } = require('./ratelimit');
 const { supportsCombo, deviceSlugs, parseTable } = require('../public/device-backup-core');
 
@@ -906,6 +906,8 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
         if (isUniqueErr(e)) return res.status(409).json({ error: 'slug 已存在' });
         throw e;
       }
+      // 新设备若是微雪 V2 候选 slug 且组合已存在，立即登记模拟器（幂等）。
+      try { if (registerBundledSimulators(db, ctx.simRoot)) maybeBackup(ctx); } catch (e) { console.warn('[simulators] 设备后登记失败：', e.message); }
       maybeBackup(ctx);
       res.json({ ok: true, id });
     } finally {
@@ -970,6 +972,9 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     if (!store.getGame(db, gameId)) return res.status(404).json({ error: '游戏不存在' });
     if (!store.getDevice(db, deviceId)) return res.status(404).json({ error: '设备不存在' });
     store.upsertCombo(db, { gameId, deviceId, sort, enabled: true });
+    // 新组合建立后立即尝试登记随仓库附带的模拟器（幂等；已有登记/产物缺失时自动跳过），
+    // 避免线上新建微雪组合后必须再部署一次模拟器才出现。
+    try { if (registerBundledSimulators(db, ctx.simRoot)) maybeBackup(ctx); } catch (e) { console.warn('[simulators] 组合后登记失败：', e.message); }
     maybeBackup(ctx);
     res.json({ ok: true });
   });
