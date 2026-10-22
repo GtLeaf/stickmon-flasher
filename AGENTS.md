@@ -97,6 +97,8 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 
 ## 实体设备存档备份
 
+- V2 上传从 `partitions.bin` 解析 `data/ota` 为 `boot_app0` 偏移（0xf000），不能使用 Stick 默认的 0xe000。真实表校验通过并上传成功后，同步纠正设备模板；旧固件记录不自动改写，偏移/尺寸错误时 USB manifest 返回 409，需重传完整构建包。保留 OTA 的严格布局校验，上传回归见 `tests/firmware-upload.test.js`。
+
 - 第一版只为 StickMon × 微雪 V2 显示入口，支持规范 slug `waveshare-amoled-1-8-v2`、历史 `waves-amoled-1.8` 和 `OTA_DEVICE_SLUG`；组合详情 `capabilities.deviceBackup` 将服务端识别结果传给浏览器。备份文件仍写规范设备标识，与模拟器存档独立。完整操作与实机验收见 `设备存档备份说明.md`。
 - `public/device-backup-core.js` 校验文件、芯片身份、分区及恢复回读；`device-backup-driver.js` 使用本站托管固定版 esptool-js；`device-backup.js` 管理弹窗/本地下载/串口互斥，文案在 `flasher-i18n.js` 的 `backup`。
 - 仅支持 16MB ESP32-S3、未加密 NVS（0x9000/0x6000）与同设备恢复。设备校验通过后「确认恢复」直接可用，保存恢复前备份为可选操作；禁止全片擦除或写回分区表，写后必须回读比对。备份可能包含凭据，绝不上传或写入日志、埋点。

@@ -10,10 +10,9 @@ const online = require('./online');
 const analytics = require('./analytics');
 const { inspectSimulator } = require('./simulators');
 const { consumeBytes, DAILY_BYTE_CAP } = require('./ratelimit');
-const { supportsCombo } = require('../public/device-backup-core');
+const { supportsCombo, deviceSlugs, parseTable } = require('../public/device-backup-core');
 
-// ESP32-S3 固定偏移（bootloader / partitions / boot_app0 由芯片与 SDK 约定），
-// firmware 与 littlefs 的偏移从固件工程的 partitions.csv 解析
+// 默认 Stick 布局；boot_app0 是 otadata 镜像，位置取决于分区表。
 const DEFAULT_OFFSETS = {
   bootloader: 0x0,
   partitions: 0x8000,
@@ -22,18 +21,33 @@ const DEFAULT_OFFSETS = {
   littlefs: 0x450000,
 };
 const BIN_KEYS = Object.keys(DEFAULT_OFFSETS);
+const V2_OFFSETS = { bootloader: 0, partitions: 0x8000, boot_app0: 0xf000,
+  firmware: 0x20000, littlefs: 0x620000 };
+const V2_MAX_SIZES = { bootloader: 0x8000, partitions: 0x1000, boot_app0: 0x2000,
+  firmware: 0x300000, littlefs: 0x400000 };
+const isV2Device = device => deviceSlugs(process.env.OTA_DEVICE_SLUG).includes(device?.slug);
+
+function v2FilesError(files) {
+  for (const file of files) {
+    if (!Object.hasOwn(V2_OFFSETS, file.key) || file.offset !== V2_OFFSETS[file.key] || !Number.isInteger(file.size) ||
+        file.size <= 0 || file.size > V2_MAX_SIZES[file.key]) {
+      return '微雪 V2 固件偏移或大小不符合分区布局，请按正确模板重新上传完整构建包（boot_app0 必须为 0xf000）。';
+    }
+  }
+  return null;
+}
 const MAX_BIN_SIZE = 20 * 1024 * 1024;
 const MAX_IMG_SIZE = 5 * 1024 * 1024;
 
 /**
  * 解析 partitions.csv：第一个 app 分区 → firmware 偏移，
- * subtype 为 spiffs/littlefs 的 data 分区 → littlefs 偏移。
+ * subtype 为 spiffs/littlefs 的 data 分区 → littlefs，data/ota → boot_app0。
  * 解析失败/缺项时回退到 base（默认 DEFAULT_OFFSETS；多设备场景传设备的偏移模板）。
  * 每次调用重新读文件，改分区表无需重启。
  */
 function loadOffsetsFromCsv(csvPath, base = DEFAULT_OFFSETS) {
   const offsets = { ...base };
-  let appSeen = false, fsSeen = false;
+  let appSeen = false, fsSeen = false, otaSeen = false;
   try {
     for (const line of fs.readFileSync(csvPath, 'utf8').split('\n')) {
       const cols = line.split(',').map((c) => c.trim());
@@ -47,6 +61,9 @@ function loadOffsetsFromCsv(csvPath, base = DEFAULT_OFFSETS) {
       } else if (type === 'data' && (subtype === 'spiffs' || subtype === 'littlefs') && !fsSeen) {
         offsets.littlefs = off;
         fsSeen = true;
+      } else if (type === 'data' && subtype === 'ota' && !otaSeen) {
+        offsets.boot_app0 = off;
+        otaSeen = true;
       }
     }
   } catch { /* csv 不存在或不可读，用默认偏移 */ }
@@ -77,11 +94,11 @@ function parsePartitionTable(buf) {
 }
 
 /**
- * 从 partitions.bin 推导烧录偏移（只产出 firmware / littlefs 两项；bootloader/partitions/boot_app0
- * 在 ESP32-S3 上是芯片固定位置，无需从分区表推导）：
+ * 从 partitions.bin 推导应用、资源及 OTA 初始化镜像的烧录偏移：
  * - firmware：factory(subtype 0x00) 优先，其次 ota_0(0x10)，再次任意第一个 app 分区
  * - littlefs：data 分区中 subtype 为 spiffs(0x82) / littlefs(0x83) 的第一个
  *   （微雪布局中 resources 分区即 0x82，是资源镜像的烧录目标）
+ * - boot_app0：data/ota(subtype 0x00)，不是芯片固定地址
  */
 function offsetsFromPartitionBin(buf) {
   const entries = parsePartitionTable(buf);
@@ -89,10 +106,30 @@ function offsetsFromPartitionBin(buf) {
   const apps = entries.filter((e) => e.type === 0x00);
   const app = apps.find((e) => e.subtype === 0x00) || apps.find((e) => e.subtype === 0x10) || apps[0];
   const fsEntry = entries.find((e) => e.type === 0x01 && (e.subtype === 0x82 || e.subtype === 0x83));
+  const otaEntry = entries.find((e) => e.type === 0x01 && e.subtype === 0x00);
   const out = {};
   if (app) out.firmware = app.offset;
   if (fsEntry) out.littlefs = fsEntry.offset;
+  if (otaEntry) out.boot_app0 = otaEntry.offset;
   return out;
+}
+
+function validateV2PartitionTable(bytes) {
+  // 复用备份侧的 MD5、NVS 边界和分区重叠校验。
+  // IDF 构建文件为 0xc00 字节，设备读回则是完整 0x1000 字节扇区。
+  if (![0xc00, 0x1000].includes(bytes.length)) throw new Error('分区表文件长度错误');
+  const sector = new Uint8Array(0x1000).fill(255);
+  sector.set(bytes);
+  parseTable(sector, data => crypto.createHash('md5').update(data).digest('hex'));
+  const entries = parsePartitionTable(bytes);
+  for (const [type, subtype, offset, size] of [
+    [1, 0, 0xf000, 0x2000], [0, 0x10, 0x20000, 0x300000],
+    [0, 0x11, 0x320000, 0x300000], [1, 0x82, 0x620000, 0x400000],
+  ]) {
+    if (!entries.some(e => e.type === type && e.subtype === subtype && e.offset === offset && e.size === size)) {
+      throw new Error('需要包含正确 otadata、双应用槽和资源分区的微雪 V2 分区表');
+    }
+  }
 }
 
 const IMAGE_TYPES = {
@@ -278,6 +315,12 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   app.get('/api/firmwares/:id/manifest.json', heavyGuard, downloadLimiter, async (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
     if (!fw) return res.status(404).json({ error: 'not found' });
+    const fwDevice = fw.deviceId ? store.getDevice(db, fw.deviceId) : null;
+    const fwGame = fw.gameId ? store.getGame(db, fw.gameId) : null;
+    if (supportsCombo({ game: fwGame, device: fwDevice }, process.env.OTA_DEVICE_SLUG)) {
+      const error = v2FilesError(fw.files);
+      if (error) return res.status(409).json({ error });
+    }
     store.bumpDownloads(db, fw.id, 1);
     maybeBackup(ctx);
 
@@ -306,7 +349,6 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       request_id: requestId,
     });
     // chipFamily 以固件所属设备的配置为准；历史数据（无 device_id）回退到固件行的 chip 字段
-    const fwDevice = fw.deviceId ? store.getDevice(db, fw.deviceId) : null;
     // 刷机链路排查日志：每次 esp-web-tools 拉取 manifest 都记录（app.log 可查）
     console.log('[manifest] fw=%s "%s" v%s device=%s chip=%s parts=%d offsets=[%s] storage=%s',
       fw.id, fw.name, fw.version,
@@ -804,10 +846,11 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     const b = body || {};
     const pick = (k, dft) => (typeof b[k] === 'undefined' ? (existing ? existing[k] : dft) : b[k]);
     const slug = String(b.slug || '').trim().toLowerCase();
+    const v2 = isV2Device({ slug });
     const name = String(pick('name', '')).trim().slice(0, 64);
     const vendor = String(pick('vendor', '')).trim().slice(0, 64);
     const chipFamily = String(pick('chipFamily', 'ESP32-S3')).trim();
-    const flashMb = Number(pick('flashMb', 8));
+    const flashMb = Number(pick('flashMb', v2 ? 16 : 8));
     const screenDesc = String(pick('screenDesc', '')).trim().slice(0, 100);
     const buttonDesc = String(pick('buttonDesc', '')).trim().slice(0, 300);
     const sortRaw = pick('sort', 0);
@@ -822,8 +865,14 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     if (!Number.isInteger(flashMb) || flashMb < 1 || flashMb > 128) {
       return { error: 'flashMb 必须是 1 ~ 128 的整数' };
     }
-    const offsets = parseOffsets(pick('offsets', DEFAULT_OFFSETS));
+    if (v2 && (chipFamily !== 'ESP32-S3' || flashMb !== 16)) {
+      return { error: '微雪 V2 必须配置为 ESP32-S3、16 MB。' };
+    }
+    const offsets = parseOffsets(pick('offsets', v2 ? V2_OFFSETS : DEFAULT_OFFSETS));
     if (offsets.error) return offsets;
+    if (v2 && BIN_KEYS.some(key => offsets[key] !== V2_OFFSETS[key])) {
+      return { error: '微雪 V2 设备模板必须使用 boot_app0=0xf000、firmware=0x20000、littlefs=0x620000（bootloader=0、partitions=0x8000）。' };
+    }
     return { slug, name, vendor, chipFamily, flashMb, screenDesc, buttonDesc, offsets, sort };
   }
 
@@ -1047,6 +1096,10 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       if (!req.files || !req.files.firmware) {
         return res.status(400).json({ error: 'firmware.bin 必须上传' });
       }
+      const v2 = supportsCombo({ game, device }, process.env.OTA_DEVICE_SLUG);
+      if (v2 && (device.chipFamily !== 'ESP32-S3' || device.flashMb !== 16)) {
+        return res.status(400).json({ error: '微雪 V2 必须配置为 ESP32-S3、16 MB。' });
+      }
 
       const id = crypto.randomUUID();
       // 上传包的真实分区表优先；缺少时沿用设备模板，避免被其他设备的全局 CSV 覆盖。
@@ -1057,16 +1110,25 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       const partArr = req.files.partitions;
       if (partArr && partArr.length) {
         try {
-          binOffsets = offsetsFromPartitionBin(fs.readFileSync(partArr[0].path));
+          const bytes = fs.readFileSync(partArr[0].path);
+          if (v2) validateV2PartitionTable(bytes);
+          binOffsets = offsetsFromPartitionBin(bytes);
           if (Object.keys(binOffsets).length) {
             console.log('[upload] partitions.bin 解析命中: %s',
               Object.entries(binOffsets).map(([k, v]) => `${k}=0x${v.toString(16)}`).join(' '));
           } else {
             console.warn('[upload] partitions.bin 无法解析，回退模板/CSV 偏移');
           }
-        } catch {
+        } catch (error) {
+          if (v2) return res.status(400).json({ error: `微雪 V2 分区表无效：${error.message}` });
           console.warn('[upload] partitions.bin 读取失败，回退模板/CSV 偏移');
         }
+      }
+      const effectiveOffsets = { ...offsets, ...binOffsets };
+      if (v2) {
+        const error = v2FilesError(BIN_KEYS.filter(key => req.files[key]?.length)
+          .map(key => ({ key, offset: effectiveOffsets[key], size: req.files[key][0].size })));
+        if (error) return res.status(400).json({ error });
       }
       const files = [];
       for (const key of BIN_KEYS) {
@@ -1074,7 +1136,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
         if (!arr || !arr.length) continue;
         const f = arr[0];
         const entry = {
-          key, offset: binOffsets[key] !== undefined ? binOffsets[key] : offsets[key],
+          key, offset: effectiveOffsets[key],
           file: `${key}.bin`,
           size: f.size,
           sha256: sha256File(f.path),
@@ -1112,11 +1174,23 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       }
 
       const now = Date.now();
-      store.insertFirmware(db, {
-        id, name, version, notes, image: imageName, files,
-        chip: device.chipFamily || 'ESP32-S3',
-        gameId, deviceId, createdAt: now, updatedAt: now,
-      });
+      db.exec('BEGIN');
+      try {
+        store.insertFirmware(db, {
+          id, name, version, notes, image: imageName, files,
+          chip: device.chipFamily || 'ESP32-S3',
+          gameId, deviceId, createdAt: now, updatedAt: now,
+        });
+        // 只有真实分区表已通过验证，才同步修正已有 V2 设备模板。
+        if (v2 && partArr?.length && BIN_KEYS.some(key => device.offsets[key] !== V2_OFFSETS[key])) {
+          db.prepare('UPDATE devices SET offsets_json=?, updated_at=? WHERE id=?')
+            .run(JSON.stringify(V2_OFFSETS), now, device.id);
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
       maybeBackup(ctx);
       res.json({ ok: true, id });
     } finally {
