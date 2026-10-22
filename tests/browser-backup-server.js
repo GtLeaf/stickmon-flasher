@@ -50,13 +50,14 @@ async function main() {
     res.type('html').send(html);
   });
   const game={slug:'stickmon',name:'StickMon 电子宠物机',tagline:'浏览器验证专用',description:''};
-  const devices=[{slug:C.DEVICE,name:'微雪 AMOLED 1.8 V2',vendor:'Waveshare',chipFamily:'ESP32-S3',flashMb:16,screenDesc:'368 × 448 AMOLED'},{slug:'sticks3',name:'StickS3',chipFamily:'ESP32-S3',flashMb:8}];
+  const testSlug = process.env.TEST_DEVICE_SLUG || C.DEVICE;
+  const devices=[{slug:testSlug,name:'微雪 AMOLED 1.8 V2',vendor:'Waveshare',chipFamily:'ESP32-S3',flashMb:16,screenDesc:'368 × 448 AMOLED'},{slug:'sticks3',name:'StickS3',chipFamily:'ESP32-S3',flashMb:8}];
   app.get('/api/games',(_req,res)=>res.json({games:[{...game,combos:devices.map(device=>({device,firmwareCount:1}))}]}));
   app.get('/api/combos/:g/:d',(req,res)=>res.json({game,device:devices.find(d=>d.slug===req.params.d),simulator:{available:false},firmwares:[{id:'synthetic',version:'0.0.0',name:'测试固件（不会连接设备）',chip:'ESP32-S3',totalSize:100,createdAt:Date.now(),downloads:0}]}));
   app.get('/api/slides',(_req,res)=>res.json({slides:[]}));
   app.get('/api/ads',(_req,res)=>res.json({ads:[]}));
   app.post('/api/heartbeat',(_req,res)=>res.json({online:1}));
   app.post('/api/events',(_req,res)=>res.sendStatus(204));
-  app.listen(7118,'127.0.0.1',()=>console.log('仅合成设备测试：http://127.0.0.1:7118/?g=stickmon&d='+C.DEVICE));
+  app.listen(7118,'127.0.0.1',()=>console.log('仅合成设备测试：http://127.0.0.1:7118/?g=stickmon&d='+testSlug));
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

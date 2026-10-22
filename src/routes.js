@@ -10,6 +10,7 @@ const online = require('./online');
 const analytics = require('./analytics');
 const { inspectSimulator } = require('./simulators');
 const { consumeBytes, DAILY_BYTE_CAP } = require('./ratelimit');
+const { supportsCombo } = require('../public/device-backup-core');
 
 // ESP32-S3 固定偏移（bootloader / partitions / boot_app0 由芯片与 SDK 约定），
 // firmware 与 littlefs 的偏移从固件工程的 partitions.csv 解析
@@ -209,6 +210,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     res.json({
       game: presentGame(game),
       device: presentDevice(device),
+      capabilities: { deviceBackup: supportsCombo({ game, device }, process.env.OTA_DEVICE_SLUG) },
       simulator: simulator.available
         ? { available: true, entry: simulator.entry }
         : { available: false },

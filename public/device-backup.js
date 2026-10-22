@@ -223,14 +223,14 @@
     setDebugConnected(value) {debugConnected=value;},
     setTarget(combo) {
       target = combo;
-      section.classList.toggle('hidden',!(combo?.game.slug === 'stickmon' && combo?.device.slug === C.DEVICE));
+      section.classList.toggle('hidden',!C.supportsCombo(combo));
       document.getElementById('backup-inline-status').textContent = supported ? '' : T.browserRequired;
       for (const id of ['backup-export','backup-import']) document.getElementById(id).disabled = !supported;
     },
     guardFlash(event,button) {
       if (approvedFlash.has(button)) {approvedFlash.delete(button);return;}
       if (busy) {event.preventDefault();event.stopImmediatePropagation();return;}
-      if (!supported || target?.game.slug !== 'stickmon' || target?.device.slug !== C.DEVICE) return;
+      if (!supported || !C.supportsCombo(target)) return;
       event.preventDefault();event.stopImmediatePropagation();
       if (!open()) return;
       display(T.preflightTitle,T.preflightNote);

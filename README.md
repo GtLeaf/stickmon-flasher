@@ -7,8 +7,8 @@
 ## 本地运行
 
 ```bash
-npm install
-ADMIN_PASSWORD=你的口令 npm run dev
+pnpm install --frozen-lockfile
+ADMIN_PASSWORD=你的口令 pnpm run dev
 # 打开 http://localhost:7100 （主页）  http://localhost:7100/admin （管理）
 ```
 
@@ -36,8 +36,8 @@ pio run -t buildfs         # 产出 littlefs.bin
 要求：Node.js ≥ 22.5（用到内置 `node:sqlite`），一个域名 + HTTPS（WebSerial 强制）。
 
 ```bash
-npm install
-ADMIN_PASSWORD=你的口令 PORT=7100 TRUST_PROXY=1 NODE_ENV=production npm start
+pnpm install --frozen-lockfile
+ADMIN_PASSWORD=你的口令 PORT=7100 TRUST_PROXY=1 NODE_ENV=production pnpm start
 ```
 
 Caddy 反代（自动 HTTPS）：

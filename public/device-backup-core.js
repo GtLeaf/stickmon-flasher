@@ -6,6 +6,15 @@
 })(typeof globalThis === 'object' ? globalThis : this, function() {
   const FORMAT = 'stickmon-device-backup';
   const DEVICE = 'waveshare-amoled-1-8-v2';
+  // 管理端历史 slug 不改变备份文件中的规范设备标识。
+  function deviceSlugs(configuredSlug) {
+    return [...new Set([configuredSlug, DEVICE, 'waves-amoled-1.8'].filter(Boolean))];
+  }
+  function supportsCombo(combo, configuredSlug) {
+    if (combo?.game?.slug !== 'stickmon') return false;
+    if (typeof combo.capabilities?.deviceBackup === 'boolean') return combo.capabilities.deviceBackup;
+    return deviceSlugs(configuredSlug).includes(combo.device?.slug);
+  }
   const TABLE_OFFSET = 0x8000, TABLE_SIZE = 0x1000, NVS_SIZE = 0x6000;
   const MAX_FILE_SIZE = 128 * 1024;
   function requireThat(ok, message) { if (!ok) throw new Error(message); }
@@ -132,5 +141,5 @@
     const readback = await driver.read(backup.nvs.offset, backup.nvs.size);
     requireThat(equal(backup.data, readback), '恢复后的内容校验失败。请保留备份文件，保持设备连接并重新恢复。');
   }
-  return {DEVICE,FORMAT,TABLE_OFFSET,TABLE_SIZE,MAX_FILE_SIZE,canonical,sha256,equal,parseTable,checkNvs,checkIdentity,encode,decode,capture,prepareRestore,restore};
+  return {DEVICE,deviceSlugs,supportsCombo,FORMAT,TABLE_OFFSET,TABLE_SIZE,MAX_FILE_SIZE,canonical,sha256,equal,parseTable,checkNvs,checkIdentity,encode,decode,capture,prepareRestore,restore};
 });

@@ -20,9 +20,9 @@ function signed(changes = {}) {
   const payload = Buffer.from(JSON.stringify({ ...baseMeta, ...changes }));
   return { payload: payload.toString('base64'), signature: crypto.sign('sha256', payload, pair.privateKey).toString('base64') };
 }
-function seed(db, dir) {
+function seed(db, dir, deviceSlug = 'waveshare-amoled-1-8-v2') {
   store.insertGame(db, { id: 'game', slug: 'stickmon', name: 'StickMon' });
-  store.insertDevice(db, { id: 'device', slug: 'waveshare-amoled-1-8-v2', name: 'V2', flashMb: 16,
+  store.insertDevice(db, { id: 'device', slug: deviceSlug, name: 'V2', flashMb: 16,
     offsets: { bootloader: 0, partitions: 0x8000, boot_app0: 0xf000, firmware: 0x20000, littlefs: 0x620000 } });
   store.upsertCombo(db, { gameId: 'game', deviceId: 'device' });
   store.insertFirmware(db, { id: 'fw', name: 'V2 Lite', version: '0.2.0', notes: '', image: null, gameId: 'game', deviceId: 'device',
@@ -32,9 +32,9 @@ function seed(db, dir) {
   fs.mkdirSync(path.join(dir, 'firmware/fw'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'firmware/fw/firmware.bin'), bytes);
 }
-async function fixture(t, storage) {
+async function fixture(t, storage, deviceSlug) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stickmon-ota-test-'));
-  const dbPath = path.join(dir, 'test.db'), db = store.initDb(dbPath); seed(db, dir);
+  const dbPath = path.join(dir, 'test.db'), db = store.initDb(dbPath); seed(db, dir, deviceSlug);
   for (const name of ['images', 'slides', 'ads', 'tmp']) fs.mkdirSync(path.join(dir, name));
   db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('session', 1, Date.now() + 60000);
   const ctx = { db, dataDir: dir, dbPath, storage, otaPublicKey: pair.publicKey, partitionsCsv: path.join(dir, 'partitions.csv'), buildDir: dir };
@@ -55,8 +55,48 @@ test('ECDSA 验证拒绝篡改、错误公钥与不支持的目标', () => {
   const tampered = signed(); tampered.payload = Buffer.from(JSON.stringify({ ...baseMeta, build: 999 })).toString('base64');
   assert.throws(() => decodeRelease(tampered, pair.publicKey), /签名/);
   assert.throws(() => decodeRelease(signed()), /签名/);
-  for (const changes of [{ target: 'waveshare-v1' }, { flavor: 'stick' }, { size: 0x300001 }, { saveSchema: 3 }, { layout: 'wrong' }, { build: 1.5 }, { debug: true }])
+  for (const changes of [{ target: 'waveshare-v1' }, { flavor: 'stick' }, { size: 0x300001 }, { saveSchema: 0 }, { layout: 'wrong' }, { build: 1.5 }, { debug: true }])
     assert.throws(() => decodeRelease(signed(changes), pair.publicKey));
+});
+test('签名清单兼容旧格式、当前格式与显式迁移范围，拒绝无效范围', () => {
+  for (const changes of [
+    {}, { saveSchema: 3, saveVersion: 5 },
+    { saveSchema: 3, saveVersion: 5, minSaveSchema: 1, minSaveVersion: 1 },
+    { saveSchema: 4, saveVersion: 6, minSaveSchema: 2, minSaveVersion: 4 },
+  ]) assert.equal(decodeRelease(signed(changes), pair.publicKey).saveSchema, changes.saveSchema || 2);
+  for (const changes of [
+    { saveSchema: 65536 }, { saveVersion: 0 }, { saveVersion: '5' },
+    { minSaveSchema: 1 }, { minSaveVersion: 1 },
+    { minSaveSchema: 3, minSaveVersion: 1 }, { minSaveSchema: 1, minSaveVersion: 5 },
+    { minSaveSchema: 0, minSaveVersion: 1 }, { minSaveSchema: 1.5, minSaveVersion: 1 },
+    { minSaveSchema: null, minSaveVersion: null },
+  ]) assert.throws(() => decodeRelease(signed(changes), pair.publicKey));
+});
+test('旧设备 slug 可发布新版 OTA，备份能力随组合下发，协议 target 仍独立', async t => {
+  const { api } = await fixture(t, undefined, 'waves-amoled-1.8');
+  const envelope = signed({ saveSchema: 3, saveVersion: 5, minSaveSchema: 1, minSaveVersion: 1 });
+  const release = await api('/api/admin/ota/releases', 'POST', { firmwareId: 'fw', envelope });
+  assert.equal(release.status, 200);
+  const info = await (await api('/api/admin/ota')).json();
+  assert.equal(info.deviceSlug, 'waves-amoled-1.8');
+  const combo = await (await api('/api/combos/stickmon/waves-amoled-1.8')).json();
+  assert.equal(combo.device.slug, 'waves-amoled-1.8');
+  assert.equal(combo.capabilities.deviceBackup, true);
+  for (const query of ['', '?target=waves-amoled-1.8&flavor=lite']) {
+    assert.equal((await api('/api/ota/v1/latest' + query)).status, 400);
+  }
+  const empty = await api('/api/ota/v1/latest?target=waveshare-amoled-1.8-v2&flavor=lite');
+  assert.equal(empty.status, 200);
+  assert.deepEqual(await empty.json(), { noUpdate: true });
+});
+test('配置自定义设备 slug 后 OTA 与备份能力一致', async t => {
+  const previous = process.env.OTA_DEVICE_SLUG;
+  process.env.OTA_DEVICE_SLUG = 'custom-v2';
+  t.after(() => { if (previous === undefined) delete process.env.OTA_DEVICE_SLUG; else process.env.OTA_DEVICE_SLUG = previous; });
+  const { api } = await fixture(t, undefined, 'custom-v2');
+  assert.equal((await api('/api/admin/ota/releases', 'POST', { firmwareId: 'fw', envelope: signed() })).status, 200);
+  const combo = await (await api('/api/combos/stickmon/custom-v2')).json();
+  assert.equal(require('../public/device-backup-core').supportsCombo(combo), true);
 });
 test('发布与通道隔离、下载一致性、撤回及禁删', async t => {
   process.env.OTA_PUBLIC_BASE_URL = 'https://updates.example.test';

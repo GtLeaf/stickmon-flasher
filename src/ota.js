@@ -1,7 +1,7 @@
 'use strict';
 /** 微雪 V2 应用 OTA：离线签名发布、独立 stable/beta 指针与直达对象存储下载。
  * OTA_PUBLIC_BASE_URL：本机文件模式对外 HTTPS 地址；不信任请求 Host。
- * OTA_DEVICE_SLUG：管理端微雪 V2 设备 slug，默认 waveshare-amoled-1-8-v2。
+ * OTA_DEVICE_SLUG：额外的管理端 V2 设备 slug；规范名及历史名自动兼容。
  * 私钥只留在固件构建机，服务器仅持有公钥。
  */
 const fs = require('node:fs');
@@ -9,11 +9,20 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const store = require('./db');
 const { consumeBytes } = require('./ratelimit');
+const { deviceSlugs, supportsCombo } = require('../public/device-backup-core');
 const PUBLIC_KEY = fs.readFileSync(path.join(__dirname, '../config/ota-public-key.pem'));
 const TARGET = 'waveshare-amoled-1.8-v2';
 const LAYOUT = 'waveshare-v2-16m-v1';
-const DEVICE_SLUG = process.env.OTA_DEVICE_SLUG || 'waveshare-amoled-1-8-v2';
 const HEX = /^[0-9a-f]{64}$/;
+
+function validSaveCompatibility(meta) {
+  const version = value => Number.isInteger(value) && value > 0 && value <= 0xffff;
+  if (!version(meta.saveSchema) || !version(meta.saveVersion)) return false;
+  // 旧签名清单未声明读取范围，设备继续按同格式更新处理。
+  if (meta.minSaveSchema === undefined && meta.minSaveVersion === undefined) return true;
+  return version(meta.minSaveSchema) && version(meta.minSaveVersion) &&
+    meta.minSaveSchema <= meta.saveSchema && meta.minSaveVersion <= meta.saveVersion;
+}
 
 function decodeRelease(envelope, key = PUBLIC_KEY) {
   if (!envelope || typeof envelope.payload !== 'string' || typeof envelope.signature !== 'string' ||
@@ -23,7 +32,7 @@ function decodeRelease(envelope, key = PUBLIC_KEY) {
       !crypto.verify('sha256', payload, key, signature)) throw new Error('发布签名无效');
   const meta = JSON.parse(payload.toString('utf8'));
   if (meta.debug !== false || meta.schema !== 1 || meta.target !== TARGET || !['lite', 'claw'].includes(meta.flavor) ||
-      meta.layout !== LAYOUT || meta.saveSchema !== 2 || meta.saveVersion !== 4 ||
+      meta.layout !== LAYOUT || !validSaveCompatibility(meta) ||
       !Number.isSafeInteger(meta.build) || meta.build <= 0 || meta.build > 0xffffffff ||
       !Number.isInteger(meta.size) || meta.size <= 0 || meta.size > 0x300000 ||
       !HEX.test(meta.sha256) || !HEX.test(meta.resourceSha256) ||
@@ -37,7 +46,7 @@ function validateFirmware(db, id, meta) {
   const app = fw.files.find(f => f.key === 'firmware');
   const resources = fw.files.find(f => f.key === 'littlefs');
   const ota = fw.files.find(f => f.key === 'boot_app0');
-  if (game?.slug !== 'stickmon' || device?.slug !== DEVICE_SLUG || device.flashMb !== 16 ||
+  if (!supportsCombo({ game, device }, process.env.OTA_DEVICE_SLUG) || device.flashMb !== 16 ||
       app?.offset !== 0x20000 || resources?.offset !== 0x620000 || ota?.offset !== 0xf000 ||
       app.size !== meta.size || app.sha256 !== meta.sha256) throw new Error('签名文件与微雪 V2 上传固件不匹配');
   return fw;
@@ -111,7 +120,9 @@ function registerOtaRoutes(app, ctx, guards) {
   app.get('/api/admin/ota', requireAdmin, (req, res) => {
     const releases = db.prepare('SELECT * FROM ota_releases ORDER BY created_at DESC').all()
       .map(r => ({ id: r.id, firmwareId: r.firmware_id, createdAt: r.created_at, ...decode(JSON.parse(r.envelope)) }));
-    res.json({ releases, channels: db.prepare('SELECT * FROM ota_channels').all(), target: TARGET, deviceSlug: DEVICE_SLUG });
+    const slugs = deviceSlugs(process.env.OTA_DEVICE_SLUG);
+    res.json({ releases, channels: db.prepare('SELECT * FROM ota_channels').all(), target: TARGET,
+      deviceSlug: slugs.find(slug => store.getDeviceBySlug(db, slug)) || slugs[0], deviceSlugs: slugs });
   });
   app.post('/api/admin/ota/releases', requireAdmin, (req, res) => mutate(req, res, async () => {
     let id;

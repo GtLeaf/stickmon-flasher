@@ -51,6 +51,29 @@ test('bundled V2 registration preserves device settings and administrator disabl
   assert.equal(store.getSimulator(db,'g','d').enabled,false);
   assert.equal(store.getDevice(db,'d').offsets.firmware,131072);
 });
+test('legacy and configured V2 slugs register without renaming devices or reviving disabled entries', t => {
+  const root = fixture(t), db = store.initDb(':memory:');
+  const previous = process.env.OTA_DEVICE_SLUG;
+  process.env.OTA_DEVICE_SLUG = 'custom-v2';
+  t.after(() => {
+    db.close();
+    if (previous === undefined) delete process.env.OTA_DEVICE_SLUG; else process.env.OTA_DEVICE_SLUG = previous;
+  });
+  bundle(root, AMOLED_DIR);
+  store.insertGame(db, { id: 'g', slug: 'stickmon', name: 'StickMon' });
+  for (const slug of ['waves-amoled-1.8', 'custom-v2']) {
+    store.insertDevice(db, { id: slug, slug, name: 'V2', offsets: {} });
+    store.upsertCombo(db, { gameId: 'g', deviceId: slug });
+  }
+  assert.equal(registerBundledSimulators(db, root), true);
+  for (const slug of ['waves-amoled-1.8', 'custom-v2']) {
+    assert.equal(store.getDevice(db, slug).slug, slug);
+    assert.equal(store.getSimulator(db, 'g', slug).dir, AMOLED_DIR);
+    store.setSimulatorEnabled(db, 'g', slug, false);
+  }
+  assert.equal(registerBundledSimulators(db, root), false);
+  assert.equal(store.getSimulator(db, 'g', 'waves-amoled-1.8').enabled, false);
+});
 test('hash publication rewrites inert loader and retains assets referenced by old entries', t => {
   const root=fixture(t);bundle(root);
   fs.writeFileSync(path.join(root,'index.html'),'<script>var SIM_ASSETS = {}; var Module = {locateFile: function(path) { return path; },};</script><script type="application/x-stickmon" data-src="stickmon.js"></script>');

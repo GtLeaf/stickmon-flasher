@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const store = require('./db');
+const { deviceSlugs } = require('../public/device-backup-core');
 
 const SIM_ROOT = path.join(__dirname, '..', 'public', 'sim');
 const AMOLED_DIR = 'stickmon/waveshare-amoled-1-8-v2';
@@ -39,14 +40,17 @@ function inspectSimulator(dir, root = SIM_ROOT) {
 
 function registerBundledSimulators(db, root = SIM_ROOT) {
   const game = store.getGameBySlug(db, 'stickmon');
-  const device = store.getDeviceBySlug(db, process.env.OTA_DEVICE_SLUG || 'waveshare-amoled-1-8-v2');
-  if (!game || !device || !store.getCombo(db, game.id, device.id) ||
-      !inspectSimulator(AMOLED_DIR, root).available) return false;
-  const existing = store.getSimulator(db, game.id, device.id);
-  // Never undo an administrator's disabled/custom simulator configuration.
-  if (existing) return false;
-  store.upsertSimulator(db, {gameId:game.id,deviceId:device.id,dir:AMOLED_DIR,version:'amoled-v2-web-1',enabled:true});
-  return true;
+  if (!game || !inspectSimulator(AMOLED_DIR, root).available) return false;
+  let registered = false;
+  for (const slug of deviceSlugs(process.env.OTA_DEVICE_SLUG)) {
+    const device = store.getDeviceBySlug(db, slug);
+    if (!device || !store.getCombo(db, game.id, device.id)) continue;
+    // 不覆盖管理员禁用或自定义的模拟器配置。
+    if (store.getSimulator(db, game.id, device.id)) continue;
+    store.upsertSimulator(db, {gameId:game.id,deviceId:device.id,dir:AMOLED_DIR,version:'amoled-v2-web-1',enabled:true});
+    registered = true;
+  }
+  return registered;
 }
 
 module.exports = { SIM_ROOT, AMOLED_DIR, inspectSimulator, registerBundledSimulators };

@@ -4,6 +4,16 @@ const assert = require('node:assert/strict');
 const C = require('../public/device-backup-core');
 const F = require('./helpers/device-backup-fixtures');
 
+test('新旧 V2 slug 共用备份入口，自定义设备使用服务端能力，其他设备隐藏', () => {
+  const combo = slug => ({ game: { slug: 'stickmon' }, device: { slug } });
+  for (const slug of [C.DEVICE, 'waves-amoled-1.8']) assert.equal(C.supportsCombo(combo(slug)), true);
+  for (const slug of ['sticks3', 'waveshare-amoled-1-8-v1', 'unknown']) assert.equal(C.supportsCombo(combo(slug)), false);
+  assert.equal(C.supportsCombo({ ...combo('custom-v2'), capabilities: { deviceBackup: true } }), true);
+  assert.equal(C.supportsCombo({ ...combo(C.DEVICE), capabilities: { deviceBackup: false } }), false);
+  assert.equal(C.supportsCombo({ ...combo(C.DEVICE), game: { slug: 'another-game' } }), false);
+  assert.equal(C.supportsCombo(null), false);
+});
+
 test('实体备份完整往返，包含设备、实际分区表与完整 NVS',async()=>{
   const device=F.device(), file=await C.capture(device,F.md5);
   const result=await C.decode(JSON.stringify(file),F.md5);

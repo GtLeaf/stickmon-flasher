@@ -97,7 +97,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 
 ## 实体设备存档备份
 
-- 第一版只为 `stickmon` × `waveshare-amoled-1-8-v2` 显示入口，位于刷机步骤与固件列表之间；独立于模拟器存档。完整操作与实机验收见 `设备存档备份说明.md`。
+- 第一版只为 StickMon × 微雪 V2 显示入口，支持规范 slug `waveshare-amoled-1-8-v2`、历史 `waves-amoled-1.8` 和 `OTA_DEVICE_SLUG`；组合详情 `capabilities.deviceBackup` 将服务端识别结果传给浏览器。备份文件仍写规范设备标识，与模拟器存档独立。完整操作与实机验收见 `设备存档备份说明.md`。
 - `public/device-backup-core.js` 校验文件、芯片身份、分区及恢复回读；`device-backup-driver.js` 使用本站托管固定版 esptool-js；`device-backup.js` 管理弹窗/本地下载/串口互斥，文案在 `flasher-i18n.js` 的 `backup`。
 - 仅支持 16MB ESP32-S3、未加密 NVS（0x9000/0x6000）与同设备恢复。设备校验通过后「确认恢复」直接可用，保存恢复前备份为可选操作；禁止全片擦除或写回分区表，写后必须回读比对。备份可能包含凭据，绝不上传或写入日志、埋点。
 - `public/vendor/` 包含 esptool-js 0.7.0、spark-md5 3.0.2 及许可；`pnpm run vendor:backup` 从固定版本开发依赖复制，无部署构建步骤。升级依赖须复核 RAM stub 读回 MD5 帧、重启和写入边界。
