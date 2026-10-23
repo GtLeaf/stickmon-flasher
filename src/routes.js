@@ -10,8 +10,9 @@ const online = require('./online');
 const analytics = require('./analytics');
 const { inspectSimulator, registerBundledSimulators } = require('./simulators');
 const { consumeBytes, DAILY_BYTE_CAP } = require('./ratelimit');
-const { supportsCombo, deviceSlugs, parseTable } = require('../public/device-backup-core');
+const { supportsCombo, deviceSlugs } = require('../public/device-backup-core');
 const { RELEASE_STATUSES, isAdmin, tokenHash, mayReadFirmware, localAccessQuery } = require('./release-access');
+const { V2_OFFSETS, parseUsbTable, resolveUsbFiles, readFirmwarePartition, validateV2OtaTable } = require('./firmware-layout');
 
 // 默认 Stick 布局；boot_app0 是 otadata 镜像，位置取决于分区表。
 const DEFAULT_OFFSETS = {
@@ -22,21 +23,7 @@ const DEFAULT_OFFSETS = {
   littlefs: 0x450000,
 };
 const BIN_KEYS = Object.keys(DEFAULT_OFFSETS);
-const V2_OFFSETS = { bootloader: 0, partitions: 0x8000, boot_app0: 0xf000,
-  firmware: 0x20000, littlefs: 0x620000 };
-const V2_MAX_SIZES = { bootloader: 0x8000, partitions: 0x1000, boot_app0: 0x2000,
-  firmware: 0x300000, littlefs: 0x400000 };
 const isV2Device = device => deviceSlugs(process.env.OTA_DEVICE_SLUG).includes(device?.slug);
-
-function v2FilesError(files) {
-  for (const file of files) {
-    if (!Object.hasOwn(V2_OFFSETS, file.key) || file.offset !== V2_OFFSETS[file.key] || !Number.isInteger(file.size) ||
-        file.size <= 0 || file.size > V2_MAX_SIZES[file.key]) {
-      return '微雪 V2 固件偏移或大小不符合分区布局，请按正确模板重新上传完整构建包（boot_app0 必须为 0xf000）。';
-    }
-  }
-  return null;
-}
 const MAX_BIN_SIZE = 20 * 1024 * 1024;
 const MAX_IMG_SIZE = 5 * 1024 * 1024;
 
@@ -69,6 +56,14 @@ function loadOffsetsFromCsv(csvPath, base = DEFAULT_OFFSETS) {
     }
   } catch { /* csv 不存在或不可读，用默认偏移 */ }
   return offsets;
+}
+
+/** 无上传表时使用设备默认模板；表内未记录的 bootloader/partitions 也使用此配置。 */
+function defaultOffsetsFor(ctx, device) {
+  const base = isV2Device(device) ? V2_OFFSETS : { ...DEFAULT_OFFSETS,
+    bootloader: ['ESP32', 'ESP32-S2'].includes(device?.chipFamily) ? 0x1000 : 0 };
+  return device?.offsets && Object.keys(device.offsets).length
+    ? { ...base, ...device.offsets } : loadOffsetsFromCsv(ctx.partitionsCsv, base);
 }
 
 /**
@@ -113,24 +108,6 @@ function offsetsFromPartitionBin(buf) {
   if (fsEntry) out.littlefs = fsEntry.offset;
   if (otaEntry) out.boot_app0 = otaEntry.offset;
   return out;
-}
-
-function validateV2PartitionTable(bytes) {
-  // 复用备份侧的 MD5、NVS 边界和分区重叠校验。
-  // IDF 构建文件为 0xc00 字节，设备读回则是完整 0x1000 字节扇区。
-  if (![0xc00, 0x1000].includes(bytes.length)) throw new Error('分区表文件长度错误');
-  const sector = new Uint8Array(0x1000).fill(255);
-  sector.set(bytes);
-  parseTable(sector, data => crypto.createHash('md5').update(data).digest('hex'));
-  const entries = parsePartitionTable(bytes);
-  for (const [type, subtype, offset, size] of [
-    [1, 0, 0xf000, 0x2000], [0, 0x10, 0x20000, 0x300000],
-    [0, 0x11, 0x320000, 0x300000], [1, 0x82, 0x620000, 0x400000],
-  ]) {
-    if (!entries.some(e => e.type === type && e.subtype === subtype && e.offset === offset && e.size === size)) {
-      throw new Error('需要包含正确 otadata、双应用槽和资源分区的微雪 V2 分区表');
-    }
-  }
 }
 
 const IMAGE_TYPES = {
@@ -342,63 +319,96 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   });
 
   /** esp-web-tools manifest（浏览器刷机入口，一次刷机拉取一次 → 记一次下载量） */
-  app.get('/api/firmwares/:id/manifest.json', heavyGuard, downloadLimiter, async (req, res) => {
-    const fw = store.getFirmware(db, req.params.id);
-    if (!mayReadFirmware(db, req, fw)) return res.status(404).json({ error: 'not found' });
-    res.set('Cache-Control', 'no-store');
-    const fwDevice = fw.deviceId ? store.getDevice(db, fw.deviceId) : null;
-    const fwGame = fw.gameId ? store.getGame(db, fw.gameId) : null;
-    if (supportsCombo({ game: fwGame, device: fwDevice }, process.env.OTA_DEVICE_SLUG)) {
-      const error = v2FilesError(fw.files);
-      if (error) return res.status(409).json({ error });
-    }
-    store.bumpDownloads(db, fw.id, 1);
-    maybeBackup(ctx);
+  app.get('/api/firmwares/:id/manifest.json', heavyGuard, downloadLimiter, async (req, res, next) => {
+    try {
+      const fw = store.getFirmware(db, req.params.id);
+      if (!mayReadFirmware(db, req, fw)) return res.status(404).json({ error: 'not found' });
+      res.set('Cache-Control', 'no-store');
+      if (ctx.releaseWriting) return res.status(503).json({ error: '固件发布正在保存，请稍后重试' });
+      const fwDevice = fw.deviceId ? store.getDevice(db, fw.deviceId) : null;
+      const fwGame = fw.gameId ? store.getGame(db, fw.gameId) : null;
+      let files = fw.files;
+      if (supportsCombo({ game: fwGame, device: fwDevice }, process.env.OTA_DEVICE_SLUG)) {
+        if (fwDevice.chipFamily !== 'ESP32-S3' || fwDevice.flashMb !== 16) {
+          return res.status(409).json({ error: '微雪 V2 必须配置为 ESP32-S3、16 MB' });
+        }
+      }
+      if (fw.files.some(file => file.key === 'partitions')) {
+        const offsets = defaultOffsetsFor(ctx, fwDevice || { chipFamily: fw.chip });
+        const bytes = await readFirmwarePartition(ctx, fw);
+        files = resolveUsbFiles(fw.files, parseUsbTable(bytes, fwDevice?.flashMb, offsets.partitions), offsets);
+      }
+      // 未上传表的版本保留上传时按默认模板保存的地址，不受后续设备模板修改影响。
+      // 文件读取及签名 URL 生成都有异步等待，完成后重新检查撤回、令牌及发布事务。
+      function stillReadable() {
+        if (ctx.releaseWriting) { res.status(503).json({ error: '固件发布正在保存，请稍后重试' }); return false; }
+        const current = store.getFirmware(db, fw.id);
+        if (!mayReadFirmware(db, req, current)) { res.status(404).json({ error: 'not found' }); return false; }
+        if (current.releaseStatus !== fw.releaseStatus || current.updatedAt !== fw.updatedAt ||
+            JSON.stringify(current.files) !== JSON.stringify(fw.files)) {
+          res.status(409).json({ error: '固件记录已更新，请重新开始刷机' }); return false;
+        }
+        return true;
+      }
+      if (!stillReadable()) return;
+      const flashFiles = files.filter(f => f.offset !== null);
 
-    let parts;
-    if (storage && fw.releaseStatus === 'published') {
-      // 对象存储模式：生成预签名 URL
-      const partPromises = fw.files.map(async (f) => {
-        const url = await storage.getFirmwareBinUrl(f.storageKey || `firmwares/${fw.id}/${f.file}`);
-        return { path: url, offset: f.offset };
+      let parts;
+      if (storage && fw.releaseStatus === 'published') {
+        // 对象存储模式：生成预签名 URL
+        const partPromises = flashFiles.map(async (f) => {
+          const url = await storage.getFirmwareBinUrl(f.storageKey || `firmwares/${fw.id}/${f.file}`);
+          return { path: url, offset: f.offset };
+        });
+        parts = await Promise.all(partPromises);
+      } else {
+        // 本地模式
+        parts = flashFiles.map((f) => ({
+          path: `/files/${fw.id}/${encodeURIComponent(f.file)}${localAccessQuery(req)}`,
+          offset: f.offset,
+        }));
+      }
+
+      if (!stillReadable()) return;
+      if (JSON.stringify(files) !== JSON.stringify(fw.files)) {
+        // 全包通过自身布局校验后，才纠正历史模板造成的地址；保留文件、哈希及发布状态。
+        db.prepare('UPDATE firmwares SET files=? WHERE id=?').run(JSON.stringify(files), fw.id);
+      }
+      store.bumpDownloads(db, fw.id, 1);
+      maybeBackup(ctx);
+
+      const requestId = crypto.randomUUID();
+      res.setHeader('X-Analytics-Request-Id', requestId);
+      analytics.recordServerEvent('manifest_requested', {
+        firmware_id: fw.id,
+        firmware_version: fw.version,
+        http_status: 200,
+        request_id: requestId,
       });
-      parts = await Promise.all(partPromises);
-    } else {
-      // 本地模式
-      parts = fw.files.map((f) => ({
-        path: `/files/${fw.id}/${encodeURIComponent(f.file)}${localAccessQuery(req)}`,
-        offset: f.offset,
-      }));
+      // chipFamily 以固件所属设备的配置为准；历史数据（无 device_id）回退到固件行的 chip 字段
+      // 刷机链路排查日志：每次 esp-web-tools 拉取 manifest 都记录（app.log 可查）
+      console.log('[manifest] fw=%s "%s" v%s device=%s chip=%s parts=%d offsets=[%s] storage=%s',
+        fw.id, fw.name, fw.version,
+        fwDevice ? fwDevice.slug : '(未挂设备)',
+        (fwDevice && fwDevice.chipFamily) || fw.chip,
+        parts.length,
+        parts.map((p) => p.offset).join(','),
+        storage ? 'presigned' : 'local');
+      res.json({
+        name: fw.name,
+        version: fw.version,
+        new_install_prompt_erase: false,
+        // StickMon 不支持 Improv Wi-Fi 配网，跳过探测可避免安装确认与串口关闭产生竞态。
+        new_install_improv_wait_time: 0,
+        builds: [{
+          chipFamily: (fwDevice && fwDevice.chipFamily) || fw.chip,
+          parts,
+        }],
+      });
+    } catch (error) {
+      if (error.status) return res.status(error.status).json({ error: error.message });
+      next(error);
     }
-
-    const requestId = crypto.randomUUID();
-    res.setHeader('X-Analytics-Request-Id', requestId);
-    analytics.recordServerEvent('manifest_requested', {
-      firmware_id: fw.id,
-      firmware_version: fw.version,
-      http_status: 200,
-      request_id: requestId,
-    });
-    // chipFamily 以固件所属设备的配置为准；历史数据（无 device_id）回退到固件行的 chip 字段
-    // 刷机链路排查日志：每次 esp-web-tools 拉取 manifest 都记录（app.log 可查）
-    console.log('[manifest] fw=%s "%s" v%s device=%s chip=%s parts=%d offsets=[%s] storage=%s',
-      fw.id, fw.name, fw.version,
-      fwDevice ? fwDevice.slug : '(未挂设备)',
-      (fwDevice && fwDevice.chipFamily) || fw.chip,
-      parts.length,
-      parts.map((p) => p.offset).join(','),
-      storage ? 'presigned' : 'local');
-    res.json({
-      name: fw.name,
-      version: fw.version,
-      new_install_prompt_erase: false,
-      // StickMon 不支持 Improv Wi-Fi 配网，跳过探测可避免安装确认与串口关闭产生竞态。
-      new_install_improv_wait_time: 0,
-      builds: [{
-        chipFamily: (fwDevice && fwDevice.chipFamily) || fw.chip,
-        parts,
-      }],
-    });
   });
 
   /** bin 文件下载（频控 + 每日流量配额）—— 仅本地模式使用，对象存储模式走预签名 URL */
@@ -1191,32 +1201,24 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
 
       const id = crypto.randomUUID();
       // 上传包的真实分区表优先；缺少时沿用设备模板，避免被其他设备的全局 CSV 覆盖。
-      const offsets = device.offsets && Object.keys(device.offsets).length
-        ? { ...DEFAULT_OFFSETS, ...device.offsets }
-        : loadOffsetsFromCsv(ctx.partitionsCsv, DEFAULT_OFFSETS);
-      let binOffsets = {};
+      const effectiveOffsets = defaultOffsetsFor(ctx, device);
+      let currentV2Layout = false;
       const partArr = req.files.partitions;
       if (partArr && partArr.length) {
         try {
           const bytes = fs.readFileSync(partArr[0].path);
-          if (v2) validateV2PartitionTable(bytes);
-          binOffsets = offsetsFromPartitionBin(bytes);
-          if (Object.keys(binOffsets).length) {
-            console.log('[upload] partitions.bin 解析命中: %s',
-              Object.entries(binOffsets).map(([k, v]) => `${k}=0x${v.toString(16)}`).join(' '));
-          } else {
-            console.warn('[upload] partitions.bin 无法解析，回退模板/CSV 偏移');
+          const entries = parseUsbTable(bytes, device.flashMb, effectiveOffsets.partitions);
+          const resolved = resolveUsbFiles(BIN_KEYS.filter(key => req.files[key]?.length)
+            .map(key => ({ key, size: req.files[key][0].size })), entries, effectiveOffsets);
+          for (const file of resolved) effectiveOffsets[file.key] = file.offset;
+          if (v2) {
+            try { validateV2OtaTable(bytes); currentV2Layout = true; } catch { /* 历史 USB 布局不改变当前 OTA 模板 */ }
           }
+          console.log('[upload] partitions.bin 解析命中: %s',
+            resolved.filter(file => file.offset !== null).map(file => `${file.key}=0x${file.offset.toString(16)}`).join(' '));
         } catch (error) {
-          if (v2) return res.status(400).json({ error: `微雪 V2 分区表无效：${error.message}` });
-          console.warn('[upload] partitions.bin 读取失败，回退模板/CSV 偏移');
+          return res.status(400).json({ error: `上传分区表或镜像无效：${error.message}` });
         }
-      }
-      const effectiveOffsets = { ...offsets, ...binOffsets };
-      if (v2) {
-        const error = v2FilesError(BIN_KEYS.filter(key => req.files[key]?.length)
-          .map(key => ({ key, offset: effectiveOffsets[key], size: req.files[key][0].size })));
-        if (error) return res.status(400).json({ error });
       }
       const files = [];
       for (const key of BIN_KEYS) {
@@ -1280,7 +1282,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
           gameId, deviceId, releaseStatus, createdAt: now, updatedAt: now,
         });
         // 只有真实分区表已通过验证，才同步修正已有 V2 设备模板。
-        if (v2 && partArr?.length && BIN_KEYS.some(key => device.offsets[key] !== V2_OFFSETS[key])) {
+        if (v2 && currentV2Layout && BIN_KEYS.some(key => device.offsets?.[key] !== V2_OFFSETS[key])) {
           db.prepare('UPDATE devices SET offsets_json=?, updated_at=? WHERE id=?')
             .run(JSON.stringify(V2_OFFSETS), now, device.id);
         }

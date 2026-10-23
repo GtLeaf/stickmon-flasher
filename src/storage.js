@@ -82,6 +82,11 @@ async function getFirmwareBinUrl(relKey, expireSeconds = PRESIGN_TTL) {
   return storage.generatePresignedUrl({ key: withPrefix(relKey), expireTime: expireSeconds });
 }
 
+/** 仅供服务端校验原始分区表；固件大文件仍通过预签名 URL 直接下载。 */
+async function readFirmwarePartition(relKey) {
+  return getStorage().readFile({ fileKey: withPrefix(relKey) });
+}
+
 /** 获取固件封面图的预签名 URL */
 async function getFirmwareImageUrl(relKey, expireSeconds = PRESIGN_TTL) {
   const storage = getStorage();
@@ -368,7 +373,7 @@ module.exports = {
   PRESIGN_TTL,
   // firmware
   uploadFirmwareBin, uploadFirmwareImage,
-  getFirmwareBinUrl, getFirmwareImageUrl,
+  getFirmwareBinUrl, getFirmwareImageUrl, readFirmwarePartition,
   deleteFirmwareFiles,
   // slides
   uploadSlide, getSlideUrl, deleteSlide,

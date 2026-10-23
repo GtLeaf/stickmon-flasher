@@ -11,6 +11,8 @@ const { decodeRelease, registerOtaRoutes } = require('../src/ota');
 const { requireAdmin } = require('../src/auth');
 const { registerRoutes } = require('../src/routes');
 const { restoreContentFromBackup } = require('../src/restore');
+const { table } = require('./helpers/device-backup-fixtures');
+const partitions = Buffer.from(table());
 const pair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 const bytes = Buffer.from([0xe9, ...new Array(2047).fill(42)]);
 const baseMeta = { debug: false, schema: 1, target: 'waveshare-amoled-1.8-v2', flavor: 'lite',
@@ -28,11 +30,15 @@ function seed(db, dir, deviceSlug = 'waveshare-amoled-1-8-v2') {
   store.insertFirmware(db, { id: 'fw', name: 'V2 Lite', version: '0.2.0', notes: '', image: null, gameId: 'game', deviceId: 'device',
     files: [{ key: 'firmware', file: 'firmware.bin', offset: 0x20000, size: bytes.length, sha256: baseMeta.sha256, storageKey: 'object/app' },
       { key: 'littlefs', file: 'littlefs.bin', offset: 0x620000, size: 1, sha256: 'a'.repeat(64) },
-      { key: 'boot_app0', file: 'boot_app0.bin', offset: 0xf000, size: 1, sha256: 'b'.repeat(64) }], createdAt: 1, updatedAt: 1 });
+      { key: 'boot_app0', file: 'boot_app0.bin', offset: 0xf000, size: 1, sha256: 'b'.repeat(64) },
+      { key: 'partitions', file: 'partitions.bin', offset: 0x8000, size: partitions.length,
+        sha256: crypto.createHash('sha256').update(partitions).digest('hex'), storageKey: 'object/partitions' }], createdAt: 1, updatedAt: 1 });
   fs.mkdirSync(path.join(dir, 'firmware/fw'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'firmware/fw/firmware.bin'), bytes);
+  fs.writeFileSync(path.join(dir, 'firmware/fw/partitions.bin'), partitions);
 }
 async function fixture(t, storage, deviceSlug) {
+  if (storage && !storage.readFirmwarePartition) storage.readFirmwarePartition = async () => partitions;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stickmon-ota-test-'));
   const dbPath = path.join(dir, 'test.db'), db = store.initDb(dbPath); seed(db, dir, deviceSlug);
   for (const name of ['images', 'slides', 'ads', 'tmp']) fs.mkdirSync(path.join(dir, name));
@@ -210,4 +216,28 @@ test('联合正式发布备份失败还原固件状态、通道与最高 build',
   assert.equal(db.prepare("SELECT release_id FROM ota_channels WHERE channel='stable'").get(), undefined);
   assert.equal(store.getSetting(db, 'ota_high_lite_stable'), null);
   assert.equal(store.getSetting(db, 'ota_high_lite_beta'), '100');
+});
+
+test('OTA 检查原始分区表，地址元数据正确也不能发布不兼容布局', async t => {
+  const { db, dir, api } = await fixture(t);
+  const { parseUsbTable } = require('../src/firmware-layout');
+  const entries = parseUsbTable(partitions).map(e => e.label === 'ota_1' ? { ...e, size: 0x200000 } : e);
+  const incompatible = Buffer.from(table(entries));
+  fs.writeFileSync(path.join(dir, 'firmware/fw/partitions.bin'), incompatible);
+  const fw = store.getFirmware(db, 'fw');
+  const files = fw.files.map(f => f.key === 'partitions' ? { ...f, sha256: crypto.createHash('sha256').update(incompatible).digest('hex') } : f);
+  db.prepare('UPDATE firmwares SET files=? WHERE id=?').run(JSON.stringify(files), 'fw');
+  const response = await api('/api/admin/ota/releases', 'POST', { firmwareId: 'fw', envelope: signed() });
+  assert.equal(response.status, 400); assert.match((await response.json()).error, /OTA 分区表不兼容/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM ota_releases').get().n, 0);
+  // 历史数据库中已有的签名记录也必须在设置通道时重新核对表。
+  db.prepare('INSERT INTO ota_releases VALUES (?,?,?,?,?,?,?)').run('old', 'fw', baseMeta.target, 'lite', 100, JSON.stringify(signed()), 1);
+  assert.equal((await api('/api/admin/ota/channels/lite/stable', 'PUT', { releaseId: 'old' })).status, 400);
+  assert.equal((await api('/api/admin/firmwares/fw/state', 'PUT', { releaseStatus: 'beta', otaReleaseId: 'old' })).status, 400);
+  assert.equal(store.getFirmware(db, 'fw').releaseStatus, 'published');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM ota_channels').get().n, 0);
+  // 即使旧数据库已经有指针，查询更新和直接下载也不能绕过布局检查。
+  db.prepare('INSERT INTO ota_channels VALUES (?,?,?,?,?)').run(baseMeta.target, 'lite', 'stable', 'old', 1);
+  assert.equal((await api('/api/ota/v1/latest?target=waveshare-amoled-1.8-v2&flavor=lite')).status, 409);
+  assert.equal((await api('/api/ota/v1/releases/old/firmware.bin')).status, 409);
 });

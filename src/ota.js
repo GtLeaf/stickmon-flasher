@@ -11,6 +11,7 @@ const store = require('./db');
 const { consumeBytes } = require('./ratelimit');
 const { deviceSlugs, supportsCombo } = require('../public/device-backup-core');
 const { RELEASE_STATUSES, isAdmin } = require('./release-access');
+const { readFirmwarePartition, validateV2OtaTable, resolveUsbFiles, layoutError } = require('./firmware-layout');
 const PUBLIC_KEY = fs.readFileSync(path.join(__dirname, '../config/ota-public-key.pem'));
 const TARGET = 'waveshare-amoled-1.8-v2';
 const LAYOUT = 'waveshare-v2-16m-v1';
@@ -47,10 +48,25 @@ function validateFirmware(db, id, meta) {
   const app = fw.files.find(f => f.key === 'firmware');
   const resources = fw.files.find(f => f.key === 'littlefs');
   const ota = fw.files.find(f => f.key === 'boot_app0');
-  if (!supportsCombo({ game, device }, process.env.OTA_DEVICE_SLUG) || device.flashMb !== 16 ||
+  if (!supportsCombo({ game, device }, process.env.OTA_DEVICE_SLUG) || device.flashMb !== 16 || device.chipFamily !== 'ESP32-S3' ||
       app?.offset !== 0x20000 || resources?.offset !== 0x620000 || ota?.offset !== 0xf000 ||
       app.size !== meta.size || app.sha256 !== meta.sha256) throw new Error('签名文件与微雪 V2 上传固件不匹配');
   return fw;
+}
+
+async function validateOtaFirmware(ctx, id, meta) {
+  const fw = validateFirmware(ctx.db, id, meta);
+  const bytes = await readFirmwarePartition(ctx, fw);
+  let entries;
+  try { entries = validateV2OtaTable(bytes); }
+  catch (error) { throw layoutError('OTA 分区表不兼容：' + error.message); }
+  const resolved = resolveUsbFiles(fw.files, entries);
+  if (resolved.some((file, i) => file.offset !== fw.files[i].offset)) {
+    throw layoutError('OTA 文件地址与原始 partitions.bin 不一致，请先核对 USB 构建包');
+  }
+  const current = validateFirmware(ctx.db, id, meta);
+  if (JSON.stringify(current.files) !== JSON.stringify(fw.files)) throw layoutError('固件记录已更新，请重试');
+  return current;
 }
 function initOtaSchema(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS ota_releases (
@@ -71,8 +87,9 @@ function channelAcceptsFirmware(fw, channel) {
     : ['beta', 'published'].includes(fw?.releaseStatus);
 }
 
-function setChannelPointer(db, row, channel, decode) {
-  const fw = validateFirmware(db, row.firmware_id, decode(JSON.parse(row.envelope)));
+async function setChannelPointer(ctx, row, channel, decode) {
+  const { db } = ctx;
+  const fw = await validateOtaFirmware(ctx, row.firmware_id, decode(JSON.parse(row.envelope)));
   if (!channelAcceptsFirmware(fw, channel)) throw new Error(channel === 'stable'
     ? '请先将固件发布为正式版本，再推送正式 OTA' : '请先将固件设为内测或正式状态');
   const highKey = `ota_high_${row.flavor}_${channel}`;
@@ -104,6 +121,11 @@ function registerOtaRoutes(app, ctx, guards) {
   async function backup() {
     if (storage) await storage.backupNow(ctx.dbPath);
   }
+  function releaseReadable(row, req, channel) {
+    const fw = store.getFirmware(db, row.firmware_id);
+    return db.prepare('SELECT channel FROM ota_channels WHERE release_id=?').all(row.id)
+      .some(c => (!channel || c.channel === channel) && channelAcceptsFirmware(fw, c.channel) && (c.channel === 'stable' || isAdmin(db, req)));
+  }
   app.get('/api/ota/v1/latest', apiLimiter, heavyGuard, async (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     // 备份尚未完成时不暴露新指针；失败恢复后再开放检查。
@@ -120,7 +142,7 @@ function registerOtaRoutes(app, ctx, guards) {
       const current = req.query.build;
       if (current !== undefined && !/^\d{1,10}$/.test(current)) return res.status(400).json({ error: 'build 格式错误' });
       if (current !== undefined && Number(current) >= meta.build) return res.json({ noUpdate: true });
-      const fw = validateFirmware(db, row.firmware_id, meta);
+      const fw = await validateOtaFirmware(ctx, row.firmware_id, meta);
       if (!channelAcceptsFirmware(fw, channel)) return res.json({ noUpdate: true });
       const entry = fw.files.find(f => f.key === 'firmware');
       let url;
@@ -131,23 +153,33 @@ function registerOtaRoutes(app, ctx, guards) {
         url = new URL(`/api/ota/v1/releases/${row.id}/firmware.bin`, base).href;
       }
       if (!url.startsWith('https://')) throw new Error('固件下载地址必须使用 HTTPS');
+      if (writing || ctx.releaseWriting) return res.status(503).json({ error: '更新发布正在保存，请稍后重试' });
+      if (!releaseReadable(row, req, channel)) return res.json({ noUpdate: true });
       res.json({ ...envelope, url });
-    } catch (err) { next(err); }
+    } catch (err) {
+      if (err.status) return res.status(err.status).json({ error: err.message });
+      next(err);
+    }
   });
   app.get('/api/ota/v1/releases/:id/firmware.bin', heavyGuard, downloadLimiter, async (req, res, next) => {
     try {
       if (writing || ctx.releaseWriting) return res.status(503).json({ error: '更新发布正在保存，请稍后重试' });
       const row = db.prepare('SELECT * FROM ota_releases WHERE id=?').get(req.params.id);
       if (!row) return res.sendStatus(404);
-      const fw = store.getFirmware(db, row.firmware_id);
-      const channels = db.prepare('SELECT channel FROM ota_channels WHERE release_id=?').all(row.id);
-      if (!channels.some(c => channelAcceptsFirmware(fw, c.channel) && (c.channel === 'stable' || isAdmin(db, req)))) return res.sendStatus(404);
+      if (!releaseReadable(row, req)) return res.sendStatus(404);
+      const fw = await validateOtaFirmware(ctx, row.firmware_id, decode(JSON.parse(row.envelope)));
       const entry = fw.files.find(f => f.key === 'firmware');
-      if (storage) return res.redirect(302, await storage.getFirmwareBinUrl(entry.storageKey));
+      const url = storage ? await storage.getFirmwareBinUrl(entry.storageKey) : null;
+      if (writing || ctx.releaseWriting) return res.status(503).json({ error: '更新发布正在保存，请稍后重试' });
+      if (!releaseReadable(row, req)) return res.sendStatus(404);
+      if (storage) return res.redirect(302, url);
       if (!consumeBytes(req, entry.size)) return res.sendStatus(429);
       res.set('Cache-Control', 'no-store'); res.set('X-Content-SHA256', entry.sha256);
       res.sendFile(path.join(ctx.dataDir, 'firmware', fw.id, entry.file));
-    } catch (err) { next(err); }
+    } catch (err) {
+      if (err.status) return res.status(err.status).json({ error: err.message });
+      next(err);
+    }
   });
   app.get('/api/admin/ota', requireAdmin, (req, res) => {
     const releases = db.prepare('SELECT * FROM ota_releases ORDER BY created_at DESC').all()
@@ -180,7 +212,7 @@ function registerOtaRoutes(app, ctx, guards) {
       if (otaReleaseId) {
         const row = db.prepare('SELECT * FROM ota_releases WHERE id=? AND firmware_id=?').get(otaReleaseId, fw.id);
         if (!row) throw new Error('OTA 签名发布与此固件不匹配');
-        setChannelPointer(db, row, releaseStatus === 'published' ? 'stable' : 'beta', decode);
+        await setChannelPointer(ctx, row, releaseStatus === 'published' ? 'stable' : 'beta', decode);
       }
       await backup();
       res.json({ ok: true, releaseStatus });
@@ -202,7 +234,7 @@ function registerOtaRoutes(app, ctx, guards) {
     try {
       const { firmwareId, envelope } = req.body || {};
       const meta = decode(envelope);
-      validateFirmware(db, firmwareId, meta);
+      await validateOtaFirmware(ctx, firmwareId, meta);
       const clean = { payload: envelope.payload, signature: envelope.signature };
       id = crypto.randomUUID();
       db.prepare(`INSERT INTO ota_releases VALUES (?,?,?,?,?,?,?)`)
@@ -223,7 +255,7 @@ function registerOtaRoutes(app, ctx, guards) {
       if (id) {
         const row = db.prepare('SELECT * FROM ota_releases WHERE id=? AND target=? AND flavor=?').get(id, TARGET, flavor);
         if (!row) throw new Error('发布记录与通道不匹配');
-        setChannelPointer(db, row, channel, decode);
+        await setChannelPointer(ctx, row, channel, decode);
       } else db.prepare('DELETE FROM ota_channels WHERE target=? AND flavor=? AND channel=?').run(TARGET, flavor, channel);
       try { await backup(); }
       catch (err) {

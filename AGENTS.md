@@ -73,7 +73,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 
 管理接口（均需 `requireAdmin` 守卫 = 有效会话 + `x-requested-with: fetch` 自定义头防 CSRF）：`GET /api/admin/stats`（熔断/流量状态）、`GET /api/admin/db-export`（DB 快照导出）、`POST|DELETE /api/admin/slides[/:id]`、`PUT /api/admin/slides/:id/move`、`GET /api/admin/next-version?gameId&deviceId`（按组合）、`GET /api/admin/build-info`、`GET /api/admin/build-files/:key`、`POST /api/admin/firmwares`（multipart：必填 gameId+deviceId（组合必须已建立）+ 5 个 bin + 可选封面 + 元数据；烧录偏移 = 上传 partitions.bin 优先，设备模板次之，缺模板再读 partitions.csv）、`PUT|DELETE /api/admin/firmwares/:id`。游戏/设备/组合/模拟器：`GET|POST /api/admin/games`、`PUT|DELETE /api/admin/games/:id`（有组合或固件时 409 禁删）、`GET|POST /api/admin/devices`、`PUT|DELETE /api/admin/devices/:id`（offsets 为 5 路偏移 JSON，slug 创建后锁定）、`POST /api/admin/combos`、`PUT|DELETE /api/admin/combos/:gameId/:deviceId`（有固件时 409 禁删）、`GET /api/admin/simulators`（组合 × 模拟器状态矩阵）、`PUT /api/admin/simulators/:gameId/:deviceId`（enabled 开关）。slug 规则：小写字母开头 + 小写字母/数字/中划线，≤50。
 
-上传限制：单个 bin ≤ 20MB（一次最多 8 个文件），图片 ≤ 5MB（PNG/JPEG/WebP，MIME + 魔数双重校验），轮播一次最多 6 张。固件 bin 烧录偏移三级优先（routes.js）：**上传包内 partitions.bin**（`offsetsFromPartitionBin` 解析 gen_esp32part 二进制，magic 0x50AA LE；factory>ota_0>首个 app → firmware，首个 spiffs 0x82/littlefs 0x83 data 分区 → littlefs）> 设备模板 offsets_json > 工程 `partitions.csv`（`loadOffsetsFromCsv`，仅缺少设备模板时兜底）。教训（2026-09-17 微雪刷机事故）：只用设备模板会把 firmware 写错位置（StickS3 模板 0x10000 vs 微雪 ota_0 实际 0x20000），bootloader 报 `invalid magic byte / No bootable app partitions`——partitions.bin 是真实布局的权威来源，上传时务必带上。游戏/设备 PUT 编辑支持部分更新（未提交字段沿用现值）。
+上传限制：单个 bin ≤ 20MB（一次最多 8 个文件），图片 ≤ 5MB（PNG/JPEG/WebP，MIME + 魔数双重校验），轮播一次最多 6 张。所有设备固件的烧录规则（routes.js / firmware-layout.js）：**只要上传 partitions.bin，表内地址和容量就是唯一依据**（gen_esp32part 二进制，factory>ota_0>首个 app → firmware，首个 spiffs 0x82/littlefs 0x83 data 分区 → littlefs，data/ota → boot_app0）；损坏、越界或缺少所需目标分区时明确拒绝，不能回退模板。仅未上传表时使用设备模板 offsets_json，缺模板才用工程 `partitions.csv` 及内置默认值；该次默认地址随固件保存，后续模板变更不追溯改动旧版本。bootloader/partitions 自身地址不在表内，始终使用设备配置和芯片默认值。教训（2026-09-17 微雪刷机事故）：只用设备模板会把 firmware 写错位置（StickS3 模板 0x10000 vs 微雪 ota_0 实际 0x20000），bootloader 报 `invalid magic byte / No bootable app partitions`——partitions.bin 是真实布局的权威来源，推荐随包上传。游戏/设备 PUT 编辑支持部分更新（未提交字段沿用现值）。
 
 ## 流量攻击防御（成本控制）
 
@@ -109,7 +109,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 
 ## 实体设备存档备份
 
-- V2 上传从 `partitions.bin` 解析 `data/ota` 为 `boot_app0` 偏移（0xf000），不能使用 Stick 默认的 0xe000。真实表校验通过并上传成功后，同步纠正设备模板；旧固件记录不自动改写，偏移/尺寸错误时 USB manifest 返回 409，需重传完整构建包。保留 OTA 的严格布局校验，上传回归见 `tests/firmware-upload.test.js`。
+- 所有设备的 USB 上传及 manifest 均优先按该构建包自己的 `partitions.bin` 校验地址和容量，未上传表才使用上传时保存的默认地址；微雪 V2 也允许无表 USB 上传。上传过表的版本，manifest 从本地/对象存储读取原表并核对记录的大小、SHA256、表内 MD5（若存在）、对齐、重叠及设备 Flash 边界，全部通过后才修正历史记录的偏移并调度备份；不能因原表不可读而回退默认值。factory 布局无 `data/ota` 时归档保留 `boot_app0`，偏移设 null，USB 清单省略该文件。只有符合当前 OTA 布局的 V2 上传才同步纠正设备默认模板。OTA 签名导入、通道设置及分发另行读取原表，严格要求 `waveshare-v2-16m-v1`，不能因 USB 兼容旧布局或允许无表而放宽。回归见 `tests/firmware-upload.test.js`、`tests/firmware-layout.test.js`、`tests/ota.test.js`。
 
 - 第一版只为 StickMon × 微雪 V2 显示入口，支持规范 slug `waveshare-amoled-1-8-v2`、历史 `waves-amoled-1.8` 和 `OTA_DEVICE_SLUG`；组合详情 `capabilities.deviceBackup` 将服务端识别结果传给浏览器。备份文件仍写规范设备标识，与模拟器存档独立。完整操作与实机验收见 `设备存档备份说明.md`。
 - `public/device-backup-core.js` 校验文件、芯片身份、分区及恢复回读；`device-backup-driver.js` 使用本站托管固定版 esptool-js；`device-backup.js` 管理弹窗/本地下载/串口互斥，文案在 `flasher-i18n.js` 的 `backup`。
@@ -188,7 +188,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 error_code 归类：user_cancelled / serial_timeout / serial_busy（串口被占或驱动问题）/ manifest_download_failed / firmware_download_failed（bin 下载失败）/ chip_mismatch（芯片型号不符）/ verify_failed / flash_write_failed（写入失败，疑似偏移越界或 flash 不足）/ unknown
 
 - `public/flasher-manifest.js` 在 esp-web-tools 使用清单前检查 HTTP 状态、builds/parts 结构及完整响应的 30s 超时；错误显示后台原因，不继续确认或写入。esp-web-tools 10.4.0 自身忽略 manifest HTTP 状态，409/429 等 `{error}` JSON 会在识别芯片后因 `builds.find` 抛错而永久转圈。不能为修复转圈而放宽 V2 分区校验。
-- 若旧 V2 记录因 `boot_app0 != 0xf000` 返回 409，应撤回旧记录并重新上传同一次构建的正确完整包；设备模板修正不会改变历史固件记录。相关回归为 `tests/flasher-manifest.test.js`。
+- USB 409 错误应明确指出已上传原表的记录无效/损坏或具体镜像超出其目标分区容量，不能统一报 `boot_app0 必须为 0xf000`。可验证的历史记录会按原表自动纠正偏移；无法读取已上传的原表返回 503，不猜测地址，也不能按「没上传」处理。原表确已丢失或损坏时才需重新上传完整构建包。等待原表/签名 URL 后须重查发布状态、邀请令牌和发布事务，防止撤回与读取竞争。清单前端错误处理回归为 `tests/flasher-manifest.test.js`。
 
 ## 测试
 
