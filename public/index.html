@@ -3,8 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
 <title>GtLeaf 的小屋 - 掌机游戏刷机站</title>
-<link rel="stylesheet" href="/assets/style.css?v=11">
+<link rel="stylesheet" href="/assets/style.css?v=12">
+<link rel="stylesheet" href="/assets/admin-release.css?v=1">
 <script type="module"
   src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"></script>
 </head>
@@ -29,6 +31,8 @@
       <a class="admin-link" href="/admin">管理入口 →</a>
     </div>
   </header>
+
+  <div id="release-preview-banner" class="release-preview-banner hidden"><b id="release-preview-label">内测版本</b><a id="release-preview-back" class="hidden" href="/admin">返回版本管理 →</a></div>
 
   <!-- 浏览器不支持提示 -->
   <div id="no-webserial" class="banner err hidden">
@@ -108,6 +112,14 @@
     </div>
     <div id="flash-trouble-msg" class="ft-msg"></div>
   </div>
+  <section id="release-preview-record" class="release-preview-record panel hidden" aria-labelledby="release-test-heading">
+    <h2 id="release-test-heading">管理员自测记录</h2>
+    <p class="hint">在真机确认开机、触摸和原有存档正常后，记录结果。</p>
+    <p id="release-test-result" class="msg" role="status" aria-live="polite"></p>
+    <label for="release-test-notes" class="hint">备注</label>
+    <textarea id="release-test-notes" maxlength="2000" placeholder="可选，记录发现的问题"></textarea>
+    <div class="release-actions"><button type="button" id="release-test-pass" class="btn small">记录通过</button><button type="button" id="release-test-fail" class="btn secondary small">记录问题</button><a id="release-return-admin" class="btn secondary small" href="/admin">返回并发布</a></div>
+  </section>
   <div id="list" class="grid"></div>
   <div id="empty" class="banner hidden">还没有发布任何固件版本。</div>
 
@@ -152,7 +164,8 @@
   </div>
 </div>
 
-<script src="/assets/flasher-i18n.js?v=6"></script>
+<script src="/assets/flasher-i18n.js?v=7"></script>
+<script src="/assets/flasher-manifest.js?v=1"></script>
 <script>window.STICKMON_PAGE_VERSION = location.hostname.includes('.dev.') ? 'dev' : 'prod';</script>
 <script src="/assets/analytics.js?v=3"></script>
 <script src="/assets/online.js?v=2"></script>
@@ -166,11 +179,22 @@ const emptyEl = document.getElementById('empty');
 const firmwareBytesByManifest = new Map();
 const firmwareMetaByManifest = new Map();
 const attemptByManifest = new Map();
+const manifestTimeoutMs = 30000;
+const manifestGuard = window.StickMonManifest.createGuard(window.fetch.bind(window), {
+  baseUrl: location.href, messages: window.FLASHER_I18N.dialog.manifest, timeoutMs: manifestTimeoutMs,
+});
+window.fetch = manifestGuard.fetch;
 const A = window.StickMonAnalytics || {
   track: () => null,
   markContentReady: () => {},
   createId: () => `${Date.now()}-${Math.random()}`,
 };
+// 内测只显示选定固件。邀请凭据留在 URL fragment，不进入页面请求或埋点。
+const previewId = new URLSearchParams(location.search).get('preview');
+const previewToken = new URLSearchParams(location.hash.slice(1)).get('token');
+function previewQuery() {
+  return previewToken ? '?' + new URLSearchParams({ token: previewToken }) : '';
+}
 
 // 环境检测
 const webserialSupported = 'serial' in navigator;
@@ -188,6 +212,9 @@ function fmtSize(bytes) {
 }
 function fmtDate(ts) {
   return new Date(ts).toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
+}
+function escHtml(value) {
+  return String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 // ---- 多游戏 × 多设备：游戏条 / 设备选择器 / 组合数据加载 ----
@@ -324,7 +351,7 @@ function renderFirmwares(firmwares, combo) {
   }
 
   firmwares.forEach((fw, i) => {
-    const manifestPath = `/api/firmwares/${fw.id}/manifest.json`;
+    const manifestPath = fw.manifestUrl || `/api/firmwares/${encodeURIComponent(fw.id)}/manifest.json${previewId ? previewQuery() : ''}`;
     const manifestUrl = new URL(manifestPath, location.href).href;
     firmwareBytesByManifest.set(manifestUrl, Number(fw.totalSize) || 0);
     firmwareMetaByManifest.set(manifestUrl, {
@@ -332,21 +359,22 @@ function renderFirmwares(firmwares, combo) {
     });
     const card = document.createElement('div');
     card.className = 'card';
+    const image = fw.image;
     card.innerHTML = `
       <div class="thumb">
-        ${fw.image
-          ? `<img src="${fw.image}" alt="${fw.name} v${fw.version}" loading="lazy">`
+        ${image
+          ? `<img src="${escHtml(image)}" alt="${escHtml(fw.name)} v${escHtml(fw.version)}" loading="lazy">`
           : `<span class="placeholder">NO IMAGE</span>`}
       </div>
       <div class="body">
         <div class="ver-row">
-          <span class="ver">v${fw.version}</span>
-          ${i === 0 ? '<span class="badge-latest">最新</span>' : ''}
+          <span class="ver">v${escHtml(fw.version)}</span>
+          ${!previewId && i === 0 ? '<span class="badge-latest">最新</span>' : ''}
         </div>
-        <div class="name">${fw.name}</div>
-        <div class="meta">${fw.chip} · ${fmtSize(fw.totalSize)} · ${fmtDate(fw.createdAt)} · 已刷 ${fw.downloads} 次</div>
-        ${fw.notes ? `<div class="notes">${fw.notes}</div>` : ''}
-        <esp-web-install-button manifest="${manifestPath}">
+        <div class="name">${escHtml(fw.name)}</div>
+        <div class="meta">${escHtml(fw.chip)} · ${fmtSize(fw.totalSize)} · ${fmtDate(fw.createdAt)} · 已刷 ${fw.downloads} 次</div>
+        ${fw.notes ? `<div class="notes">${escHtml(fw.notes)}</div>` : ''}
+        <esp-web-install-button manifest="${escHtml(manifestPath)}">
           <button class="flash-btn" slot="activate">⚡ 一键刷入</button>
           <span slot="unsupported">浏览器不支持，请用 Chrome / Edge</span>
           <span slot="not-allowed">需要 HTTPS 环境</span>
@@ -374,6 +402,7 @@ function renderFirmwares(firmwares, combo) {
 async function boot() {
   const startedAt = performance.now();
   try {
+    if (previewId) { await bootReleasePreview(); return; }
     const res = await fetch('/api/games');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
@@ -393,6 +422,56 @@ async function boot() {
   }
 }
 
+async function bootReleasePreview() {
+  document.title = '固件内测 · GtLeaf 的小屋';
+  document.getElementById('carousel').classList.add('hidden');
+  document.getElementById('release-preview-banner').classList.remove('hidden');
+  const response = await fetch(`/api/firmwares/${encodeURIComponent(previewId)}/preview${previewQuery()}`, { cache: 'no-store' });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(response.status === 404 || response.status === 401 ? '内测链接已到期、已撤销或无权访问。管理员请先登录。' : data.error || `HTTP ${response.status}`);
+  }
+  const data = await response.json();
+  const combo = { ...data, simulator: { available: false } };
+  state.gameSlug = data.game.slug; state.deviceSlug = data.device.slug;
+  const labels = { draft: '草稿预览', beta: '内测版本', published: '版本预览', withdrawn: '已撤回版本预览' };
+  document.getElementById('release-preview-label').textContent = `${labels[data.firmware.releaseStatus] || '内测版本'} · ${data.firmware.version}`;
+  window.StickMonDeviceBackup?.setTarget(combo);
+  guideDeviceEl.textContent = data.device.name;
+  introNameEl.textContent = data.game.name;
+  introDescEl.textContent = data.device.name;
+  introDescEl.classList.remove('hidden'); introEl.classList.remove('hidden');
+  renderFirmwares([data.firmware], combo);
+  const me = await fetch('/api/me', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ admin: false }));
+  if (me.admin) {
+    const back = '/admin?' + new URLSearchParams({ firmware: previewId });
+    document.getElementById('release-preview-back').href = back;
+    document.getElementById('release-preview-back').classList.remove('hidden');
+    document.getElementById('release-return-admin').href = back;
+    document.getElementById('release-preview-record').classList.remove('hidden');
+    document.getElementById('release-test-notes').value = data.firmware.testNotes || '';
+    document.getElementById('release-test-result').textContent = '当前结果：' + ({ none: '未记录', pass: '已通过', fail: '发现问题' }[data.firmware.testResult || 'none']);
+    for (const [id, result] of [['release-test-pass', 'pass'], ['release-test-fail', 'fail']]) {
+      document.getElementById(id).onclick = async () => {
+        const pass = document.getElementById('release-test-pass'), fail = document.getElementById('release-test-fail');
+        pass.disabled = fail.disabled = true;
+        const output = document.getElementById('release-test-result');
+        try {
+          const response = await fetch(`/api/admin/firmwares/${encodeURIComponent(previewId)}/test-result`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+            body: JSON.stringify({ result, notes: document.getElementById('release-test-notes').value }),
+          });
+          const saved = await response.json(); if (!response.ok) throw new Error(saved.error || '保存失败');
+          output.textContent = result === 'pass' ? '已记录自测通过。' : '已记录问题，请修复后上传新版本。';
+          output.className = 'msg ' + (result === 'pass' ? 'ok' : '');
+        } catch (error) { output.textContent = error.message; output.className = 'msg err'; }
+        finally { pass.disabled = fail.disabled = false; }
+      };
+    }
+  }
+  A.markContentReady(1);
+}
+
 boot();
 
 // 跳过 esp-web-tools 的「Install / Logs & Console」菜单，直接进 Confirm Installation。
@@ -401,8 +480,13 @@ new MutationObserver((muts) => {
   for (const m of muts) {
     for (const node of m.addedNodes) {
       if (node.nodeName === 'EWT-INSTALL-DIALOG') {
-        localizeDialog(node);
-        skipToConfirm(node);
+        // 首次加载时节点可能早于动态导入创建，等组件完成升级和首轮渲染。
+        void customElements.whenDefined('ewt-install-dialog').then(async () => {
+          await node.updateComplete;
+          if (!node.isConnected) return;
+          localizeDialog(node);
+          await skipToConfirm(node);
+        });
       }
     }
   }
@@ -498,6 +582,7 @@ function phaseFromInstallState(dlg, state) {
 
 function installErrorCode(dlg, state) {
   const text = String(dlg._error || state?.message || '').toLowerCase();
+  if (text.includes('固件清单')) return 'manifest_download_failed';
   if (/cancel|abort|close/.test(text)) return 'user_cancelled';
   if (/timeout|timed out/.test(text)) return 'serial_timeout';
   if (/serial|port/.test(text)) return 'serial_busy';
@@ -535,7 +620,7 @@ const FLASH_TROUBLE_TIPS = {
     '若板子是 ESP32-S3 原生 USB 口，按住 BOOT 再插线进下载模式。',
   ],
   chip_mismatch: ['芯片型号不符：固件按 ESP32-S3 构建，请确认插入的是目标设备且接线正确。'],
-  manifest_download_failed: ['固件清单下载失败：检查网络后刷新页面重试。'],
+  manifest_download_failed: [window.FLASHER_I18N.dialog.manifest.trouble],
   firmware_download_failed: ['固件文件下载失败：检查网络（对象存储域名需可访问）后重试。'],
   flash_write_failed: ['写入失败：可能是烧录偏移超出设备实际 flash 容量，请联系站长核对设备信息中的 flash 大小。'],
   verify_failed: ['写入后校验失败：重新插拔 USB 再刷一次；反复失败请换 USB 口/数据线。'],
@@ -756,6 +841,10 @@ function updateInstallProgress(dlg) {
 
 function localizeDialog(dlg) {
   const run = () => {
+    if (dlg._error === 'Failed to download manifest') {
+      const error = manifestGuard.errorFor(dlg.manifestPath);
+      if (error) { dlg._error = error; dlg.requestUpdate(); }
+    }
     translateTree(dlg.shadowRoot);
     updateInstallProgress(dlg);
   };
@@ -800,17 +889,30 @@ async function skipToConfirm(dlg) {
   // 任何时候都不全片擦除（保留 NVS 存档）：包住 _startInstall 强制 erase=false，
   // 菜单 Install / ASK_ERASE 等所有入口都会被拦下，不止下方的跳过路径
   const origStart = dlg._startInstall.bind(dlg);
-  dlg._startInstall = () => origStart(false);
-  // 同时等待 manifest 与串口初始化完成。只等 manifest 会与 esp-web-tools 的
-  // Improv 探测抢占同一串口，用户快速确认时可能永远卡在 port.close()。
+  dlg._startInstall = () => {
+    try { window.StickMonManifest.validate(dlg._manifest); }
+    catch {
+      dlg._error = window.FLASHER_I18N.dialog.manifest.invalid;
+      dlg._state = 'ERROR'; dlg.requestUpdate(); return;
+    }
+    return origStart(false);
+  };
+  // 清单等待与下载超时一致，避免慢网络被误报为串口未就绪。
+  const manifestWait = Math.ceil((manifestTimeoutMs + 1000) / 100);
+  for (let i = 0; i < manifestWait && dlg._state === 'DASHBOARD' && !dlg._manifest; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  // 清单到达后还需等待串口初始化，防止与 Improv 探测抢占同一串口。
   for (let i = 0; i < 100 && dlg._state === 'DASHBOARD'
-    && (!dlg._manifest || dlg._client === undefined); i++) {
+    && dlg._manifest && dlg._client === undefined; i++) {
     await new Promise((r) => setTimeout(r, 100));
   }
   if (dlg._manifest && dlg._client !== undefined && dlg._state === 'DASHBOARD') {
     dlg._startInstall();
   } else if (dlg._state === 'DASHBOARD') {
-    dlg._error = 'Serial port is not ready. Close any other application using it and try again.';
+    dlg._error = dlg._manifest
+      ? 'Serial port is not ready. Close any other application using it and try again.'
+      : window.FLASHER_I18N.dialog.manifest.timeout;
     dlg._state = 'ERROR';
     dlg.requestUpdate();
   }
@@ -909,6 +1011,7 @@ async function skipToConfirm(dlg) {
 
 // ---- 轮播图 ----
 (async function initCarousel() {
+  if (previewId) { document.getElementById('carousel').classList.add('hidden'); return; }
   const box = document.getElementById('carousel');
   const track = document.getElementById('carousel-track');
   const dotsEl = document.getElementById('carousel-dots');
@@ -974,6 +1077,7 @@ async function skipToConfirm(dlg) {
 // 打扰形态（侧边卡片、悬浮条）的关闭状态按广告 id 存 localStorage，新广告会重新显示；
 // 内嵌卡片属内容展示，不参与关闭记忆。
 (async function initAds() {
+  if (previewId) return;
   const CLOSED_KEY = 'stickmon_ads_closed';
   const getClosed = () => { try { return JSON.parse(localStorage.getItem(CLOSED_KEY) || '[]'); } catch { return []; } };
   const rememberClosed = (id) => {

@@ -1,0 +1,61 @@
+/* 固件发布工作区：沿用本站面板、字体和黄色操作按钮。 */
+.release-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; margin:20px 0; }
+.release-heading h2 { font-size:20px; }
+.release-filters { display:flex; gap:6px; flex-wrap:wrap; margin:16px 0; }
+.release-filter { font:inherit; font-size:13px; padding:8px 13px; border:1px solid transparent; background:transparent; color:var(--dim); cursor:pointer; }
+.release-filter[aria-pressed="true"] { color:var(--text); background:var(--panel-2); border-color:var(--line); }
+.release-workspace { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(300px,1fr); gap:20px; align-items:start; }
+.release-versions { min-width:0; }
+.release-group { margin:14px 0 8px; font-size:12px; color:var(--dim); }
+.release-group:first-child { margin-top:0; }
+.release-version { display:block; width:100%; font:inherit; text-align:left; background:var(--panel); color:var(--text); border:1px solid var(--line); border-left:3px solid var(--line); padding:17px; margin-bottom:8px; cursor:pointer; overflow-wrap:anywhere; }
+.release-version[aria-pressed="true"] { background:var(--panel-2); border-left-color:var(--accent); }
+.release-version:hover { border-color:var(--accent-dark); }
+.release-version-top,.release-detail-top,.release-dialog-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.release-version-top { margin-bottom:9px; }
+.release-version .release-version-number { font:700 18px var(--mono); }
+.release-version-name { display:block; font-size:14px; margin-bottom:5px; }
+.release-badge { display:inline-block; font-size:12px; color:var(--dim); padding:2px 7px; border:1px solid var(--line); }
+.release-badge.beta { color:var(--accent); border-color:var(--accent-dark); }
+.release-badge.published { color:var(--green); }
+.release-badge.withdrawn { color:var(--red); }
+.release-detail { padding:20px; min-width:0; overflow-wrap:anywhere; }
+.release-detail h3 { font-size:18px; }
+.release-section { margin-top:18px; padding-top:15px; border-top:1px solid var(--line); }
+.release-key-value { display:flex; justify-content:space-between; align-items:baseline; gap:12px; font-size:13px; padding:5px 0; }
+.release-key-value>span:first-child { color:var(--dim); }
+.release-notes { white-space:pre-wrap; font-size:13px; margin-top:12px; color:var(--dim); }
+.release-good { color:var(--green); }
+.release-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:17px; }
+.release-actions .btn { flex:1; width:auto; min-width:110px; padding:10px 12px; margin:0; font-size:13px; letter-spacing:0; text-decoration:none; text-align:center; }
+.release-links { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; margin-top:12px; }
+.release-text-btn { background:none; border:0; padding:5px 0; color:var(--dim); cursor:pointer; font:inherit; font-size:12px; text-decoration:underline; }
+.release-text-btn:hover { color:var(--accent); }
+.release-text-btn.danger { color:var(--red); }
+.release-dialog { width:min(520px,calc(100% - 32px)); max-height:calc(100dvh - 32px); overflow:auto; margin:auto; padding:24px; border:1px solid var(--line); background:var(--panel); color:var(--text); font:inherit; }
+.release-dialog::backdrop { background:rgba(0,0,0,.75); }
+.release-dialog-head { margin-bottom:18px; }
+.release-dialog h2 { font-size:18px; }
+.release-summary { padding:13px; background:var(--panel-2); margin:14px 0; font-size:14px; }
+.release-check { display:flex; gap:10px; align-items:flex-start; font-size:14px; margin:16px 0; }
+.release-check input { width:17px; height:17px; margin-top:4px; accent-color:var(--accent); flex:none; }
+.release-check .hint { display:block; }
+.release-token { width:100%; background:var(--panel-2); border:1px solid var(--line); color:var(--text); padding:10px; font:13px var(--mono); }
+.release-link-row { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:1px solid var(--line); font-size:13px; }
+.release-preview-banner { margin:22px 0; display:flex; justify-content:space-between; gap:12px; align-items:center; flex-wrap:wrap; border-left:3px solid var(--accent); padding:13px 16px; background:var(--panel); }
+.release-preview-banner b { color:var(--accent); }
+.release-preview-banner a { color:var(--dim); font-size:13px; }
+.release-preview-record { margin:0 0 24px; }
+.release-preview-record h2 { margin-bottom:12px; }
+.release-preview-record textarea { width:100%; min-height:64px; color:var(--text); background:var(--panel-2); border:1px solid var(--line); font:inherit; padding:10px; }
+.release-preview-record .btn { width:auto; }
+.release-empty { padding:25px 16px; border:1px solid var(--line); font-size:14px; color:var(--dim); }
+.release-workspace :focus-visible,.release-dialog :focus-visible,.release-heading :focus-visible,.release-filters :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+@media(max-width:740px) {
+  .release-workspace { grid-template-columns:1fr; }
+  .release-heading { align-items:flex-start; }
+  .release-dialog { padding:18px; }
+  .file-row { grid-template-columns:110px minmax(0,1fr); }
+  .file-row .hint { grid-column:2; }
+}
+@media(pointer:coarse) { .release-filter,.release-text-btn { min-height:44px; } }

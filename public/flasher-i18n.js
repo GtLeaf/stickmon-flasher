@@ -15,6 +15,13 @@
  */
 window.FLASHER_I18N = {
   dialog: {
+    manifest: {
+      http: '无法读取固件清单',
+      invalid: '固件清单格式无效，已停止刷机。请联系管理员重新上传固件。',
+      timeout: '固件清单下载超时，请检查网络并刷新页面后重试。',
+      failed: '固件清单下载失败，请刷新页面后重试。',
+      trouble: '此版本暂时无法刷入。若提示分区布局不匹配，请联系管理员重新上传完整固件包；网络错误可刷新后重试。',
+    },
     exact: {
       // ---- 隐藏的入口（值为空串 = 整块隐藏）----
       'Logs & Console': '', // 调试入口已移到页面右下角，弹窗内不再提供
@@ -39,6 +46,7 @@ window.FLASHER_I18N = {
       'Erase device': '擦除设备',
       // ---- 标题 / 进度 ----
       'Connecting': '正在连接',
+      'Error': '无法开始刷机',
       'Confirm Installation': '确认安装',
       'Installing': '正在安装',
       'Installation failed': '安装失败',

@@ -47,6 +47,7 @@ async function v2Fixture(t, slug = 'waves-amoled-1.8', storage) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'stickmon-v2-offset-test-'));
   for (const folder of ['tmp','firmware','images','slides','ads']) fs.mkdirSync(path.join(dir,folder));
   const db=store.initDb(':memory:');
+  db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('upload-test', 1, Date.now()+60000);
   store.insertGame(db,{id:'g',slug:'stickmon',name:'StickMon'});
   store.insertDevice(db,{id:'d',slug,name:'V2',flashMb:16,offsets:{...V2_OFFSETS,boot_app0:0xe000}});
   store.upsertCombo(db,{gameId:'g',deviceId:'d'});
@@ -58,7 +59,7 @@ async function v2Fixture(t, slug = 'waves-amoled-1.8', storage) {
   const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
   t.after(async()=>{await new Promise(resolve=>server.close(resolve));db.close();fs.rmSync(dir,{recursive:true,force:true});});
   const origin=`http://127.0.0.1:${server.address().port}`;
-  const request=(url,options)=>fetch(origin+url,options);
+  const request=(url,options={})=>fetch(origin+url,{...options,headers:{Cookie:'stickmon_admin=upload-test',...options.headers}});
   async function upload(partitions=table().subarray(0,0xc00), boot=APP) {
     const body=new FormData();
     for (const [key,value] of Object.entries({gameId:'g',deviceId:'d',name:'V2',version:'1'})) body.set(key,value);

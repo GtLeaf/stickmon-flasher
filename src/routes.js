@@ -11,6 +11,7 @@ const analytics = require('./analytics');
 const { inspectSimulator, registerBundledSimulators } = require('./simulators');
 const { consumeBytes, DAILY_BYTE_CAP } = require('./ratelimit');
 const { supportsCombo, deviceSlugs, parseTable } = require('../public/device-backup-core');
+const { RELEASE_STATUSES, isAdmin, tokenHash, mayReadFirmware, localAccessQuery } = require('./release-access');
 
 // 默认 Stick 布局；boot_app0 是 otadata 镜像，位置取决于分区表。
 const DEFAULT_OFFSETS = {
@@ -202,6 +203,32 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     };
   }
 
+  function presentFirmware(fw, { admin = false, query = '' } = {}) {
+    const result = {
+      id: fw.id, name: fw.name, version: fw.version, notes: fw.notes,
+      chip: fw.chip, downloads: fw.downloads, createdAt: fw.createdAt,
+      updatedAt: fw.updatedAt, totalSize: fw.totalSize,
+      gameId: fw.gameId, deviceId: fw.deviceId, releaseStatus: fw.releaseStatus,
+      image: fw.image ? `/api/firmwares/${fw.id}/image${query}` : null,
+      manifestUrl: `/api/firmwares/${fw.id}/manifest.json${query}`,
+    };
+    if (admin) Object.assign(result, { files: fw.files, testResult: fw.testResult,
+      testNotes: fw.testNotes, testLinks: store.listFirmwareTestLinks(db, fw.id) });
+    return result;
+  }
+
+  // 发布备份完成前不暴露临时状态，失败后会还原记录和通道。
+  app.use(['/api/games', '/api/combos', '/api/firmwares', '/files'], (req, res, next) => {
+    if (ctx.releaseWriting) return res.status(503).json({ error: '固件发布正在保存，请稍后重试' });
+    next();
+  });
+  app.use('/api/admin', (req, res, next) => {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && ctx.releaseWriting) {
+      return res.status(409).json({ error: '固件发布正在保存，请稍后重试' });
+    }
+    next();
+  });
+
   /**
    * GET /api/games —— 首页初始化数据源：启用游戏列表，每个游戏内嵌可见组合。
    * 组合可见性规则：有固件 → 完整展示；无固件有模拟器 → 展示（前端刷机区置灰）；两者都无 → 不出现。
@@ -214,7 +241,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
           .filter((c) => c.enabled && c.device.enabled)
           .map((c) => ({
             device: presentDevice(c.device),
-            firmwareCount: store.countFirmwaresByCombo(db, g.id, c.deviceId),
+            firmwareCount: store.listFirmwaresByCombo(db, g.id, c.deviceId).filter(f => f.releaseStatus === 'published').length,
             hasSimulator: (() => {
               const sim = store.getSimulator(db, g.id, c.deviceId);
               return !!(sim && sim.enabled && inspectSimulator(sim.dir, ctx.simRoot).available);
@@ -238,12 +265,8 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     const device = store.getDevice(db, combo.deviceId);
     const sim = store.getSimulator(db, combo.gameId, combo.deviceId);
     const simulator = sim && sim.enabled ? inspectSimulator(sim.dir, ctx.simRoot) : { available: false };
-    const firmwares = store.listFirmwaresByCombo(db, combo.gameId, combo.deviceId).map((fw) => ({
-      id: fw.id, name: fw.name, version: fw.version, notes: fw.notes,
-      chip: device.chipFamily, downloads: fw.downloads, createdAt: fw.createdAt,
-      updatedAt: fw.updatedAt, totalSize: fw.totalSize,
-      image: fw.image ? `/api/firmwares/${fw.id}/image` : null,
-    }));
+    const firmwares = store.listFirmwaresByCombo(db, combo.gameId, combo.deviceId)
+      .filter(fw => fw.releaseStatus === 'published').map(fw => presentFirmware(fw));
     res.json({
       game: presentGame(game),
       device: presentDevice(device),
@@ -281,20 +304,27 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
 
   /** 固件列表（主页画廊数据） */
   app.get('/api/firmwares', apiLimiter, async (req, res) => {
-    const list = store.listFirmwares(db).map((fw) => ({
-      id: fw.id, name: fw.name, version: fw.version, notes: fw.notes,
-      chip: fw.chip, downloads: fw.downloads, createdAt: fw.createdAt,
-      updatedAt: fw.updatedAt, totalSize: fw.totalSize,
-      gameId: fw.gameId, deviceId: fw.deviceId,
-      image: fw.image ? `/api/firmwares/${fw.id}/image` : null,
-    }));
+    const list = store.listFirmwares(db).filter(fw => fw.releaseStatus === 'published').map(fw => presentFirmware(fw));
     res.json({ firmwares: list });
+  });
+
+  /** 单版本内测页：管理员可自测草稿，分享链接只授权 beta 版本。 */
+  app.get('/api/firmwares/:id/preview', apiLimiter, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const fw = store.getFirmware(db, req.params.id);
+    if (!mayReadFirmware(db, req, fw)) return res.status(404).json({ error: '内测链接无效、已过期或已撤销' });
+    const game = store.getGame(db, fw.gameId), device = store.getDevice(db, fw.deviceId);
+    if (!game || !device) return res.status(404).json({ error: '固件所属游戏或设备不存在' });
+    res.json({ game: presentGame(game), device: presentDevice(device),
+      capabilities: { deviceBackup: supportsCombo({ game, device }, process.env.OTA_DEVICE_SLUG) },
+      firmware: presentFirmware(fw, { admin: isAdmin(db, req), query: localAccessQuery(req) }), testAccess: fw.releaseStatus !== 'published' });
   });
 
   /** 固件封面图：有对象存储则 302 到预签名 URL，否则本地文件 */
   app.get('/api/firmwares/:id/image', apiLimiter, async (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
-    if (!fw || !fw.image) return res.status(404).json({ error: 'not found' });
+    if (!mayReadFirmware(db, req, fw) || !fw.image) return res.status(404).json({ error: 'not found' });
+    res.set('Cache-Control', 'no-store');
     if (storage) {
       try {
         const url = await storage.getFirmwareImageUrl(fw.image);
@@ -307,14 +337,15 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     // 本地文件兜底
     const p = path.join(imgRoot, fw.image);
     if (!p.startsWith(imgRoot) || !fs.existsSync(p)) return res.status(404).json({ error: 'not found' });
-    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Cache-Control', fw.releaseStatus === 'published' ? 'public, max-age=3600' : 'no-store');
     res.sendFile(p);
   });
 
   /** esp-web-tools manifest（浏览器刷机入口，一次刷机拉取一次 → 记一次下载量） */
   app.get('/api/firmwares/:id/manifest.json', heavyGuard, downloadLimiter, async (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
-    if (!fw) return res.status(404).json({ error: 'not found' });
+    if (!mayReadFirmware(db, req, fw)) return res.status(404).json({ error: 'not found' });
+    res.set('Cache-Control', 'no-store');
     const fwDevice = fw.deviceId ? store.getDevice(db, fw.deviceId) : null;
     const fwGame = fw.gameId ? store.getGame(db, fw.gameId) : null;
     if (supportsCombo({ game: fwGame, device: fwDevice }, process.env.OTA_DEVICE_SLUG)) {
@@ -325,7 +356,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     maybeBackup(ctx);
 
     let parts;
-    if (storage) {
+    if (storage && fw.releaseStatus === 'published') {
       // 对象存储模式：生成预签名 URL
       const partPromises = fw.files.map(async (f) => {
         const url = await storage.getFirmwareBinUrl(f.storageKey || `firmwares/${fw.id}/${f.file}`);
@@ -335,7 +366,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     } else {
       // 本地模式
       parts = fw.files.map((f) => ({
-        path: `/files/${fw.id}/${encodeURIComponent(f.file)}`,
+        path: `/files/${fw.id}/${encodeURIComponent(f.file)}${localAccessQuery(req)}`,
         offset: f.offset,
       }));
     }
@@ -371,11 +402,17 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   });
 
   /** bin 文件下载（频控 + 每日流量配额）—— 仅本地模式使用，对象存储模式走预签名 URL */
-  app.get('/files/:id/:filename', heavyGuard, downloadLimiter, (req, res) => {
+  app.get('/files/:id/:filename', heavyGuard, downloadLimiter, async (req, res, next) => {
     const fw = store.getFirmware(db, req.params.id);
-    if (!fw) return res.status(404).json({ error: 'not found' });
+    if (!mayReadFirmware(db, req, fw)) return res.status(404).json({ error: 'not found' });
     const entry = fw.files.find((f) => f.file === req.params.filename);
     if (!entry) return res.status(404).json({ error: 'not found' });
+    if (storage) {
+      try {
+        res.set('Cache-Control', 'no-store');
+        return res.redirect(302, await storage.getFirmwareBinUrl(entry.storageKey || `firmwares/${fw.id}/${entry.file}`));
+      } catch (err) { return next(err); }
+    }
     const requestId = crypto.randomUUID();
     res.setHeader('X-Analytics-Request-Id', requestId);
     res.on('finish', () => {
@@ -1074,6 +1111,49 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   });
 
   /** 上传新固件（multipart：5 个 bin + 可选封面图 + 元数据） */
+  app.get('/api/admin/firmwares', requireAdmin, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ firmwares: store.listFirmwares(db).map(fw => presentFirmware(fw, { admin: true })) });
+  });
+
+  app.put('/api/admin/firmwares/:id/test-result', requireAdmin, (req, res) => {
+    const fw = store.getFirmware(db, req.params.id);
+    if (!fw) return res.status(404).json({ error: '固件不存在' });
+    const result = req.body?.result, notes = String(req.body?.notes || '').trim().slice(0, 2000);
+    if (!['none', 'pass', 'fail'].includes(result)) return res.status(400).json({ error: '测试结果无效' });
+    db.prepare('UPDATE firmwares SET test_result=?, test_notes=?, updated_at=? WHERE id=?')
+      .run(result, notes, Date.now(), fw.id);
+    maybeBackup(ctx);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/firmwares/:id/test-links', requireAdmin, (req, res) => {
+    if (!store.getFirmware(db, req.params.id)) return res.status(404).json({ error: '固件不存在' });
+    res.set('Cache-Control', 'no-store');
+    res.json({ testLinks: store.listFirmwareTestLinks(db, req.params.id) });
+  });
+
+  app.post('/api/admin/firmwares/:id/test-links', requireAdmin, (req, res) => {
+    const fw = store.getFirmware(db, req.params.id);
+    if (!fw) return res.status(404).json({ error: '固件不存在' });
+    if (fw.releaseStatus !== 'beta') return res.status(409).json({ error: '请先将固件设为内测状态' });
+    const days = req.body?.expiresInDays ?? 3;
+    if (!Number.isInteger(days) || days < 1 || days > 30) return res.status(400).json({ error: '内测链接有效期为 1 至 30 天' });
+    const token = crypto.randomBytes(32).toString('base64url'), id = crypto.randomUUID(), now = Date.now();
+    const expiresAt = now + days * 86400000;
+    store.insertFirmwareTestLink(db, { id, firmwareId: fw.id, tokenHash: tokenHash(token), createdAt: now, expiresAt });
+    maybeBackup(ctx);
+    res.set('Cache-Control', 'no-store');
+    res.json({ ok: true, id, token, expiresAt, path: `/?preview=${encodeURIComponent(fw.id)}#token=${token}` });
+  });
+
+  app.delete('/api/admin/firmwares/:id/test-links/:linkId', requireAdmin, (req, res) => {
+    if (!store.getFirmware(db, req.params.id)) return res.status(404).json({ error: '固件不存在' });
+    if (!store.revokeFirmwareTestLink(db, req.params.linkId, req.params.id)) return res.status(404).json({ error: '内测链接不存在或已撤销' });
+    maybeBackup(ctx);
+    res.json({ ok: true });
+  });
+
   app.post('/api/admin/firmwares', requireAdmin, upload.fields([
     ...BIN_KEYS.map((k) => ({ name: k, maxCount: 1 })),
     { name: 'image', maxCount: 1 },
@@ -1085,11 +1165,14 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       }
     };
     try {
+      if (ctx.releaseWriting) return res.status(409).json({ error: '固件发布正在保存，请稍后重试' });
       const name = String(req.body.name || '').trim().slice(0, 64);
       const version = String(req.body.version || '').trim().slice(0, 32);
       const notes = String(req.body.notes || '').trim().slice(0, 2000);
       const gameId = String(req.body.gameId || '').trim();
       const deviceId = String(req.body.deviceId || '').trim();
+      const releaseStatus = req.body.releaseStatus || 'draft';
+      if (releaseStatus !== 'draft') return res.status(400).json({ error: '新固件必须先保存为草稿，再进入内测或发布' });
       if (!name || !version) return res.status(400).json({ error: '名称与版本号必填' });
       // 固件必须挂在「游戏 × 设备」组合上：烧录偏移模板与 manifest chipFamily 都取自设备
       const game = store.getGame(db, gameId);
@@ -1178,13 +1261,23 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
         }
       }
 
+      // 上传对象存储有异步等待；发布可能在上传中开始，落库前必须再次检查。
+      if (ctx.releaseWriting) {
+        if (storage) {
+          await storage.deleteFirmwareFiles?.(files.map(f => f.storageKey || `firmwares/${id}/${f.file}`), imageName).catch(() => {});
+        } else {
+          fs.rmSync(path.join(fwRoot, id), { recursive: true, force: true });
+          if (imageName) fs.rmSync(path.join(imgRoot, imageName), { force: true });
+        }
+        return res.status(409).json({ error: '固件发布正在保存，请稍后重试上传' });
+      }
       const now = Date.now();
       db.exec('BEGIN');
       try {
         store.insertFirmware(db, {
           id, name, version, notes, image: imageName, files,
           chip: device.chipFamily || 'ESP32-S3',
-          gameId, deviceId, createdAt: now, updatedAt: now,
+          gameId, deviceId, releaseStatus, createdAt: now, updatedAt: now,
         });
         // 只有真实分区表已通过验证，才同步修正已有 V2 设备模板。
         if (v2 && partArr?.length && BIN_KEYS.some(key => device.offsets[key] !== V2_OFFSETS[key])) {

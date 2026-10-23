@@ -94,6 +94,18 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 - WebSerial 强制 HTTPS；仅支持桌面 Chrome / Edge / Brave / Opera（Safari、Firefox 不支持），页面有不支持提示横幅。
 - 管理端上传图片（轮播 / 固件封面）在 admin.html 浏览器端用 canvas 压缩为 WebP q0.82（轮播 ≤1600px、封面 ≤800px，仅当压缩后更小时才替换）后再提交，服务端无需图像依赖。
 - **X-Frame-Options 为 SAMEORIGIN**（模拟器 iframe 需要），禁止改回 DENY。
+- 设备表单「导入分区表」支持拖入单个文件、点击及键盘选择，通过 `public/partition-import.js` 在浏览器读取 `.bin/.csv`（≤64KB），校验后填写 `boot_app0/firmware/littlefs`；`bootloader/partitions` 使用芯片默认值并明确提示可手动调整。多文件或无效文件拒绝且保留原偏移。文件不落库，点击保存设备才保存模板；固件上传仍以该次 `partitions.bin` 为准。回归为 `tests/partition-import.test.js`。
+
+## 固件内测与发布
+
+- `firmwares.release_status` 为 `draft / beta / published / withdrawn`。数据库升级把历史数据保留为 published；上传接口固定创建 draft。公开列表、组合 firmwareCount 只统计 published，不能把管理员列表复用到主页。
+- 管理端固件工作区位于 `public/admin-release.js` / `admin-release.css`，按「待发布 / 已上线 / 已撤回」筛选。进入自测只预览选定版本，可记录 `test_result` / `test_notes`；结果不强制卡发布。发布沿用原始文件，可同时更新 stable OTA；撤回移除该版本通道并永久撤销邀请。
+- `GET /api/admin/firmwares` 获取全部版本；`PUT /api/admin/firmwares/:id/state` 接收 `{releaseStatus, otaReleaseId?}`；`PUT .../:id/test-result` 接收 `{result,notes}`；`GET|POST .../:id/test-links` 查询/生成限时链接；`DELETE .../:id/test-links/:linkId` 撤销。
+- `GET /api/firmwares/:id/preview` 由 `src/release-access.js` 检查登录 Cookie 或 beta 邀请令牌；管理员页面导航的读取不依赖自定义请求头。管理 API 继续要求有效会话与 `X-Requested-With: fetch`。preview 返回管理员测试记录，但不暴露管理文件列表或邀请记录。
+- 分享地址 `/?preview=<id>#token=<随机令牌>`。`firmware_test_links` 只存 SHA256 哈希及有效期/撤销状态；明文只生成时返回。清单、封面及文件下载必须重新鉴权，非公开清单须使用本地受保护下载入口再签发存储 URL。令牌不得进入埋点、外链 Referrer 或日志。
+- 设备 beta 订阅尚未开放，本阶段使用 USB 内测；beta OTA 查询只向管理员开放。stable 仅指向 published，beta 仅指向 beta/published。原有签名、偏移、build 高水位规则保持严格。
+- 发布状态与 OTA 通道共用写锁，等待存储备份成功才返回；失败回滚状态、通道、高水位及邀请。保存期间暂停定时备份并拒绝管理并发写；异步上传落库前二次检查，冲突时清理上传文件。内容恢复包含 `firmware_test_links`。
+- 撤回阻止新入口访问，已发出的对象存储预签名仍可在默认 600s 内下载，进行中的下载不能中止。完整流程见 `OTA部署说明.md`，回归覆盖 `tests/firmware-release.test.js` / `storage-backup.test.js`。
 
 ## 实体设备存档备份
 
@@ -174,6 +186,9 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 3. **PostHog 埋点**：`install_failed` 事件带 `phase`（失败阶段）+ `error_code`（归类）+ `error_message`（原始文本截断 120）+ `firmware_id/game/device`；`install_phase_changed` 带每阶段耗时——可还原失败时间线
 
 error_code 归类：user_cancelled / serial_timeout / serial_busy（串口被占或驱动问题）/ manifest_download_failed / firmware_download_failed（bin 下载失败）/ chip_mismatch（芯片型号不符）/ verify_failed / flash_write_failed（写入失败，疑似偏移越界或 flash 不足）/ unknown
+
+- `public/flasher-manifest.js` 在 esp-web-tools 使用清单前检查 HTTP 状态、builds/parts 结构及完整响应的 30s 超时；错误显示后台原因，不继续确认或写入。esp-web-tools 10.4.0 自身忽略 manifest HTTP 状态，409/429 等 `{error}` JSON 会在识别芯片后因 `builds.find` 抛错而永久转圈。不能为修复转圈而放宽 V2 分区校验。
+- 若旧 V2 记录因 `boot_app0 != 0xf000` 返回 409，应撤回旧记录并重新上传同一次构建的正确完整包；设备模板修正不会改变历史固件记录。相关回归为 `tests/flasher-manifest.test.js`。
 
 ## 测试
 

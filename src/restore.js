@@ -43,7 +43,7 @@ function readBackupRows(buf) {
   try {
     src = new DatabaseSync(tmpPath, { readOnly: true });
     const rows = {};
-    for (const table of ['games', 'devices', 'combos', 'simulators', 'firmwares', 'ads', 'slides', 'ota_releases', 'ota_channels']) {
+    for (const table of ['games', 'devices', 'combos', 'simulators', 'firmwares', 'firmware_test_links', 'ads', 'slides', 'ota_releases', 'ota_channels']) {
       const exists = src.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
       rows[table] = exists ? src.prepare(`SELECT * FROM ${table}`).all() : [];
     }
@@ -111,9 +111,9 @@ async function restoreContentFromBackup(db, opts) {
       db.exec('DELETE FROM slides');
       // 新备份连同游戏/设备关系及 OTA 通道恢复；老备份没有这些表仍可读取。
       if (rows.games.length) {
-        db.exec('DELETE FROM ota_channels; DELETE FROM ota_releases; DELETE FROM simulators; DELETE FROM combos; DELETE FROM devices; DELETE FROM games;');
+        db.exec('DELETE FROM ota_channels; DELETE FROM ota_releases; DELETE FROM firmware_test_links; DELETE FROM simulators; DELETE FROM combos; DELETE FROM devices; DELETE FROM games;');
       }
-      for (const table of ['games', 'devices', 'combos', 'simulators', 'firmwares', 'ads', 'slides', 'ota_releases', 'ota_channels']) {
+      for (const table of ['games', 'devices', 'combos', 'simulators', 'firmwares', 'firmware_test_links', 'ads', 'slides', 'ota_releases', 'ota_channels']) {
         const local = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
         for (const row of rows[table]) {
           const columns = local.filter(c => Object.hasOwn(row, c));

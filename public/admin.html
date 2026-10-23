@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GtLeaf 的小屋 · 管理</title>
-<link rel="stylesheet" href="/assets/style.css?v=7">
+<link rel="stylesheet" href="/assets/style.css?v=12">
+<link rel="stylesheet" href="/assets/admin-release.css?v=1">
 <style>
 /* Tab 导航 */
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 18px 0 14px; }
@@ -23,9 +24,9 @@
   background: var(--panel); border: 1px solid var(--line); color: var(--dim); }
 .chip.on { color: var(--accent); border-color: var(--accent); }
 /* 偏移模板输入组 */
-.offset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.offset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-bottom: 12px; }
 .offset-grid .field { margin: 0; }
-.offset-grid input { font-family: monospace; }
+.offset-grid input { font-family: monospace; width: 100%; min-width: 0; }
 /* 矩阵表 */
 .matrix-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .matrix-table th, .matrix-table td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; }
@@ -91,8 +92,12 @@
 
     <!-- ========== 固件 Tab ========== -->
     <div class="tab-page" id="tab-firmware">
-      <div class="panel">
-        <h2>发布新固件</h2>
+      <div class="release-heading">
+        <div><h2>固件</h2><p class="hint">上传、自测，通过后再公开。</p></div>
+        <button type="button" class="btn small" id="new-firmware-btn" aria-controls="firmware-upload-panel" aria-expanded="false" onclick="toggleFirmwareUpload()">上传新固件</button>
+      </div>
+      <div class="panel hidden" id="firmware-upload-panel">
+        <h2>上传新固件</h2>
         <div class="field">
           <label>目标组合（游戏 × 设备，固件归属决定烧录参数与展示位置）</label>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -130,13 +135,19 @@
           <input type="file" id="f-image" accept="image/png,image/jpeg,image/webp">
         </div>
 
-        <button class="btn" id="upload-btn" onclick="doUpload()">上 传 发 布</button>
+        <button class="btn" id="upload-btn" onclick="doUpload()">上传并保存草稿</button>
         <div id="upload-msg" class="msg"></div>
       </div>
 
-      <div class="panel">
-        <h2>已发布版本</h2>
-        <div id="fw-groups"></div>
+      <div class="release-filters" id="release-filters" aria-label="固件状态">
+        <button type="button" class="release-filter" data-state="pending" aria-pressed="true">待发布</button>
+        <button type="button" class="release-filter" data-state="published" aria-pressed="false">已上线</button>
+        <button type="button" class="release-filter" data-state="withdrawn" aria-pressed="false">已撤回</button>
+      </div>
+      <p id="release-message" class="msg" role="status" aria-live="polite"></p>
+      <div class="release-workspace">
+        <div id="fw-groups" class="release-versions" aria-label="版本列表"></div>
+        <aside id="firmware-detail" class="release-detail panel" aria-label="版本详情"><p class="hint">选择一个版本查看详情。</p></aside>
       </div>
     </div>
 
@@ -224,7 +235,7 @@
           <input type="text" id="d-buttons" maxlength="300">
         </div>
         <div class="field">
-          <label>烧录偏移模板（hex 或十进制；上传固件时若工程 partitions.csv 存在则覆盖 firmware/littlefs 两项）</label>
+          <label>烧录偏移模板（hex 或十进制；上传固件时以该次上传的 partitions.bin 为准）</label>
           <div class="offset-grid">
             <div class="field"><label>bootloader</label><input id="off-bootloader" value="0x0"></div>
             <div class="field"><label>partitions</label><input id="off-partitions" value="0x8000"></div>
@@ -232,7 +243,12 @@
             <div class="field"><label>firmware</label><input id="off-firmware" value="0x10000"></div>
             <div class="field"><label>littlefs</label><input id="off-littlefs" value="0x450000"></div>
           </div>
-          <button class="btn secondary small" style="margin-top:6px;" onclick="fillOffsetTemplate()">填入 ESP32-S3 8MB 常用模板</button>
+          <div class="drop-zone" id="d-partition-import" role="button" tabindex="0" aria-label="导入分区表" aria-describedby="d-partition-hint">
+            <div>将分区表拖到这里，或点击选择</div>
+            <div class="dz-hint" id="d-partition-hint">单个 .bin 或 .csv 文件，≤ 64 KB</div>
+          </div>
+          <input type="file" id="d-partition-file" accept=".bin,.csv" hidden onchange="importDevicePartitions(this.files)">
+          <div id="d-partition-msg" class="msg" role="status" aria-live="polite"></div>
         </div>
         <div class="field">
           <label>设备图（PNG / JPEG / WebP，≤ 5MB，主页设备卡片用）</label>
@@ -343,6 +359,15 @@
 
 <div id="toast-box"></div>
 
+<dialog id="release-dialog" class="release-dialog" aria-labelledby="release-dialog-title">
+  <div class="release-dialog-head"><h2 id="release-dialog-title"></h2><button type="button" class="btn secondary small" id="release-dialog-close">关闭</button></div>
+  <div id="release-dialog-body"></div>
+  <p id="release-dialog-message" class="msg err" role="alert"></p>
+  <div id="release-dialog-actions" class="release-actions"></div>
+</dialog>
+
+<script src="/assets/vendor/spark-md5-3.0.2.js"></script>
+<script src="/assets/partition-import.js?v=1"></script>
 <script>
 const BIN_KEYS = ['bootloader', 'partitions', 'boot_app0', 'firmware', 'littlefs'];
 const H = { 'X-Requested-With': 'fetch' };
@@ -367,7 +392,7 @@ for (const key of BIN_KEYS) {
 }
 const hint = document.createElement('div');
 hint.className = 'hint';
-hint.textContent = '烧录偏移以设备模板为准；未配置模板时才从默认固件工程读取。微雪 V2 请使用自己的完整模板。';
+hint.textContent = '请上传同一次构建的完整文件，烧录位置优先读取上传的分区表。微雪 V2 必须使用匹配的分区布局。';
 rowsEl.appendChild(hint);
 
 function show(id) { document.getElementById(id).classList.remove('hidden'); }
@@ -587,84 +612,25 @@ async function doUpload() {
     const res = await fetch('/api/admin/firmwares', { method: 'POST', headers: H, body: fd });
     const data = await res.json();
     if (res.ok) {
-      msg.className = 'msg ok'; msg.textContent = '发布成功，主页已可刷入。';
+      msg.className = 'msg ok'; msg.textContent = '草稿已保存，可进入自测。';
       document.getElementById('f-notes').value = '';
       for (const key of BIN_KEYS) {
         document.getElementById('file-' + key).value = '';
         document.getElementById('sz-' + key).textContent = '';
       }
       document.getElementById('f-image').value = '';
-      fillNextVersion(); loadList();
+      fillNextVersion(); await loadList(data.id);
     } else {
       msg.className = 'msg err'; msg.textContent = data.error || '上传失败';
     }
+  } catch (error) {
+    msg.className = 'msg err'; msg.textContent = error.message || '上传失败';
   } finally {
-    btn.disabled = false; btn.textContent = '上 传 发 布';
+    btn.disabled = false; btn.textContent = '上传并保存草稿';
   }
 }
 
-// ---- 固件列表：按 游戏 → 设备 分组 ----
-async function loadList() {
-  const { firmwares } = await (await fetch('/api/firmwares')).json();
-  const box = document.getElementById('fw-groups');
-  box.innerHTML = '';
-  if (!firmwares.length) {
-    box.innerHTML = '<div class="hint">还没有固件，上传第一个版本吧。</div>';
-    return;
-  }
-  const gameName = (id) => { const g = gamesCache.find((x) => x.id === id); return g ? g.name : '（未挂载）'; };
-  const deviceName = (id) => { const d = devicesCache.find((x) => x.id === id); return d ? d.name : '（未知设备）'; };
-  // 分组：gameId → deviceId → [fw]
-  const groups = new Map();
-  for (const fw of firmwares) {
-    const gk = fw.gameId || '_none';
-    const dk = fw.deviceId || '_none';
-    if (!groups.has(gk)) groups.set(gk, new Map());
-    if (!groups.get(gk).has(dk)) groups.get(gk).set(dk, []);
-    groups.get(gk).get(dk).push(fw);
-  }
-  for (const [gk, devices] of groups) {
-    const h = document.createElement('h3');
-    h.style.cssText = 'margin:14px 0 6px; color:var(--accent); font-size:15px;';
-    h.textContent = gameName(gk === '_none' ? null : gk);
-    box.appendChild(h);
-    for (const [dk, list] of devices) {
-      const sub = document.createElement('div');
-      sub.className = 'hint';
-      sub.style.margin = '4px 0';
-      sub.textContent = '设备：' + deviceName(dk === '_none' ? null : dk);
-      box.appendChild(sub);
-      const table = document.createElement('table');
-      table.className = 'admin-table';
-      table.innerHTML = '<thead><tr><th>版本</th><th>名称</th><th>大小</th><th>刷机次数</th><th>发布时间</th><th>操作</th></tr></thead>';
-      const tbody = document.createElement('tbody');
-      for (const fw of list) {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-          <td class="mono">v${fw.version}</td>
-          <td>${escHtml(fw.name)}</td>
-          <td class="mono">${fmtSize(fw.totalSize)}</td>
-          <td class="mono">${fw.downloads}</td>
-          <td class="mono">${fmtDate(fw.createdAt)}</td>
-          <td></td>`;
-        const ops = tr.lastElementChild;
-        const editBtn = document.createElement('button');
-        editBtn.className = 'btn secondary small';
-        editBtn.textContent = '编辑';
-        editBtn.onclick = () => doEdit(fw);
-        const delBtn = document.createElement('button');
-        delBtn.className = 'btn danger small';
-        delBtn.textContent = '删除';
-        delBtn.onclick = () => doDelete(fw);
-        ops.append(editBtn, delBtn);
-        tbody.appendChild(tr);
-      }
-      table.appendChild(tbody);
-      box.appendChild(table);
-    }
-  }
-}
-
+// 固件列表与发布操作由 admin-release.js 管理。
 async function doEdit(fw) {
   const name = prompt('固件名称', fw.name);
   if (name === null) return;
@@ -889,14 +855,74 @@ function renderDeviceList() {
   }
 }
 
-function fillOffsetTemplate() {
-  // ESP32-S3 8MB 常用模板（与 StickMon 工程一致）
-  document.getElementById('off-bootloader').value = '0x0';
-  document.getElementById('off-partitions').value = '0x8000';
-  document.getElementById('off-boot_app0').value = '0xe000';
-  document.getElementById('off-firmware').value = '0x10000';
-  document.getElementById('off-littlefs').value = '0x450000';
+let partitionImportGeneration = 0;
+
+function resetPartitionImport() {
+  partitionImportGeneration++;
+  document.getElementById('d-partition-file').value = '';
+  document.getElementById('d-partition-import').classList.remove('over');
+  const msg = document.getElementById('d-partition-msg');
+  msg.className = 'msg'; msg.textContent = '';
 }
+
+async function importDevicePartitions(files) {
+  const file = files[0];
+  if (!file) return;
+  const generation = ++partitionImportGeneration;
+  const msg = document.getElementById('d-partition-msg');
+  msg.className = 'msg'; msg.textContent = '正在读取分区表…';
+  try {
+    if (files.length !== 1) throw new Error('每次只能导入一个分区表文件');
+    if (!file.size || file.size > StickMonPartitionImport.MAX_FILE_SIZE) throw new Error('请选择不超过 64 KB 的分区表文件');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (generation !== partitionImportGeneration) return;
+    const result = StickMonPartitionImport.parse(bytes, file.name, document.getElementById('d-chip').value,
+      data => SparkMD5.ArrayBuffer.hash(data.buffer));
+    for (const [key, value] of Object.entries(result.offsets)) document.getElementById('off-' + key).value = '0x' + value.toString(16);
+    const capacityHint = result.end > Number(document.getElementById('d-flash').value) * 1048576
+      ? ' 当前 Flash 容量小于分区表范围，请核对设备的 Flash (MB)。' : '';
+    msg.className = 'msg ok';
+    msg.textContent = `已导入 ${file.name}。boot_app0、firmware、littlefs 来自分区表；bootloader 和 partitions 使用芯片默认值，如有自定义请手动调整。${capacityHint}`;
+  } catch (error) {
+    if (generation !== partitionImportGeneration) return;
+    msg.className = 'msg err'; msg.textContent = '导入失败：' + error.message + '。原偏移未更改。';
+  } finally {
+    if (generation === partitionImportGeneration) document.getElementById('d-partition-file').value = '';
+  }
+}
+
+(function initPartitionDropZone() {
+  const zone = document.getElementById('d-partition-import');
+  const picker = document.getElementById('d-partition-file');
+  let depth = 0;
+  zone.addEventListener('click', () => picker.click());
+  zone.addEventListener('keydown', event => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      picker.click();
+    }
+  });
+  zone.addEventListener('dragenter', event => {
+    event.preventDefault();
+    depth++;
+    if (Array.from(event.dataTransfer.types).includes('Files')) zone.classList.add('over');
+  });
+  zone.addEventListener('dragover', event => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  });
+  zone.addEventListener('dragleave', () => {
+    depth = Math.max(0, depth - 1);
+    if (!depth) zone.classList.remove('over');
+  });
+  zone.addEventListener('drop', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    depth = 0;
+    zone.classList.remove('over');
+    if (event.dataTransfer.files.length) importDevicePartitions(event.dataTransfer.files);
+  });
+})();
 
 function readOffsetsForm() {
   const out = {};
@@ -905,6 +931,7 @@ function readOffsetsForm() {
 }
 
 function fillDeviceForm(d) {
+  resetPartitionImport();
   document.getElementById('d-edit-id').value = d.id;
   document.getElementById('d-slug').value = d.slug;
   document.getElementById('device-slug-field').style.display = 'none';
@@ -939,7 +966,8 @@ function resetDeviceForm() {
   document.getElementById('d-image').value = '';
   document.getElementById('d-sort').value = '0';
   document.getElementById('d-enabled').checked = true;
-  fillOffsetTemplate();
+  resetPartitionImport();
+  for (const k of BIN_KEYS) document.getElementById('off-' + k).value = document.getElementById('off-' + k).defaultValue;
   document.getElementById('device-form-title').textContent = '新增设备';
   document.getElementById('d-save-btn').textContent = '新 增 设 备';
   hide('d-cancel-btn');
@@ -1269,8 +1297,9 @@ async function deleteAd(a) {
   else alert((await res.json()).error || '删除失败');
 }
 
-checkSession();
 </script>
-<script src="/assets/admin-ota.js"></script>
+<script src="/assets/admin-release.js?v=1"></script>
+<script src="/assets/admin-ota.js?v=2"></script>
+<script>checkSession();</script>
 </body>
 </html>

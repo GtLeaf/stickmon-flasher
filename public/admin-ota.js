@@ -4,7 +4,7 @@ async function loadOta() {
   const message = document.getElementById('ota-message');
   try {
     const [otaRes, firmwareRes] = await Promise.all([
-      fetch('/api/admin/ota', { headers: H }), fetch('/api/firmwares'),
+      fetch('/api/admin/ota', { headers: H }), fetch('/api/admin/firmwares', { headers: H }),
     ]);
     if (!otaRes.ok || !firmwareRes.ok) throw new Error('加载失败');
     const ota = await otaRes.json(), list = await firmwareRes.json();
@@ -12,14 +12,14 @@ async function loadOta() {
     const previous = select.value; select.replaceChildren();
     const device = devicesCache.find(d => d.slug === ota.deviceSlug);
     const game = gamesCache.find(g => g.slug === 'stickmon');
-    const firmwares = (list.firmwares || []).filter(f => f.deviceId === device?.id && f.gameId === game?.id);
+    const firmwares = (list.firmwares || []).filter(f => f.deviceId === device?.id && f.gameId === game?.id && f.releaseStatus !== 'withdrawn');
     if (!firmwares.length) {
       const option = document.createElement('option'); option.value = '';
       option.textContent = '请先上传微雪 V2 固件'; select.appendChild(option);
     }
     for (const fw of firmwares) {
       const option = document.createElement('option'); option.value = fw.id;
-      option.textContent = `${fw.name} ${fw.version} (${fw.id.slice(0, 8)})`;
+      option.textContent = `${fw.name} ${fw.version} · ${{ draft: '草稿', beta: '内测中', published: '已上线' }[fw.releaseStatus] || '已上线'}`;
       select.appendChild(option);
     }
     if ([...select.options].some(o => o.value === previous)) select.value = previous;
@@ -32,7 +32,10 @@ async function loadOta() {
       item.appendChild(label);
       for (const channel of ['stable', 'beta']) {
         const button = document.createElement('button'); button.className = 'btn secondary small';
-        button.textContent = `发布到 ${channel}`;
+        button.textContent = channel === 'stable' ? '推送正式 OTA' : '推送内测 OTA';
+        const fw = (list.firmwares || []).find(f => f.id === r.firmwareId);
+        button.disabled = channel === 'stable' ? fw?.releaseStatus !== 'published' : !['published', 'beta'].includes(fw?.releaseStatus);
+        if (button.disabled) button.title = channel === 'stable' ? '请先在固件页发布正式版' : '请先在固件页进入内测';
         button.onclick = () => setOtaChannel(r.flavor, channel, r.id);
         item.appendChild(button);
       }
@@ -57,6 +60,7 @@ async function importOtaRelease() {
     const data = await res.json(); if (!res.ok) throw new Error(data.error);
     message.textContent = '签名与固件匹配，发布记录已保存。选择更新通道即可推送。';
     await loadOta();
+    await loadList();
   } catch (err) { message.textContent = err.message; }
 }
 async function setOtaChannel(flavor, channel, releaseId) {
@@ -67,4 +71,5 @@ async function setOtaChannel(flavor, channel, releaseId) {
   const data = await res.json();
   document.getElementById('ota-message').textContent = res.ok ? '更新通道已保存' : data.error;
   await loadOta();
+  await loadList();
 }

@@ -25,6 +25,12 @@ pio run -t buildfs         # 产出 littlefs.bin
 
 烧录偏移由服务端启动时读取 `partitions_stickmon_8mb.csv`（可用 `PARTITIONS_CSV` 环境变量覆盖）自动确定，管理页无需填写；分区表调整后直接重新上传即可，无需重启服务。
 
+## 自测后再上线
+
+新上传固件默认保存为私有草稿。管理员可进入自测页，通过 USB 刷入并记录结果，也可生成限时内测链接。确认后点击「发布正式版」公开网页刷机，可选同步推送匹配的微雪 V2 正式 OTA；撤回会停止公开入口、OTA 和已有邀请。
+
+历史版本升级后保持已上线。当前内测通过 USB 完成，设备 beta OTA 订阅尚未开放。操作流程及撤回边界见 [OTA 部署说明](./OTA部署说明.md#自测与正式发布)。
+
 ## 前端约定
 
 - 玩家可见文案集中在 `public/flasher-i18n.js`（`window.FLASHER_I18N`）：`dialog` 是 esp-web-tools 弹窗的英中对照表（主页通过监听弹窗 shadowRoot 实时替换），`debug` 是串口调试面板文案。新增弹窗文案先补对照表。

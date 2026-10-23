@@ -108,4 +108,4 @@ const requireAdmin = (ctx) => (req, res, next) => {
   next();
 };
 
-module.exports = { ensureAdmin, loginHandler, logoutHandler, meHandler, requireAdmin };
+module.exports = { ensureAdmin, loginHandler, logoutHandler, meHandler, requireAdmin, getSessionToken, isValidSession };

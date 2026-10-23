@@ -301,20 +301,37 @@ async function cleanupOldBackups() {
 /** 备份本地数据库到对象存储（失败不抛出，仅打日志） */
 let _backupTimer = null;
 let _backupPending = false;
+let _backupPath = null;
+let _backupPauses = 0;
+let _lastBackupTimestamp = 0;
 function scheduleBackup(localPath, delayMs = 2000) {
   _backupPending = true;
-  if (_backupTimer) return;
+  _backupPath = localPath;
+  if (_backupTimer || _backupPauses) return;
   _backupTimer = setTimeout(async () => {
     _backupTimer = null;
     if (!_backupPending) return;
     _backupPending = false;
     try {
-      await doBackup(localPath);
+      await doBackup(_backupPath);
       await cleanupOldBackups().catch(e => console.warn('[storage] 清理旧备份失败:', e.message));
     } catch (e) {
       console.warn('[storage] 数据库备份失败:', e.message);
     }
   }, delayMs);
+}
+
+/** 发布流程暂时修改 DB 时暂停延迟备份，结束或回滚后再拍最终状态。 */
+function pauseScheduledBackups() {
+  _backupPauses++;
+  if (_backupTimer) { clearTimeout(_backupTimer); _backupTimer = null; }
+  let resumed = false;
+  return () => {
+    if (resumed) return;
+    resumed = true;
+    _backupPauses--;
+    if (!_backupPauses && _backupPending) scheduleBackup(_backupPath);
+  };
 }
 
 async function doBackup(localPath) {
@@ -333,7 +350,8 @@ async function doBackup(localPath) {
     throw new Error('数据库 checkpoint 失败：' + e.message);
   }
   // 备份主 db 文件（使用时间戳确保唯一性，同时便于恢复时找最新的）
-  const timestamp = Date.now();
+  const timestamp = Math.max(Date.now(), _lastBackupTimestamp + 1);
+  _lastBackupTimestamp = timestamp;
   const mainName = `flasher_${timestamp}.db`;
   const buf = fs.readFileSync(localPath);
   await storage.uploadFile({
@@ -359,5 +377,5 @@ module.exports = {
   // games / devices images
   uploadGameCover, uploadDeviceImage, getImageUrl, deleteImage,
   // db backup
-  restoreDb, listDbBackups, fetchBackup, scheduleBackup, backupNow: doBackup,
+  restoreDb, listDbBackups, fetchBackup, scheduleBackup, pauseScheduledBackups, backupNow: doBackup,
 };

@@ -26,6 +26,7 @@ function initDb(dbPath) {
       files      TEXT NOT NULL,          -- JSON: [{key, file, offset, size, sha256}]
       chip       TEXT NOT NULL DEFAULT 'ESP32-S3',
       downloads  INTEGER NOT NULL DEFAULT 0,
+      release_status TEXT NOT NULL DEFAULT 'published', -- draft/beta/published/withdrawn
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
@@ -99,6 +100,21 @@ function initDb(dbPath) {
   const fwCols = db.prepare('PRAGMA table_info(firmwares)').all().map((c) => c.name);
   if (!fwCols.includes('game_id')) db.exec('ALTER TABLE firmwares ADD COLUMN game_id TEXT');
   if (!fwCols.includes('device_id')) db.exec('ALTER TABLE firmwares ADD COLUMN device_id TEXT');
+  if (!fwCols.includes('release_status')) db.exec("ALTER TABLE firmwares ADD COLUMN release_status TEXT NOT NULL DEFAULT 'published'");
+  if (!fwCols.includes('test_result')) db.exec("ALTER TABLE firmwares ADD COLUMN test_result TEXT NOT NULL DEFAULT 'none'");
+  if (!fwCols.includes('test_notes')) db.exec("ALTER TABLE firmwares ADD COLUMN test_notes TEXT NOT NULL DEFAULT ''");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS firmware_test_links (
+      id TEXT PRIMARY KEY,
+      firmware_id TEXT NOT NULL REFERENCES firmwares(id),
+      token_hash TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      revoked_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_firmware_test_links_firmware ON firmware_test_links(firmware_id);
+    CREATE INDEX IF NOT EXISTS idx_firmware_test_links_expiry ON firmware_test_links(expires_at);
+  `);
   require('./ota').initOtaSchema(db);
   // 定期清理过期 session
   setInterval(() => {
@@ -122,6 +138,9 @@ function rowToFirmware(row) {
     gameId: row.game_id || null,
     deviceId: row.device_id || null,
     downloads: row.downloads,
+    releaseStatus: row.release_status || 'published',
+    testResult: row.test_result || 'none',
+    testNotes: row.test_notes || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     totalSize: files.reduce((s, f) => s + f.size, 0),
@@ -146,18 +165,54 @@ function getFirmware(db, id) {
 
 function insertFirmware(db, fw) {
   db.prepare(`
-    INSERT INTO firmwares (id, name, version, notes, image, files, chip, game_id, device_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO firmwares (id, name, version, notes, image, files, chip, game_id, device_id, release_status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(fw.id, fw.name, fw.version, fw.notes, fw.image, JSON.stringify(fw.files),
-    fw.chip || 'ESP32-S3', fw.gameId || null, fw.deviceId || null, fw.createdAt, fw.updatedAt);
+    fw.chip || 'ESP32-S3', fw.gameId || null, fw.deviceId || null,
+    fw.releaseStatus || 'published', fw.createdAt, fw.updatedAt);
 }
 
-function updateFirmwareMeta(db, id, { name, version, notes }) {
-  db.prepare('UPDATE firmwares SET name = ?, version = ?, notes = ?, updated_at = ? WHERE id = ?')
-    .run(name, version, notes, Date.now(), id);
+function updateFirmwareMeta(db, id, { name, version, notes, releaseStatus }) {
+  if (releaseStatus === undefined) {
+    db.prepare('UPDATE firmwares SET name = ?, version = ?, notes = ?, updated_at = ? WHERE id = ?')
+      .run(name, version, notes, Date.now(), id);
+  } else {
+    db.prepare('UPDATE firmwares SET name = ?, version = ?, notes = ?, release_status = ?, updated_at = ? WHERE id = ?')
+      .run(name, version, notes, releaseStatus, Date.now(), id);
+  }
+}
+
+function updateFirmwareStatus(db, id, releaseStatus) {
+  db.prepare('UPDATE firmwares SET release_status = ?, updated_at = ? WHERE id = ?')
+    .run(releaseStatus, Date.now(), id);
+}
+
+function listFirmwareTestLinks(db, firmwareId) {
+  return db.prepare(`SELECT id, firmware_id AS firmwareId, created_at AS createdAt,
+      expires_at AS expiresAt, revoked_at AS revokedAt
+    FROM firmware_test_links WHERE firmware_id = ? ORDER BY created_at DESC`).all(firmwareId);
+}
+
+function getFirmwareTestLinkByTokenHash(db, tokenHash) {
+  return db.prepare(`SELECT id, firmware_id AS firmwareId, created_at AS createdAt,
+      expires_at AS expiresAt, revoked_at AS revokedAt
+    FROM firmware_test_links
+    WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?`).get(tokenHash, Date.now());
+}
+
+function insertFirmwareTestLink(db, { id, firmwareId, tokenHash, createdAt, expiresAt }) {
+  db.prepare(`INSERT INTO firmware_test_links
+    (id, firmware_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`)
+    .run(id, firmwareId, tokenHash, createdAt, expiresAt);
+}
+
+function revokeFirmwareTestLink(db, id, firmwareId) {
+  return db.prepare('UPDATE firmware_test_links SET revoked_at = ? WHERE id = ? AND firmware_id = ? AND revoked_at IS NULL')
+    .run(Date.now(), id, firmwareId).changes > 0;
 }
 
 function deleteFirmware(db, id) {
+  db.prepare('DELETE FROM firmware_test_links WHERE firmware_id = ?').run(id);
   db.prepare('DELETE FROM firmwares WHERE id = ?').run(id);
 }
 
@@ -178,7 +233,8 @@ function suggestNextVersion(db, gameId, deviceId) {
 
 module.exports = {
   initDb, listFirmwares, listFirmwaresByCombo, getFirmware, insertFirmware,
-  updateFirmwareMeta, deleteFirmware, bumpDownloads, suggestNextVersion,
+  updateFirmwareMeta, updateFirmwareStatus, listFirmwareTestLinks, getFirmwareTestLinkByTokenHash,
+  insertFirmwareTestLink, revokeFirmwareTestLink, deleteFirmware, bumpDownloads, suggestNextVersion,
   listSlides, insertSlide, getSlide, deleteSlide, swapSlideOrder,
   listAds, listEnabledAds, insertAd, getAd, updateAdMeta, deleteAd,
   getSetting, setSetting,

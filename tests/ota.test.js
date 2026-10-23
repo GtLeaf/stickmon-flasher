@@ -119,7 +119,7 @@ test('发布与通道隔离、下载一致性、撤回及禁删', async t => {
   assert.equal((await api('/api/admin/ota/channels/lite/stable', 'PUT', { releaseId: null })).status, 200);
   assert.deepEqual(await (await api(latest)).json(), { noUpdate: true });
   const download = await api(`/api/ota/v1/releases/${id}/firmware.bin`);
-  assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
+  assert.equal(download.status, 404);
   const old = await (await api('/api/admin/ota/releases', 'POST', { firmwareId: 'fw', envelope: signed({ build: 99 }) })).json();
   assert.equal((await api('/api/admin/ota/channels/lite/stable', 'PUT', { releaseId: old.id })).status, 400);
 });
@@ -168,4 +168,46 @@ test('备份完成前不向设备暴露新通道', async t => {
   assert.equal((await api('/api/ota/v1/latest?target=waveshare-amoled-1.8-v2&flavor=lite')).status, 503);
   release(); assert.equal((await publish).status, 200);
   assert.equal((await api('/api/ota/v1/latest?target=waveshare-amoled-1.8-v2&flavor=lite')).status, 200);
+});
+
+test('草稿/内测/正式状态约束 OTA 通道与直链，撤回同时停掉更新入口', async t => {
+  process.env.OTA_PUBLIC_BASE_URL = 'https://updates.example.test';
+  t.after(() => delete process.env.OTA_PUBLIC_BASE_URL);
+  const { db, api } = await fixture(t);
+  store.updateFirmwareStatus(db, 'fw', 'draft');
+  const { id } = await (await api('/api/admin/ota/releases', 'POST', { firmwareId: 'fw', envelope: signed() })).json();
+  const file = `/api/ota/v1/releases/${id}/firmware.bin`;
+  const latest = '/api/ota/v1/latest?target=waveshare-amoled-1.8-v2&flavor=lite';
+  assert.equal((await api(file, 'GET', undefined, false)).status, 404);
+  for (const channel of ['stable', 'beta']) assert.equal((await api('/api/admin/ota/channels/lite/' + channel, 'PUT', { releaseId: id })).status, 400);
+  assert.equal((await api('/api/admin/firmwares/fw/state', 'PUT', { releaseStatus: 'beta', otaReleaseId: id })).status, 200);
+  assert.equal((await api(latest + '&channel=beta', 'GET', undefined, false)).status, 401);
+  assert.equal((await api(latest + '&channel=beta')).status, 200);
+  assert.deepEqual(await (await api(latest, 'GET', undefined, false)).json(), { noUpdate: true });
+  assert.equal((await api(file, 'GET', undefined, false)).status, 404);
+  assert.deepEqual(Buffer.from(await (await api(file)).arrayBuffer()), bytes);
+  assert.equal((await api('/api/admin/ota/channels/lite/stable', 'PUT', { releaseId: id })).status, 400);
+  assert.equal((await api('/api/admin/firmwares/fw/state', 'PUT', { releaseStatus: 'published', otaReleaseId: id })).status, 200);
+  assert.equal((await api(latest, 'GET', undefined, false)).status, 200);
+  assert.deepEqual(Buffer.from(await (await api(file, 'GET', undefined, false)).arrayBuffer()), bytes);
+  assert.equal((await api('/api/admin/firmwares/fw/state', 'PUT', { releaseStatus: 'withdrawn' })).status, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM ota_channels').get().n, 0);
+  assert.equal(store.getSetting(db, 'ota_high_lite_stable'), '100');
+  assert.equal((await api(file, 'GET', undefined, false)).status, 404);
+  assert.deepEqual(await (await api(latest, 'GET', undefined, false)).json(), { noUpdate: true });
+});
+
+test('联合正式发布备份失败还原固件状态、通道与最高 build', async t => {
+  let fail = false;
+  const { db, api } = await fixture(t, { backupNow: async () => { if (fail) throw Error('offline'); }, scheduleBackup() {} });
+  store.updateFirmwareStatus(db, 'fw', 'beta');
+  const { id } = await (await api('/api/admin/ota/releases', 'POST', { firmwareId: 'fw', envelope: signed() })).json();
+  await api('/api/admin/ota/channels/lite/beta', 'PUT', { releaseId: id });
+  fail = true;
+  assert.equal((await api('/api/admin/firmwares/fw/state', 'PUT', { releaseStatus: 'published', otaReleaseId: id })).status, 400);
+  assert.equal(store.getFirmware(db, 'fw').releaseStatus, 'beta');
+  assert.equal(db.prepare("SELECT release_id FROM ota_channels WHERE channel='beta'").get().release_id, id);
+  assert.equal(db.prepare("SELECT release_id FROM ota_channels WHERE channel='stable'").get(), undefined);
+  assert.equal(store.getSetting(db, 'ota_high_lite_stable'), null);
+  assert.equal(store.getSetting(db, 'ota_high_lite_beta'), '100');
 });
