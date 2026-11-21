@@ -42,7 +42,7 @@
     const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
     return Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, '0')).join('');
   }
-  function parseTable(bytes, md5) {
+  function parsePartitions(bytes, md5) {
     requireThat(bytes instanceof Uint8Array && bytes.length === TABLE_SIZE, '分区表读取不完整。');
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const entries = [];
@@ -70,6 +70,10 @@
     }
     requireThat(ended && checked && entries.length > 0, '分区表缺少完整性校验，暂不支持。');
     requireThat(!entries.some(e => e.type === 1 && e.subtype === 4), '暂不支持使用 NVS 加密的设备。');
+    return entries;
+  }
+  function parseTable(bytes, md5) {
+    const entries = parsePartitions(bytes, md5);
     const nvs = entries.find(e => e.label === 'nvs' && e.type === 1 && e.subtype === 2);
     requireThat(nvs && nvs.offset === 0x9000 && nvs.size === NVS_SIZE && nvs.flags === 0, '此设备的存档分区不属于受支持的微雪 V2 布局。');
     requireThat(entries.some(e => e.type === 1 && e.subtype === 0x82 && e.label === 'resources') && entries.some(e => e.type === 0), '未找到微雪固件所需的资源与应用分区。');
@@ -141,5 +145,5 @@
     const readback = await driver.read(backup.nvs.offset, backup.nvs.size);
     requireThat(equal(backup.data, readback), '恢复后的内容校验失败。请保留备份文件，保持设备连接并重新恢复。');
   }
-  return {DEVICE,deviceSlugs,supportsCombo,FORMAT,TABLE_OFFSET,TABLE_SIZE,MAX_FILE_SIZE,canonical,sha256,equal,parseTable,checkNvs,checkIdentity,encode,decode,capture,prepareRestore,restore};
+  return {DEVICE,deviceSlugs,supportsCombo,FORMAT,TABLE_OFFSET,TABLE_SIZE,MAX_FILE_SIZE,canonical,sha256,equal,parsePartitions,parseTable,checkNvs,checkIdentity,encode,decode,capture,prepareRestore,restore};
 });

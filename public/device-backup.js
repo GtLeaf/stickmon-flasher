@@ -3,6 +3,7 @@
 (function() {
   const C = window.DeviceBackupCore;
   const T = window.FLASHER_I18N.backup;
+  const P = window.FLASHER_I18N.photoStorageRepair;
   const section = document.getElementById('device-backup');
   const dialog = document.getElementById('backup-dialog');
   const title = document.getElementById('backup-title');
@@ -102,7 +103,7 @@
       return run();
     });
   }
-  async function withDevice(run) {
+  async function withDevice(run, connect = window.connectDeviceBackup) {
     if (busy) return;
     setBusy(true); close.disabled = true;
     resetWarning = '';
@@ -112,7 +113,7 @@
       const port = await navigator.serial.requestPort();
       return await exclusive(async () => {
         message(T.connecting);
-        driver = await window.connectDeviceBackup(port);
+        driver = await connect(port);
         try {
           const result = await run(driver);
           success = true;
@@ -152,6 +153,63 @@
     }}]);
     check(T.confirmBoard, value => {confirmed=value;render();});
     render();
+  }
+  function showFlashOptions(button, repairManifest) {
+    display(repairManifest ? P.preflightTitle : T.preflightTitle,
+      repairManifest ? P.preflightNote : T.preflightNote);
+    buttons([
+      {text:T.backupFirst,style:'backup-primary',run:()=>offerBackup(button)},
+      {text:T.flashDirect,run:()=>continueFlash(button)},
+    ]);
+    if (repairManifest) {
+      const link = document.createElement('button');
+      link.type = 'button';
+      link.className = 'backup-repair-link';
+      link.textContent = P.entry;
+      link.onclick = () => confirmPhotoRepair(button, repairManifest);
+      actions.appendChild(link);
+    }
+  }
+  function confirmPhotoRepair(button, manifestUrl) {
+    display(P.confirmTitle, P.confirmNote);
+    const warning = document.createElement('p');
+    warning.className = 'backup-repair-warning';
+    warning.textContent = P.clearAlbum;
+    detail.appendChild(warning);
+    buttons([
+      {text:P.back,run:()=>showFlashOptions(button, manifestUrl)},
+      {text:P.confirm,style:'flash-btn',run:()=>runPhotoRepair(button, manifestUrl)},
+    ]);
+    actions.querySelector('button').focus();
+  }
+  async function runPhotoRepair(button, manifestUrl) {
+    display(P.working, P.keepConnected);
+    try {
+      const initializationError = await withDevice(async driver => {
+        message(P.downloading);
+        const images = await window.PhotoStorageRepair.downloadPackage(manifestUrl, window.fetch);
+        moveProgress(P.flashing, 0);
+        await driver.flashRepairPackage(images, value => moveProgress(P.flashing, value));
+        progress.hidden = true;
+        message(P.initializing);
+        try {
+          await driver.initializePhotoStorage();
+        } catch (error) {
+          return error;
+        }
+        return null;
+      }, window.connectDevicePhotoRepair);
+      if (initializationError) {
+        display(P.partialFailure, P.failedNote + resetWarning);
+        message(friendlyError(initializationError), true);
+      } else {
+        display(P.complete, P.tryCamera + resetWarning);
+      }
+    } catch (error) {
+      display(P.failed, P.failedNote + resetWarning);
+      message(friendlyError(error), true);
+      buttons([{text:P.retry,run:()=>confirmPhotoRepair(button, manifestUrl)}]);
+    }
   }
   function describeFile(backup) {
     const text = document.createElement('p');
@@ -227,14 +285,13 @@
       document.getElementById('backup-inline-status').textContent = supported ? '' : T.browserRequired;
       for (const id of ['backup-export','backup-import']) document.getElementById(id).disabled = !supported;
     },
-    guardFlash(event,button) {
+    guardFlash(event, button, repairManifest) {
       if (approvedFlash.has(button)) {approvedFlash.delete(button);return;}
       if (busy) {event.preventDefault();event.stopImmediatePropagation();return;}
       if (!supported || !C.supportsCombo(target)) return;
       event.preventDefault();event.stopImmediatePropagation();
       if (!open()) return;
-      display(T.preflightTitle,T.preflightNote);
-      buttons([{text:T.backupFirst,style:'backup-primary',run:()=>offerBackup(button)},{text:T.flashDirect,run:()=>continueFlash(button)}]);
+      showFlashOptions(button, repairManifest);
     },
   };
 })();

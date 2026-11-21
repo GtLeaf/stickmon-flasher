@@ -173,6 +173,9 @@ body {
 .backup-check { display:flex; align-items:flex-start; gap:10px; margin-top:18px; color:var(--text); cursor:pointer; }
 .backup-check input { width:16px; height:16px; margin-top:3px; flex:none; accent-color:var(--accent); }
 #backup-detail p { margin-top:12px; }
+#backup-detail .backup-repair-warning { color:var(--accent); }
+.backup-repair-link { flex:0 0 100%; padding:3px 0; border:0; background:transparent; color:var(--dim); font:inherit; font-size:13px; text-align:left; text-decoration:underline; cursor:pointer; }
+.backup-repair-link:hover { color:var(--accent); }
 #backup-status { margin-top:16px; color:var(--dim); font-size:13px; overflow-wrap:anywhere; }
 #backup-status.error { color:#f0b9b9; }
 #backup-status:empty { display:none; }

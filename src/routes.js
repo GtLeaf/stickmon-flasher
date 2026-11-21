@@ -11,6 +11,7 @@ const analytics = require('./analytics');
 const { inspectSimulator, registerBundledSimulators } = require('./simulators');
 const { consumeBytes, DAILY_BYTE_CAP } = require('./ratelimit');
 const { supportsCombo, deviceSlugs } = require('../public/device-backup-core');
+const { matchesPackage } = require('../public/photo-storage-repair');
 const { RELEASE_STATUSES, isAdmin, tokenHash, mayReadFirmware, localAccessQuery } = require('./release-access');
 const { V2_OFFSETS, parseUsbTable, resolveUsbFiles, readFirmwarePartition, validateV2OtaTable } = require('./firmware-layout');
 
@@ -180,6 +181,14 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     };
   }
 
+  function offersPhotoRepair(fw, files = fw.files, checkOffsets = false) {
+    if (!matchesPackage(files, checkOffsets)) return false;
+    const device = fw.deviceId && store.getDevice(db, fw.deviceId);
+    const game = fw.gameId && store.getGame(db, fw.gameId);
+    return device?.chipFamily === 'ESP32-S3' && device.flashMb === 16 &&
+      supportsCombo({ game, device }, process.env.OTA_DEVICE_SLUG);
+  }
+
   function presentFirmware(fw, { admin = false, query = '' } = {}) {
     const result = {
       id: fw.id, name: fw.name, version: fw.version, notes: fw.notes,
@@ -189,6 +198,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       image: fw.image ? `/api/firmwares/${fw.id}/image${query}` : null,
       manifestUrl: `/api/firmwares/${fw.id}/manifest.json${query}`,
     };
+    if (offersPhotoRepair(fw)) result.photoStorageRepair = true;
     if (admin) Object.assign(result, { files: fw.files, testResult: fw.testResult,
       testNotes: fw.testNotes, testLinks: store.listFirmwareTestLinks(db, fw.id) });
     return result;
@@ -397,6 +407,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       res.json({
         name: fw.name,
         version: fw.version,
+        ...(offersPhotoRepair(fw, flashFiles, true) ? { photoStorageRepair: true } : {}),
         new_install_prompt_erase: false,
         // StickMon 不支持 Improv Wi-Fi 配网，跳过探测可避免安装确认与串口关闭产生竞态。
         new_install_improv_wait_time: 0,

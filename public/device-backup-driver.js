@@ -1,15 +1,16 @@
 'use strict';
-// 只供实体设备备份使用。数据与日志均不上传。
+// 实体设备备份与首批照片存储修复共用串口驱动。
 (function(root,factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./device-backup-core'), require('./photo-storage-repair'));
   else {
-    const api = factory();
+    const api = factory(root.DeviceBackupCore, root.PhotoStorageRepair);
     const md5 = bytes => root.SparkMD5.ArrayBuffer.hash(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
     root.DeviceBackupMd5 = md5;
     root.connectDeviceBackup = async port => api.connect(port,await import('/assets/vendor/esptool-0.7.0.js'),md5);
+    root.connectDevicePhotoRepair = async port => api.connect(port,await import('/assets/vendor/esptool-0.7.0.js'),md5,true);
   }
-})(typeof globalThis === 'object' ? globalThis : this,function() {
-  async function connect(port,{ESPLoader,Transport},md5) {
+})(typeof globalThis === 'object' ? globalThis : this,function(C, R) {
+  async function connect(port, {ESPLoader,Transport}, md5, photoRepair = false) {
     const transport = new Transport(port, false);
     const loader = new ESPLoader({transport, baudrate:115200, romBaudrate:115200,
       terminal:{clean(){},writeLine(){},write(){}}, debugLogging:false, enableTracing:false});
@@ -29,7 +30,7 @@
         return bytes;
       },
       async write(offset, bytes, progress) {
-        // 即使调用方有误，也不允许这个驱动写固件、分区表或全片擦除。
+        // NVS 恢复只允许写存档分区。
         if (offset !== 0x9000 || !(bytes instanceof Uint8Array) || bytes.length !== 0x6000) throw new Error('已阻止超出存档分区的写入。');
         driver.writeStarted = true;
         await loader.writeFlash({fileArray:[{address:offset,data:bytes}],flashSize:'keep',flashMode:'keep',flashFreq:'keep',eraseAll:false,compress:true,
@@ -51,6 +52,48 @@
         return {resetFailed};
       },
     };
+    if (photoRepair) {
+      let firmwareTable;
+      driver.flashRepairPackage = async (images, progress) => {
+        await R.validateImages(images);
+        C.checkIdentity(await driver.identity());
+        const originalTable = await driver.read(C.TABLE_OFFSET, C.TABLE_SIZE);
+        R.validateDeviceTable(originalTable, md5);
+        const tableImage = images.find(image => image.address === C.TABLE_OFFSET).data;
+        const totalBytes = images.reduce((total, image) => total + image.data.length, 0);
+        const completedBytes = [0];
+        for (const image of images) completedBytes.push(completedBytes.at(-1) + image.data.length);
+        driver.writeStarted = true;
+        await loader.writeFlash({
+          fileArray: images, flashSize:'keep', flashMode:'keep', flashFreq:'keep', eraseAll:false, compress:true,
+          calculateMD5Hash:md5,
+          reportProgress: (index, done, total) => {
+            const written = completedBytes[index] + images[index].data.length * done / total;
+            progress(Math.min(99, Math.floor(100 * written / totalBytes)));
+          },
+        });
+        firmwareTable = tableImage;
+      };
+      driver.initializePhotoStorage = async () => {
+        if (!firmwareTable) throw new Error('请先刷入已校验的修复固件。');
+        const deviceTable = await driver.read(C.TABLE_OFFSET, C.TABLE_SIZE);
+        R.validateDeviceTable(deviceTable, md5, true);
+        if (!C.equal(firmwareTable, deviceTable.subarray(0, firmwareTable.length))) {
+          throw new Error('刷入后的分区表校验失败。');
+        }
+        const range = new Uint8Array(8);
+        const view = new DataView(range.buffer);
+        view.setUint32(0, R.photoOffset, true);
+        view.setUint32(4, R.photoSize, true);
+        firmwareTable = undefined;
+        // 固定版 RAM stub 的区域擦除命令，参数为小端起始地址和长度。
+        await loader.checkCommand('erase photo storage', loader.ESP_ERASE_REGION, range, 0, 0, 30000);
+        const erased = new Uint8Array(R.photoSize).fill(0xff);
+        if (await loader.flashMd5sum(R.photoOffset, R.photoSize) !== md5(erased)) {
+          throw new Error('照片区擦除后的校验失败。');
+        }
+      };
+    }
     try {
       await loader.detectChip();
       connected = true;
