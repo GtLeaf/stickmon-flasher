@@ -4,7 +4,11 @@
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./device-backup-core'), require('./photo-storage-repair'));
   else {
     const api = factory(root.DeviceBackupCore, root.PhotoStorageRepair);
-    const md5 = bytes => root.SparkMD5.ArrayBuffer.hash(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    const md5 = bytes => {
+      // SparkMD5 未加载（缓存损坏/网络失败）时给出可操作的中文提示，而非裸 TypeError。
+      if (!root.SparkMD5?.ArrayBuffer) throw new Error('MD5 校验组件未加载，请强制刷新页面（Ctrl+Shift+R）后重试。');
+      return root.SparkMD5.ArrayBuffer.hash(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    };
     root.DeviceBackupMd5 = md5;
     root.connectDeviceBackup = async port => api.connect(port,await import('/assets/vendor/esptool-0.7.0.js'),md5);
     root.connectDeviceDiagnostics = async port => api.connect(port,await import('/assets/vendor/esptool-0.7.0.js'),md5,'diagnostics');
