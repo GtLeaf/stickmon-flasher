@@ -12,41 +12,12 @@ function layoutError(message, status = 409) {
   return Object.assign(new Error(message), { status });
 }
 
-const validTableSize = size => Number.isInteger(size) && size >= 32 && size <= 0x1000 && size % 32 === 0;
-
+const {parse, validTableSize} = require('../public/usb-partition-table');
 function parseUsbTable(input, flashMb = 16, partitionsOffset = 0x8000) {
-  const bytes = Buffer.from(input);
-  if (!validTableSize(bytes.length)) throw layoutError('partitions.bin 长度错误，应不超过 4096 字节且为 32 字节的整数倍');
-  const entries = [];
-  let terminated = false;
-  for (let at = 0; at < Math.min(bytes.length, 0xc00); at += 32) {
-    const magic = bytes.readUInt16LE(at);
-    // 兼容早期未启用 MD5 的 ESP-IDF 表；存储读取仍必须通过上传时的 SHA256。
-    if (magic === 0xffff && bytes.subarray(at).every(b => b === 255)) { terminated = true; break; }
-    if (magic === 0xebeb) {
-      if (!bytes.subarray(at + 2, at + 16).every(b => b === 255) ||
-          !bytes.subarray(at + 32).every(b => b === 255) ||
-          !crypto.createHash('md5').update(bytes.subarray(0, at)).digest().equals(bytes.subarray(at + 16, at + 32))) {
-        throw layoutError('partitions.bin MD5 校验失败，请重新上传同一次构建的分区表');
-      }
-      terminated = true; break;
-    }
-    if (magic !== 0x50aa) throw layoutError(`partitions.bin 在 ${hex(at)} 的分区条目无效`);
-    const entry = { type: bytes[at + 2], subtype: bytes[at + 3],
-      offset: bytes.readUInt32LE(at + 4), size: bytes.readUInt32LE(at + 8),
-      label: bytes.subarray(at + 12, at + 28).toString('latin1').split('\0')[0], flags: bytes.readUInt32LE(at + 28) };
-    if (entry.offset < partitionsOffset + 0x1000 || entry.offset % (entry.type === 0 ? 0x10000 : 0x1000) ||
-        !entry.size || entry.size % 0x1000 || entry.offset + entry.size > flashMb * 1048576) {
-      throw layoutError(`partitions.bin 的 ${entry.label} 分区地址、大小或 Flash 边界无效`);
-    }
-    entries.push(entry);
-  }
-  if (!terminated || !entries.length) throw layoutError('partitions.bin 缺少有效分区或结束记录');
-  const sorted = [...entries].sort((a, b) => a.offset - b.offset);
-  if (sorted.some((entry, i) => i && entry.offset < sorted[i - 1].offset + sorted[i - 1].size)) {
-    throw layoutError('partitions.bin 存在重叠分区');
-  }
-  return entries;
+  try {
+    return parse(Buffer.from(input), flashMb, partitionsOffset,
+      bytes => crypto.createHash('md5').update(bytes).digest('hex'));
+  } catch (error) { throw layoutError(error.message); }
 }
 
 function resolveUsbFiles(files, entries, { bootloader = 0, partitions = 0x8000 } = {}) {

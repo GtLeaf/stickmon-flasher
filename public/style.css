@@ -540,3 +540,17 @@ body.ad-preview-on { overflow: hidden; }
 .tools-items button:hover, .tools-items button:focus-visible { background:var(--panel-2); }
 .tools-items button:disabled { color:var(--dim); cursor:default; }
 .tools-items small { display:block; color:var(--dim); margin-top:3px; }
+
+#detect-dialog [hidden] { display:none; }
+.detect-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+.detect-heading h2 { margin:0; }
+#detect-close { width:40px; height:40px; font-size:24px; color:inherit; background:transparent; border:0; cursor:pointer; }
+#detect-close:disabled { opacity:.45; }
+#detect-dialog p { margin:12px 0; overflow-wrap:anywhere; }
+#detect-select, #detect-retry { margin-top:8px; }
+#detect-upload { color:var(--muted); font-size:.875rem; }
+#detect-upload:empty { display:none; }
+#detect-partitions summary { cursor:pointer; }
+.detect-table-wrap { overflow:auto; max-height:36vh; }
+.detect-table-wrap table { width:100%; font-size:.875rem; }
+.detect-table-wrap th, .detect-table-wrap td { text-align:left; padding:4px; }

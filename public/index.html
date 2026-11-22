@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="referrer" content="no-referrer">
 <title>GtLeaf 的小屋 - 掌机游戏刷机站</title>
-<link rel="stylesheet" href="/assets/style.css?v=14">
+<link rel="stylesheet" href="/assets/style.css?v=15">
 <link rel="stylesheet" href="/assets/admin-release.css?v=1">
 <script type="module"
   src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"></script>
@@ -137,10 +137,24 @@
   </footer>
 
   <dialog id="detect-dialog" class="backup-dialog" aria-labelledby="detect-title">
-    <h2 id="detect-title">设备检测</h2>
+    <div class="detect-heading">
+      <h2 id="detect-title">设备检测</h2>
+      <button type="button" id="detect-close" aria-label="关闭设备检测">×</button>
+    </div>
     <p id="detect-result" role="status"></p>
-    <button type="button" class="btn small hidden" id="detect-retry">重试发送</button>
-    <button type="button" class="btn secondary small" id="detect-close">关闭</button>
+    <p id="detect-device" hidden></p>
+    <p id="detect-browser" hidden></p>
+    <p id="detect-warning" hidden></p>
+    <details id="detect-partitions" hidden>
+      <summary>查看分区表</summary>
+      <div class="detect-table-wrap"><table>
+        <thead><tr><th>名称</th><th>起始地址</th><th>大小</th></tr></thead>
+        <tbody id="detect-rows"></tbody>
+      </table></div>
+    </details>
+    <button type="button" class="btn" id="detect-select">选择串口</button>
+    <p id="detect-upload" role="status"></p>
+    <button type="button" class="btn secondary small" id="detect-retry" hidden>重试发送</button>
   </dialog>
   <!-- 串口调试弹窗（替代原 esp-web-tools 的 Logs & Console） -->
   <div id="dbg-overlay" class="dbg-overlay hidden">
@@ -176,7 +190,7 @@
   </div>
 </div>
 
-<script src="/assets/flasher-i18n.js?v=9"></script>
+<script src="/assets/flasher-i18n.js?v=10"></script>
 <script src="/assets/flasher-manifest.js?v=1"></script>
 <script>window.STICKMON_PAGE_VERSION = location.hostname.includes('.dev.') ? 'dev' : 'prod';</script>
 <script src="/assets/analytics.js?v=3"></script>
@@ -186,7 +200,8 @@
 <script src="/assets/photo-storage-repair.js?v=1"></script>
 <script src="/assets/device-backup-driver.js?v=4"></script>
 <script src="/assets/device-backup.js?v=6"></script>
-<script src="/assets/device-diagnostics.js?v=1"></script>
+<script src="/assets/usb-partition-table.js?v=1"></script>
+<script src="/assets/device-diagnostics.js?v=2"></script>
 <script type="module">
 const listEl = document.getElementById('list');
 const emptyEl = document.getElementById('empty');

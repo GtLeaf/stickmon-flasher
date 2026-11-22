@@ -102,6 +102,15 @@ function initDb(dbPath) {
       PRIMARY KEY (game_id, device_id)
     );
   `);
+  if (!db.prepare('PRAGMA table_info(device_diagnostics)').all().some(c => c.name === 'attempt')) {
+    db.exec('ALTER TABLE device_diagnostics ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0');
+  }
+  const trimDiagnostics = `DELETE FROM device_diagnostics WHERE id IN
+    (SELECT id FROM device_diagnostics ORDER BY id DESC LIMIT -1 OFFSET 100)`;
+  // 启动时清理旧库。此后的清理和每条新记录在同一 SQLite 写事务中完成。
+  db.exec(`CREATE TRIGGER IF NOT EXISTS limit_device_diagnostics AFTER INSERT ON device_diagnostics
+    BEGIN ${trimDiagnostics}; END;
+    ${trimDiagnostics};`);
   // firmwares 是 CREATE IF NOT EXISTS 的老结构，game_id/device_id 两列靠 ALTER 补齐（幂等）：
   // 全新库与旧库统一走这条路径，避免维护两份建表语句
   const fwCols = db.prepare('PRAGMA table_info(firmwares)').all().map((c) => c.name);
