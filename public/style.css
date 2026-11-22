@@ -529,3 +529,14 @@ body.ad-preview-on { overflow: hidden; }
 }
 
 .sim-warning { color: #ffae91; font-size: 12px; margin: 8px 0; }
+
+.tools-menu { position:relative; font-size:13px; }
+.tools-menu summary { cursor:pointer; color:var(--dim); }
+.tools-menu[open] summary { color:var(--accent); }
+.tools-items { position:absolute; right:0; top:calc(100% + 8px); z-index:30; min-width:205px;
+  padding:4px; background:var(--panel); border:1px solid var(--line); }
+.tools-items button { display:block; width:100%; text-align:left; background:transparent; color:var(--fg);
+  font:inherit; padding:8px 10px; border:0; cursor:pointer; }
+.tools-items button:hover, .tools-items button:focus-visible { background:var(--panel-2); }
+.tools-items button:disabled { color:var(--dim); cursor:default; }
+.tools-items small { display:block; color:var(--dim); margin-top:3px; }

@@ -145,5 +145,5 @@
     const readback = await driver.read(backup.nvs.offset, backup.nvs.size);
     requireThat(equal(backup.data, readback), '恢复后的内容校验失败。请保留备份文件，保持设备连接并重新恢复。');
   }
-  return {DEVICE,deviceSlugs,supportsCombo,FORMAT,TABLE_OFFSET,TABLE_SIZE,MAX_FILE_SIZE,canonical,sha256,equal,parsePartitions,parseTable,checkNvs,checkIdentity,encode,decode,capture,prepareRestore,restore};
+  return {DEVICE,deviceSlugs,supportsCombo,FORMAT,TABLE_OFFSET,TABLE_SIZE,MAX_FILE_SIZE,toBase64,canonical,sha256,equal,parsePartitions,parseTable,checkNvs,checkIdentity,encode,decode,capture,prepareRestore,restore};
 });

@@ -36,6 +36,14 @@
 .combo-picker label { display: flex; align-items: center; gap: 5px; font-size: 13px;
   background: var(--panel); border: 1px solid var(--line); padding: 5px 10px; cursor: pointer; }
 .combo-picker label.checked { border-color: var(--accent); color: var(--accent); }
+
+.detect-record { border-bottom:1px solid var(--line); padding:10px 0; }
+.detect-record summary { cursor:pointer; }
+.detect-row { display:inline-grid; width:calc(100% - 28px); grid-template-columns:1.15fr .65fr 1.5fr 1.25fr; gap:8px; align-items:baseline; }
+.detect-row .failed { color:var(--danger,#ec8585); }
+.detect-detail { padding:8px 0 4px 20px; overflow:auto; overflow-wrap:anywhere; }
+.detect-detail p { margin:5px 0; }
+@media(max-width:640px){ .detect-row {grid-template-columns:1fr 1fr;} }
 </style>
 </head>
 <body>
@@ -72,11 +80,21 @@
       <button class="tab-btn" data-tab="ota">OTA 更新</button>
       <button class="tab-btn" data-tab="games">游戏</button>
       <button class="tab-btn" data-tab="devices">设备</button>
+      <button class="tab-btn" data-tab="diagnostics">检测记录</button>
       <button class="tab-btn" data-tab="sims">模拟器</button>
       <button class="tab-btn" data-tab="slides">轮播</button>
       <button class="tab-btn" data-tab="ads">广告</button>
     </nav>
 
+    <div class="tab-page hidden" id="tab-diagnostics">
+      <div class="panel">
+        <h2>检测记录</h2>
+        <div class="field"><input id="detect-search" type="search" aria-label="按反馈编号查找" placeholder="按反馈编号查找"></div>
+        <div id="detect-list"></div>
+        <p id="detect-list-status" role="status" class="hint"></p>
+        <button id="detect-more" class="btn secondary small hidden">更多记录</button>
+      </div>
+    </div>
     <div class="tab-page hidden" id="tab-ota">
       <div class="panel">
         <h2>微雪 V2 系统更新</h2>
@@ -410,6 +428,7 @@ document.getElementById('tabs').addEventListener('click', (e) => {
   document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
   document.querySelectorAll('.tab-page').forEach((p) => p.classList.add('hidden'));
   show('tab-' + btn.dataset.tab);
+  if (btn.dataset.tab === 'diagnostics') window.loadDeviceDiagnostics();
   if (btn.dataset.tab === 'ota') loadOta();
 });
 
@@ -1300,6 +1319,7 @@ async function deleteAd(a) {
 </script>
 <script src="/assets/admin-release.js?v=1"></script>
 <script src="/assets/admin-ota.js?v=2"></script>
+<script src="/assets/admin-diagnostics.js?v=1"></script>
 <script>checkSession();</script>
 </body>
 </html>

@@ -12,6 +12,13 @@ function initDb(dbPath) {
       key   TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS device_diagnostics (
+      id INTEGER PRIMARY KEY,
+      request_key TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      report TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS sessions (
       token      TEXT PRIMARY KEY,
       created_at INTEGER NOT NULL,

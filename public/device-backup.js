@@ -278,6 +278,7 @@
   window.addEventListener('beforeunload',event=>{if(busy){event.preventDefault();event.returnValue='';}});
   window.StickMonDeviceBackup = {
     isBusy:()=>busy,
+    serialInUse:()=>busy || debugConnected,
     setDebugConnected(value) {debugConnected=value;},
     setTarget(combo) {
       target = combo;

@@ -146,3 +146,17 @@ test('照片修复只在重新刷机并回读新版分区表后擦除照片区',
   await assert.rejects(driver.initializePhotoStorage(), /先刷入/);
   assert.equal(commands.length, 1);
 });
+
+test('设备检测只读分区表，释放串口并重启设备',async()=>{
+  const t=tools();
+  t.state.data=table();
+  const driver=await connect({},t,md5,'diagnostics');
+  assert.equal(driver.chip,'ESP32-S3');
+  assert.equal(await driver.capacity(),16*1024*1024);
+  assert.deepEqual(await driver.readTable(),t.state.data);
+  assert.deepEqual(t.state.reads,[{offset:0x8000,size:4096}]);
+  assert.deepEqual(t.state.writes,[]);
+  assert.equal(driver.write,undefined);
+  await driver.close();
+  assert.ok(t.state.closed && t.state.reset);
+});

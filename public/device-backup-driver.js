@@ -7,10 +7,11 @@
     const md5 = bytes => root.SparkMD5.ArrayBuffer.hash(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
     root.DeviceBackupMd5 = md5;
     root.connectDeviceBackup = async port => api.connect(port,await import('/assets/vendor/esptool-0.7.0.js'),md5);
-    root.connectDevicePhotoRepair = async port => api.connect(port,await import('/assets/vendor/esptool-0.7.0.js'),md5,true);
+    root.connectDeviceDiagnostics = async port => api.connect(port,await import('/assets/vendor/esptool-0.7.0.js'),md5,'diagnostics');
+    root.connectDevicePhotoRepair = async port => api.connect(port,await import('/assets/vendor/esptool-0.7.0.js'),md5,'repair');
   }
 })(typeof globalThis === 'object' ? globalThis : this,function(C, R) {
-  async function connect(port, {ESPLoader,Transport}, md5, photoRepair = false) {
+  async function connect(port, {ESPLoader,Transport}, md5, mode = 'backup') {
     const transport = new Transport(port, false);
     const loader = new ESPLoader({transport, baudrate:115200, romBaudrate:115200,
       terminal:{clean(){},writeLine(){},write(){}}, debugLogging:false, enableTracing:false});
@@ -52,7 +53,7 @@
         return {resetFailed};
       },
     };
-    if (photoRepair) {
+    if (mode === 'repair' || mode === true) {
       let firmwareTable;
       driver.flashRepairPackage = async (images, progress) => {
         await R.validateImages(images);
@@ -97,13 +98,22 @@
     try {
       await loader.detectChip();
       connected = true;
-      if (loader.chip?.CHIP_NAME !== 'ESP32-S3' || loader.secureDownloadMode) throw new Error('此设备或安全下载模式暂不支持存档备份。');
+      if ((mode !== 'diagnostics' && loader.chip?.CHIP_NAME !== 'ESP32-S3') || loader.secureDownloadMode) throw new Error('此设备或安全下载模式暂不支持存档备份。');
       const security = await loader.getSecurityInfo();
       // 加密计数按置位数奇偶决定是否启用，但第一版保守拒绝任何非零计数。
       if (security.flashCryptCnt !== 0 || security.parsedFlags.SECURE_BOOT_EN || security.parsedFlags.SECURE_DOWNLOAD_ENABLE) throw new Error('暂不支持启用加密或安全启动的设备。');
       if (loader.chip.postConnect) await loader.chip.postConnect(loader);
       await loader.runStub();
       if (!loader.IS_STUB) throw new Error('设备未能进入存档读取模式。');
+      if (mode === 'diagnostics') return {
+        chip: loader.chip.CHIP_NAME,
+        async capacity() {
+          const size = await loader.detectFlashSize();
+          return size ? loader.flashSizeBytes(size) : 0;
+        },
+        readTable: () => driver.read(C.TABLE_OFFSET, C.TABLE_SIZE),
+        close: () => driver.close(),
+      };
       return driver;
     } catch (error) {
       try { await driver.close(); } catch { /* 原连接错误优先显示；没有写入设备。 */ }

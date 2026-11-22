@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="referrer" content="no-referrer">
 <title>GtLeaf 的小屋 - 掌机游戏刷机站</title>
-<link rel="stylesheet" href="/assets/style.css?v=13">
+<link rel="stylesheet" href="/assets/style.css?v=14">
 <link rel="stylesheet" href="/assets/admin-release.css?v=1">
 <script type="module"
   src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"></script>
@@ -27,7 +27,13 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
         仓库
       </a>
-      <button id="dbg-entry" class="admin-link hidden" type="button"></button>
+      <details id="tools-menu" class="tools-menu">
+        <summary class="admin-link">工具</summary>
+        <div class="tools-items">
+          <button id="dbg-entry" type="button">调试</button>
+          <button id="detect-entry" type="button">设备检测<small>读取分区会重启设备，结果自动发送给维护者</small></button>
+        </div>
+      </details>
       <a class="admin-link" href="/admin">管理入口 →</a>
     </div>
   </header>
@@ -130,6 +136,12 @@
     GTLEAF'S CABIN · WebSerial / esptool-js · 刷机过程全程在本地浏览器完成
   </footer>
 
+  <dialog id="detect-dialog" class="backup-dialog" aria-labelledby="detect-title">
+    <h2 id="detect-title">设备检测</h2>
+    <p id="detect-result" role="status"></p>
+    <button type="button" class="btn small hidden" id="detect-retry">重试发送</button>
+    <button type="button" class="btn secondary small" id="detect-close">关闭</button>
+  </dialog>
   <!-- 串口调试弹窗（替代原 esp-web-tools 的 Logs & Console） -->
   <div id="dbg-overlay" class="dbg-overlay hidden">
     <div class="dbg-modal">
@@ -164,16 +176,17 @@
   </div>
 </div>
 
-<script src="/assets/flasher-i18n.js?v=8"></script>
+<script src="/assets/flasher-i18n.js?v=9"></script>
 <script src="/assets/flasher-manifest.js?v=1"></script>
 <script>window.STICKMON_PAGE_VERSION = location.hostname.includes('.dev.') ? 'dev' : 'prod';</script>
 <script src="/assets/analytics.js?v=3"></script>
 <script src="/assets/online.js?v=2"></script>
 <script src="/assets/vendor/spark-md5-3.0.2.js"></script>
-<script src="/assets/device-backup-core.js?v=3"></script>
+<script src="/assets/device-backup-core.js?v=4"></script>
 <script src="/assets/photo-storage-repair.js?v=1"></script>
-<script src="/assets/device-backup-driver.js?v=3"></script>
-<script src="/assets/device-backup.js?v=5"></script>
+<script src="/assets/device-backup-driver.js?v=4"></script>
+<script src="/assets/device-backup.js?v=6"></script>
+<script src="/assets/device-diagnostics.js?v=1"></script>
 <script type="module">
 const listEl = document.getElementById('list');
 const emptyEl = document.getElementById('empty');
@@ -922,7 +935,7 @@ async function skipToConfirm(dlg) {
 
 // ---- 串口调试弹窗（替代 esp-web-tools 的 Logs & Console，文案见 FLASHER_I18N.debug）----
 (function initDebugConsole() {
-  if (!('serial' in navigator)) return;
+  if (!('serial' in navigator)) { document.getElementById('dbg-entry').disabled = true; return; }
   const T = window.FLASHER_I18N.debug;
   const entry = document.getElementById('dbg-entry');
   const overlay = document.getElementById('dbg-overlay');
@@ -1000,6 +1013,7 @@ async function skipToConfirm(dlg) {
   }
 
   entry.onclick = () => {
+    document.getElementById('tools-menu').open = false;
     overlay.classList.remove('hidden');
     A.track('debug_opened', { debug_source: 'serial_console' });
   };

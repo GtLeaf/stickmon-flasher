@@ -165,6 +165,15 @@ window.FLASHER_I18N = {
     tryCamera: '设备重启后，请打开相机试拍一张。',
     retry: '返回修复确认',
   },
+  diagnostics: {
+    pending:'正在检测…', sending:'正在发送检测结果…',
+    insecure:'当前页面不是安全上下文，请用 HTTPS 打开。',
+    unsupported:'当前浏览器未提供串口功能。', policy:'当前页面权限策略限制了串口访问。',
+    cancelled:'未选择设备。', busy:'串口正在使用中。', failed:'设备检测未完成。',
+    read:'已读取设备分区。', uploadFailed:'发送失败，可以重试。', sent:'检测结果已发送',
+    noCapacity:'无法识别 Flash 容量', denied:'在 0x8000 未识别到 ESP 分区表',
+    manualReset:'请手动重启设备。',
+  },
   debug: {
     entry: '调试',
     title: '串口调试控制台',
