@@ -1,0 +1,48 @@
+name: Debug firmware Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/debug-builds.yml'
+      - 'scripts/build-debug-site.py'
+      - 'scripts/debug_releases.py'
+      - 'scripts/validate-debug-layout.mjs'
+      - 'public/debug-builds/**'
+      - 'public/vendor/**'
+      - 'public/usb-partition-table.js'
+
+# 所有上传共用此队列；下一次执行重新读取完整的预发布集合。
+concurrency:
+  group: debug-firmware-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}debug-builds/
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@v5
+      - name: 构建最近十组调试固件目录
+        run: python3 scripts/build-debug-site.py --repo "$GITHUB_REPOSITORY" build --output "$RUNNER_TEMP/site" --expired "$RUNNER_TEMP/expired.json"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+      - name: 部署调试固件站
+        id: deploy
+        uses: actions/deploy-pages@v4
+      - name: 部署成功后清理本次快照中过期的调试 Release
+        run: python3 scripts/build-debug-site.py --repo "$GITHUB_REPOSITORY" prune --expired "$RUNNER_TEMP/expired.json"

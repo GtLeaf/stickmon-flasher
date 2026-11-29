@@ -182,6 +182,12 @@ async function bootstrap() {
 
   // ---- 页面 ----
   app.get('/', apiLimiter, (req, res) => res.sendFile(path.join(ROOT, 'public', 'index.html')));
+  app.get('/debug-builds', apiLimiter, (req, res) => {
+    const url = process.env.DEBUG_BUILDS_URL || (isProd
+      ? 'https://gtleaf.github.io/stickmon-flasher/debug-builds/'
+      : '/assets/debug-builds/');
+    res.redirect(302, url);
+  });
   app.get('/admin', apiLimiter, (req, res) => res.sendFile(path.join(ROOT, 'public', 'admin.html')));
 
   // 404 / 错误兜底

@@ -14,6 +14,41 @@ ADMIN_PASSWORD=你的口令 pnpm run dev
 
 未设置 `ADMIN_PASSWORD` 时，首次启动会在控制台打印一个随机管理员口令（只显示一次）。
 
+## 手机调试固件
+
+从首页「工具 → 调试固件」进入，依次选择游戏、设备和版本。安卓手机使用支持 WebUSB 的 Chrome，通过 OTG 数据线连接掌机。点击「连接设备」授权 USB，再点击刷入。电脑 Chrome / Edge 可使用 Web Serial，同一页也可直接下载完整 ZIP。
+
+### 发布一次调试构建
+
+在固件工程完成本次构建后，从刷机站仓库执行以下命令。打包机需有 Node.js、Python 3、`zip` 和 `gh`。示例中的两个设备应来自同一版游戏源码。只调试一台时，只打它的包，并只传一组 `--device`。
+
+```bash
+# 微雪 V2 Lite 使用 ESP-IDF 构建目录
+node scripts/package-debug-build.mjs waveshare-v2 ../StickMon/firmware/amoled_1_8_v2/build-lite-debug /tmp/waveshare-v2.zip
+
+# 谷仓使用 sdgoods_release.py 为本次构建导出的完整目录
+node scripts/package-debug-build.mjs sdgoods /path/to/sdgoods-release /tmp/sdgoods.zip
+
+# 填入生成这些产物的固件提交号
+python3 scripts/upload-debug-build.py --repo GtLeaf/stickmon-flasher \
+  --project stickmon --project-name StickMon --commit FULL_FIRMWARE_SHA \
+  --summary '修正房间里的相框动画' \
+  --device waveshare-v2 '微雪 V2 Lite' /tmp/waveshare-v2.zip \
+  --device sdgoods '谷仓' /tmp/sdgoods.zip
+```
+
+打包保留二进制分区表。浏览器先校验镜像，再按表中各目标分区的地址写入。引导程序与分区表自身的地址来自构建参数或对应设备的发布格式。用户自行选择对应机型。调试包若改变了原设备的分区布局，升级前应备份重要存档和照片。
+
+新游戏可以用自己的 `--project` 标识上传，设备选择面板会自动出现对应入口。内置打包器支持 StickMon 的微雪 V2 和谷仓。其他游戏的导出器可以生成相同格式的 ZIP，在根目录放置 `manifest.json` 和各个 `.bin`。清单含 `schema: 1`、`flashMB`、`bootloaderOffset`、`partitionsOffset` 和 `files`。每个文件记录 `name`、字节数 `size`、十六进制 `sha256` 和 `targets` 数组。引导程序与分区表分别使用 `@bootloader` 和 `@partitions`，其他目标填写包内分区表的实际标签。允许写入的分区类型见 [package.mjs](public/debug-builds/package.mjs)。
+
+### GitHub Pages 配置
+
+把代码合入默认分支，在仓库 **Settings → Pages → Build and deployment** 选择 **GitHub Actions**。工作流负责该仓库的整个 Pages 站点。如果已经用 Pages 托管其他页面，需先把那些页面合入同一部署产物。上传端需要已登录的 GitHub CLI，以及该仓库的 Contents 和 Actions 写入权限。公开 Pages 的下载者无需登录。
+
+调试目录位于 `/stickmon-flasher/debug-builds/`。各项目合计保留最近 10 次构建，同一次上传中的多个设备共用一个名额。新站点部署成功后才会清理过期调试 Release 及其固件附件。
+
+开发模式下，首页入口指向本地静态页面。生产模式指向 GitHub Pages，使用独立域名时可通过 `DEBUG_BUILDS_URL` 指定发布地址。
+
 ## 上传固件前准备
 
 在固件工程（PlatformIO）里构建：

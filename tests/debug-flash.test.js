@@ -1,0 +1,230 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const { table, md5 } = require('./helpers/device-backup-fixtures');
+
+function setGlobal(t, name, value) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, { configurable: true, value });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, name, original);
+    else delete globalThis[name];
+  });
+}
+
+function usbDevice() {
+  const control = { alternateSetting: 0, interfaceClass: 2, interfaceSubclass: 2 };
+  const data = { alternateSetting: 0, interfaceClass: 10, endpoints: [
+    { direction: 'in', type: 'bulk', endpointNumber: 4, packetSize: 64 },
+    { direction: 'out', type: 'bulk', endpointNumber: 5, packetSize: 64 },
+  ] };
+  return {
+    vendorId: 0x303a, productId: 0x1001, opened: false, configuration: null,
+    configurations: [{ configurationValue: 1, interfaces: [
+      { interfaceNumber: 2, alternates: [control], alternate: control },
+      { interfaceNumber: 3, alternates: [data], alternate: data },
+    ] }],
+    claims: [], controls: [],
+    async open() { this.opened = true; },
+    async close() { this.opened = false; },
+    async selectConfiguration(value) {
+      assert.equal(value, 1);
+      this.configuration = this.configurations[0];
+    },
+    async claimInterface(number) { this.claims.push(number); },
+    async controlTransferOut(setup, bytes) {
+      this.controls.push({ setup, bytes: bytes && [...bytes] });
+      return { status: 'ok' };
+    },
+  };
+}
+
+test('CDC-ACM 使用描述符中的接口与端点，保留另一条信号线状态', async () => {
+  const { CdcPort } = await import('../public/debug-builds/cdc.mjs');
+  const device = usbDevice();
+  const port = new CdcPort(device);
+  await port.open({ baudRate: 115200 });
+  assert.deepEqual(port.getInfo(), { usbVendorId: 0x303a, usbProductId: 0x1001 });
+  assert.deepEqual(device.claims, [2, 3]);
+  assert.deepEqual(device.controls[0], {
+    setup: { requestType: 'class', recipient: 'interface', request: 0x20, value: 0, index: 2 },
+    bytes: [0, 194, 1, 0, 0, 0, 8],
+  });
+  await port.setSignals({ dataTerminalReady: true });
+  await port.setSignals({ requestToSend: true });
+  await port.setSignals({ dataTerminalReady: false });
+  assert.deepEqual(device.controls.slice(1).map(({setup}) => [setup.request, setup.index, setup.value]),
+    [[0x22, 2, 1], [0x22, 2, 3], [0x22, 2, 2]]);
+  const bytes = new Uint8Array([0xc0, 1, 2, 0xc0]);
+  device.transferIn = async (ep, size) => {
+    assert.equal(ep, 4);
+    assert.equal(size, 64);
+    return { status: 'ok', data: new DataView(bytes.buffer, 1, 2) };
+  };
+  device.transferOut = async (ep, chunk) => {
+    assert.equal(ep, 5);
+    assert.deepEqual(chunk, bytes);
+    return { status: 'ok', bytesWritten: 2 };
+  };
+  const reader = port.readable.getReader();
+  assert.deepEqual([...(await reader.read()).value], [1, 2]);
+  reader.releaseLock();
+  const writer = port.writable.getWriter();
+  await assert.rejects(writer.write(bytes), /写入被中断/);
+  writer.releaseLock();
+  await port.close();
+  assert.equal(device.opened, false);
+});
+
+test('Android 直接打开 USB 选择器，接口被占用时释放连接并允许重试', async t => {
+  const { connect } = await import('../public/debug-builds/flash.mjs');
+  const { ESPLoader } = await import('../public/vendor/esptool-0.7.0.js');
+  const device = usbDevice();
+  device.claimInterface = async () => { throw Error('busy'); };
+  let prompts = 0;
+  setGlobal(t, 'isSecureContext', true);
+  setGlobal(t, 'navigator', {
+    userAgent: 'Android', serial: {requestPort: assert.fail}, usb: { async requestDevice({filters}) {
+      prompts++;
+      assert.deepEqual(filters, [{ classCode: 2, subclassCode: 2 }]);
+      return device;
+    } },
+  });
+  t.mock.method(ESPLoader.prototype, 'detectChip', async function () { await this.transport.connect(); });
+  for (let i = 1; i <= 2; i++) {
+    const pending = connect();
+    assert.equal(prompts, i);
+    await assert.rejects(pending, /busy/);
+    assert.equal(device.opened, false);
+  }
+});
+
+test('校验整包后按表写入，写后校验 MD5，不读取设备分区，关闭时等待烧录结束', async t => {
+  const { connect } = await import('../public/debug-builds/flash.mjs');
+  const { ESPLoader } = await import('../public/vendor/esptool-0.7.0.js');
+  const entries = new Map([
+    ['loader.bin', { targets: ['@bootloader'], bytes: Uint8Array.of(42) }],
+    ['partitions.bin', { targets: ['@partitions'], bytes: table() }],
+    ['app.bin', { targets: ['ota_0', 'ota_1'], bytes: Uint8Array.of(1,2,3,4) }],
+  ]);
+  const manifest = { schema: 1, flashMB: 16, bootloaderOffset: 0, partitionsOffset: 0x8000,
+    files: [...entries].map(([name, { targets, bytes }]) => ({
+      name, targets, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+    })),
+  };
+  let downloads = [], writes = 0, closes = 0, prompts = 0, reset = 0;
+  const port = {
+    getInfo() { return {}; }, async open() {}, async setSignals() {}, async close() { closes++; },
+  };
+  setGlobal(t, 'isSecureContext', true);
+  setGlobal(t, 'location', new URL('https://example.test/test/'));
+  setGlobal(t, 'navigator', { userAgent: 'Desktop', usb: { requestDevice: assert.fail },
+    serial: { async requestPort() { prompts++; return port; } } });
+  setGlobal(t, 'fetch', async url => {
+    const name = url.pathname.split('/').pop();
+    downloads.push(name);
+    return name === 'manifest.json' ? Response.json(manifest) : new Response(entries.get(name).bytes);
+  });
+  t.mock.method(ESPLoader.prototype, 'detectChip', async function () {
+    await this.transport.connect();
+    this.chip = {};
+  });
+  t.mock.method(ESPLoader.prototype, 'runStub', async function () { this.IS_STUB = true; });
+  t.mock.method(ESPLoader.prototype, 'usesUsbOtg', async () => false);
+  t.mock.method(ESPLoader.prototype, 'readFlash', assert.fail);
+  t.mock.method(ESPLoader.prototype, 'after', async mode => { assert.equal(mode, 'hard_reset'); reset++; });
+  const writeStarted = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  t.mock.method(ESPLoader.prototype, 'writeFlash', async options => {
+    writes++;
+    assert.equal(options.eraseAll, false);
+    assert.equal(options.flashSize, 'keep');
+    assert.deepEqual(downloads, ['manifest.json', ...entries.keys()]);
+    assert.deepEqual(options.fileArray.map(f => [f.file, f.address]), [
+      ['loader.bin', 0], ['partitions.bin', 0x8000], ['app.bin', 0x20000], ['app.bin', 0x320000],
+    ]);
+    for (const { file, data } of options.fileArray) {
+      assert.deepEqual(data, entries.get(file).bytes);
+      assert.equal(options.calculateMD5Hash(data), md5(data));
+    }
+    options.reportProgress(1, 40, 100);
+    writeStarted.resolve();
+    await finish.promise;
+  });
+  const pending = connect();
+  assert.equal(prompts, 1);
+  const session = await pending;
+  const app = entries.get('app.bin').bytes;
+  app[0]++;
+  await assert.rejects(session.flash('manifest.json'), /SHA-256/);
+  assert.equal(writes, 0);
+  app[0]--;
+  downloads = [];
+  const events = [];
+  const flashing = session.flash('manifest.json', value => events.push(value));
+  await writeStarted.promise;
+  const close = session.close();
+  assert.equal(closes, 0);
+  finish.resolve();
+  await Promise.all([flashing, close, session.close()]);
+  assert.equal(closes, 1);
+  assert.equal(reset, 1);
+  assert.equal(writes, 1);
+  assert.equal(events.find(e => e.stage === 'write' && e.file).file, 'partitions.bin');
+  assert.deepEqual(events.slice(-2), [{ stage: 'write', percent: 100 }, { stage: 'reset' }]);
+  await assert.rejects(session.flash('manifest.json'), /重新连接/);
+
+  t.mock.method(ESPLoader.prototype, 'after', async () => { throw Error('复位时 USB 已断开'); });
+  downloads = [];
+  const manualReset = await connect();
+  assert.deepEqual(await manualReset.flash('manifest.json'), { manualResetRequired: true });
+  await manualReset.close();
+  assert.equal(writes, 2);
+});
+
+test('串口写入异常后释放 writer 锁，可关闭串口', async t => {
+  const { connect } = await import('../public/debug-builds/flash.mjs');
+  const { ESPLoader } = await import('../public/vendor/esptool-0.7.0.js');
+  let closed = false;
+  const port = { getInfo() { return {}; }, async open() {}, async close() { closed = true; },
+    writable: new WritableStream({ write() { throw Error('设备已拔出'); } }) };
+  setGlobal(t, 'isSecureContext', true);
+  setGlobal(t, 'navigator', { userAgent: 'Desktop', serial: { async requestPort() { return port; } } });
+  t.mock.method(ESPLoader.prototype, 'detectChip', async function () {
+    await this.transport.connect();
+    await this.transport.write(Uint8Array.of(1));
+  });
+  await assert.rejects(connect(), /拔出/);
+  assert.equal(port.writable.locked, false);
+  assert.equal(closed, true);
+});
+
+test('Android 没有串口输入时也能关闭连接，取消挂起的 USB 读取', async t => {
+  const { connect } = await import('../public/debug-builds/flash.mjs');
+  const { ESPLoader } = await import('../public/vendor/esptool-0.7.0.js');
+  const device = usbDevice();
+  const pendingRead = Promise.withResolvers();
+  let reads = 0;
+  device.transferIn = () => { reads++; return pendingRead.promise; };
+  device.close = async () => {
+    device.opened = false;
+    pendingRead.reject(Error('已关闭'));
+  };
+  setGlobal(t, 'isSecureContext', true);
+  setGlobal(t, 'navigator', { userAgent: 'Android', usb: { async requestDevice() { return device; } } });
+  let loop;
+  t.mock.method(ESPLoader.prototype, 'detectChip', async function () {
+    await this.transport.connect();
+    loop = this.transport.readLoop();
+    this.chip = {};
+  });
+  t.mock.method(ESPLoader.prototype, 'runStub', async function () { this.IS_STUB = true; });
+  t.mock.method(ESPLoader.prototype, 'usesUsbOtg', async () => false);
+  t.mock.method(ESPLoader.prototype, 'after', async () => {});
+  const session = await connect();
+  assert.equal(reads, 1);
+  await session.close();
+  await loop;
+  assert.equal(device.opened, false);
+});

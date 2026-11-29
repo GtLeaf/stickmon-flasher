@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""从已发布的调试构建生成独立 Pages 站点；部署成功后按同一份快照清理。"""
+import argparse
+import json
+import shutil
+from pathlib import Path
+
+from debug_releases import download_asset, gh, managed_metadata, releases, require_repo, sha256, unpack
+
+PUBLIC = Path(__file__).resolve().parents[1] / 'public'
+KEEP = 10
+
+
+def assemble(snapshot, download, public, output):
+    if output.exists() and any(output.iterdir()):
+        raise ValueError('输出目录须为空，以免混入已淘汰文件')
+    groups = []
+    # 遍历分页期间若有新 Release 插入，跨页可能再次看到同一条记录。
+    snapshot_by_id = {release['id']: release for release in snapshot}
+    for release in snapshot_by_id.values():
+        meta = managed_metadata(release)
+        if meta is not None:
+            groups.append((release, meta))
+    groups.sort(key=lambda item: (item[0]['published_at'], item[0]['id']), reverse=True)
+
+    page = output / 'debug-builds'
+    shutil.copytree(public / 'debug-builds', page, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns('catalog.json', 'packages'))
+    shutil.copytree(public / 'vendor', output / 'vendor')
+    shutil.copy2(public / 'usb-partition-table.js', output)
+    builds = []
+    for release, meta in groups[:KEEP]:
+        tag = release['tag_name']
+        build = dict(meta, id=tag, createdAt=release['published_at'], devices=[])
+        for device in meta['devices']:
+            slug = device['id']
+            dest = page / 'packages' / tag / slug
+            dest.mkdir(parents=True)
+            archive = dest / f'{slug}.zip'
+            download(tag, archive.name, archive)
+            if sha256(archive) != device['sha256']:
+                raise ValueError(f'{tag}/{slug} 下载归档与发布 SHA256 不符')
+            unpack(archive, dest)
+            build['devices'].append({'id': slug, 'name': device['name'],
+                                     'manifest': (dest / 'manifest.json').relative_to(page).as_posix(),
+                                     'download': archive.relative_to(page).as_posix()})
+        builds.append(build)
+    (page / 'catalog.json').write_text(json.dumps({'schema': 1, 'builds': builds}, ensure_ascii=False, indent=2) + '\n')
+    return [{'id': row['id'], 'tag': row['tag_name']} for row, _ in groups[KEEP:]]
+
+
+def prune(repo, expired):
+    # 同名的 Release 可能已由新上传重新创建，仅清理本次部署看到的数字 ID。
+    candidates = {row['id']: row['tag'] for row in expired}
+    snapshot = {row['id']: row for row in releases(repo)}
+    for release_id, tag in candidates.items():
+        row = snapshot.get(release_id)
+        if row and row['tag_name'] == tag and managed_metadata(row) is not None:
+            gh('api', '-X', 'DELETE', f'repos/{repo}/releases/{release_id}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--repo', required=True, type=require_repo)
+    command = parser.add_subparsers(dest='command', required=True)
+    build = command.add_parser('build')
+    build.add_argument('--output', type=Path, required=True)
+    for sub in (build, command.add_parser('prune')):
+        sub.add_argument('--expired', type=Path, required=True)
+    args = parser.parse_args()
+    if args.command == 'prune':
+        prune(args.repo, json.loads(args.expired.read_text()))
+    else:
+        expired = assemble(releases(args.repo), lambda *a: download_asset(args.repo, *a), PUBLIC, args.output)
+        args.expired.write_text(json.dumps(expired))
+
+
+if __name__ == '__main__':
+    main()
