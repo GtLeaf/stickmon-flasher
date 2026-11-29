@@ -13,7 +13,9 @@ PAGE = 'https://pages.test/repo/debug-builds/'
 FILES = Path(__file__).resolve().parents[1] / 'public' / 'debug-builds'
 FAKE_DRIVER = """
 export function isSupported() { return window.usbSupported; }
-export async function connect() {
+export async function connect(log) {
+  window.emitLog = log;
+  log('Stub running...');
   return {
     async flash(url, onProgress) {
       if (window.badHash) {
@@ -21,7 +23,7 @@ export async function connect() {
         throw new Error('firmware.bin 未通过 SHA-256 校验。');
       }
       window.writtenUrl = url;
-      onProgress({stage: 'write', percent: 42, file: 'firmware.bin'});
+      for (const percent of [1, 42]) onProgress({stage: 'write', percent, filePercent: percent, address: 0x20000, file: 'firmware.bin'});
       await new Promise(resolve => { window.finishWrite = resolve; });
       if (window.failWrite) throw new Error('写入中断');
       return {manualResetRequired: window.manualReset === true};
@@ -64,7 +66,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
         elif path == 'flash.mjs':
             route.fulfill(content_type='text/javascript', body=FAKE_DRIVER)
         else:
-            mime = {'': 'text/html', 'app.mjs': 'text/javascript', 'style.css': 'text/css'}
+            mime = {'': 'text/html', 'app.mjs': 'text/javascript', 'flash-log.mjs': 'text/javascript', 'style.css': 'text/css'}
             route.fulfill(content_type=mime[path], path=FILES / (path or 'index.html'))
 
     def test_nested_selector_history_and_saved_choice(self):
@@ -94,7 +96,9 @@ class DebugBuildsMobilePage(unittest.TestCase):
         page.get_by_role('button', name='连接 USB').click()
         page.evaluate('window.failWrite = true')
         page.get_by_role('button', name='刷入方屏 · 12345678').click()
-        expect(page.get_by_role('status')).to_contain_text('firmware.bin · 42%')
+        expect(page.get_by_role('status')).to_contain_text('正在写入')
+        expect(page.locator('.flash-meter')).to_contain_text('42%')
+        expect(page.locator('.flash-meter')).to_contain_text('firmware.bin')
         expect(page.get_by_role('progressbar')).to_be_visible()
         expect(selector).to_be_disabled()
         expect(older).to_be_disabled()
@@ -134,6 +138,52 @@ class DebugBuildsMobilePage(unittest.TestCase):
         self.catalog_status = 200
         retry.click()
         expect(self.page.get_by_text('暂无调试版本')).to_be_visible()
+
+    def test_live_log_reopens_copies_and_keeps_failures(self):
+        page = self.page
+        page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {value: {
+          writeText: async text => { if (window.denyCopy) throw Error(); window.copied = text; }
+        }})""")
+        page.goto(PAGE)
+        page.get_by_role('button', name='连接 USB').click()
+        page.get_by_role('button', name='刷入方屏 · 12345678').click()
+        entry = page.get_by_role('button', name='查看刷机日志')
+        entry.click(timeout=3000)
+        dialog = page.get_by_role('dialog', name='刷机日志')
+        expect(dialog).to_contain_text('Stub running...')
+        expect(dialog.get_by_text('写入 firmware.bin', exact=False)).to_have_count(1)
+        copy = dialog.get_by_role('button', name='复制全部日志')
+        copy.click()
+        self.assertIn('0x20000', page.evaluate('window.copied'))
+        self.assertIn('方屏', page.evaluate('window.copied'))
+        page.go_back()
+        expect(dialog).to_have_count(0)
+        page.evaluate('window.failWrite = true; window.finishWrite()')
+        expect(page.get_by_role('status')).to_contain_text('写入中断')
+        page.get_by_role('button', name='重新连接 USB').click()
+        entry.click()
+        expect(dialog).to_contain_text('写入中断')
+        expect(dialog).to_contain_text('第 2 次尝试')
+        page.evaluate('window.denyCopy = true')
+        copy.click()
+        self.assertIn('写入中断', dialog.get_by_role('textbox').input_value())
+        dialog.get_by_role('button', name='关闭日志').click()
+        expect(dialog).to_have_count(0)
+
+    def test_log_scroll_can_pause_and_resume(self):
+        page = self.page
+        page.goto(PAGE)
+        page.get_by_role('button', name='连接 USB').click()
+        page.evaluate("for (let i = 0; i < 80; ++i) window.emitLog('USB ' + i)")
+        page.get_by_role('button', name='查看刷机日志').click()
+        page.locator('#log-lines').evaluate('lines => { lines.scrollTop = 0 }')
+        latest = page.get_by_role('button', name='回到最新')
+        expect(latest).to_be_visible()
+        page.evaluate("window.emitLog('新消息')")
+        self.assertEqual(page.locator('#log-lines').evaluate('lines => lines.scrollTop'), 0)
+        latest.click()
+        expect(latest).to_be_hidden()
+        expect(page.get_by_text('新消息')).to_be_in_viewport()
 
     def test_download_without_usb(self):
         self.page.add_init_script('Object.defineProperty(window, "usbSupported", { get: () => false })')

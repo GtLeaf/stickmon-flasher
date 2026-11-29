@@ -55,7 +55,7 @@ async function download(url) {
   return response;
 }
 
-async function loadPackage(manifestUrl, progress) {
+async function loadPackage(manifestUrl, progress, log) {
   progress({ stage: 'validate', percent: 0 });
   const url = new URL(manifestUrl, location.href);
   const manifest = validateManifest(await (await download(url)).json());
@@ -70,24 +70,35 @@ async function loadPackage(manifestUrl, progress) {
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     const hex = Array.from(hash, b => b.toString(16).padStart(2, '0')).join('');
     if (hex !== file.sha256) throw Error(`${file.name} 未通过 SHA-256 校验。`);
+    log(file.name + ' SHA-256 校验通过');
     files.set(file.name, bytes);
     loaded += file.size;
   }
   const table = manifest.files.find(file => file.targets.includes('@partitions'));
   const parts = resolveParts(manifest, files.get(table.name), md5);
+  log('分区表校验通过，准备写入 ' + parts.length + ' 个镜像');
   progress({ stage: 'validate', percent: 100 });
   return parts.map(({ file, address }) => ({ file, address, data: files.get(file) }));
 }
 
-export async function connect() {
+export async function connect(log = () => {}) {
   if (!isSupported()) throw Error('请在 HTTPS 页面使用支持 USB 串口的浏览器。');
   // 必须直接在点击事件中打开授权框；Android 即使提供蓝牙 Web Serial 也使用 USB 选择器。
   const port = useWebUSB()
     ? new CdcPort(await navigator.usb.requestDevice({ filters: [{ classCode: 2, subclassCode: 2 }] }))
     : await navigator.serial.requestPort();
   const transport = new FlashTransport(port, false);
+  let partial = '';
+  function terminalWrite(chunk) {
+    const lines = (partial + chunk).split(/\r\n|[\r\n]/);
+    partial = lines.pop();
+    for (const line of lines) {
+      // 每块的地址和百分比已由 reportProgress 汇总到当前镜像的一行。
+      if (line.trim() && !/^Writing at 0x[0-9a-f]+\.\.\. \(\d+%\)$/i.test(line.trim())) log(line);
+    }
+  }
   const loader = new ESPLoader({ transport, baudrate: 115200, romBaudrate: 115200,
-    terminal: { clean() {}, writeLine() {}, write() {} } });
+    terminal: { clean() { partial = ''; }, write: terminalWrite, writeLine(line) { terminalWrite(line + '\n'); } } });
   let usbOtg;
   try {
     await loader.detectChip();
@@ -97,6 +108,7 @@ export async function connect() {
     if (!loader.IS_STUB) throw Error('无法启动 ESP 烧录程序。');
     usbOtg = await loader.usesUsbOtg();
   } catch (error) {
+    terminalWrite('\n');
     try { await transport.disconnect(); } catch { /* 保留原始连接错误 */ }
     throw error;
   }
@@ -111,7 +123,7 @@ export async function connect() {
   let active;
   let closing;
   async function flash(manifestUrl, progress) {
-    const images = await loadPackage(manifestUrl, progress);
+    const images = await loadPackage(manifestUrl, progress, log);
     const starts = [0];
     for (const image of images) starts.push(starts.at(-1) + image.data.length);
     // 写入中断时保留下载模式，重连后可重新刷入整个调试包。
@@ -122,7 +134,8 @@ export async function connect() {
       eraseAll: false, compress: true, calculateMD5Hash: md5,
       reportProgress(index, done, total) {
         const loaded = starts[index] + images[index].data.length * done / total;
-        progress({ stage: 'write', percent: Math.min(99, Math.floor(100 * loaded / starts.at(-1))), file: images[index].file });
+        progress({ stage: 'write', percent: Math.min(99, Math.floor(100 * loaded / starts.at(-1))), file: images[index].file,
+          address: images[index].address, filePercent: Math.floor(100 * done / total) });
       },
     });
     progress({ stage: 'write', percent: 100 });

@@ -1,4 +1,6 @@
 // GitHub Pages 调试固件目录。所有文件链接均相对于本站当前页面。
+import { createFlashLog } from './flash-log.mjs';
+
 export function indexCatalog(catalog) {
   if (catalog?.schema !== 1 || !Array.isArray(catalog.builds)) throw new Error('固件目录格式错误');
   const projects = new Map();
@@ -43,6 +45,7 @@ function buildMeta(build) {
 
 async function start() {
   const view = document.querySelector('#view');
+  const log = createFlashLog();
   let projects;
   let driver;
   let driverFailed = false;
@@ -190,13 +193,22 @@ async function start() {
     progress.max = 100;
     progress.hidden = true;
     progress.setAttribute('aria-label', '刷入进度');
+    const percentLabel = element('span', '', 'percent-label');
+    const fileLabel = element('p', '', 'build-meta');
+    const meter = element('div', null, 'flash-meter');
+    meter.hidden = true;
+    meter.append(progress, percentLabel, fileLabel);
     const controls = element('div', null, 'actions');
     const primary = button('', 'action primary', run);
     const disconnect = button('断开连接', 'action', releaseConnection);
     const download = element('a', '下载固件包', 'action');
     download.download = '';
     controls.append(primary, download, disconnect);
-    install.append(versionTitle, meta, hint, controls, status, progress);
+    const logButton = document.querySelector('#log-entry').content.firstElementChild.cloneNode(true);
+    logButton.addEventListener('click', log.open);
+    const statusRow = element('div', null, 'flash-status');
+    statusRow.append(status, logButton);
+    install.append(versionTitle, meta, hint, controls, statusRow, meter);
     view.append(install, sectionTitle('版本历史', releases.length + ' 个版本'), list);
     for (const item of releases) {
       const label = element('label', null, 'release');
@@ -217,11 +229,16 @@ async function start() {
       list.append(label);
     }
     function feedback(message, error = false) {
+      if (message) log.append(message, { error });
+      showStatus(message, error);
+    }
+    function showStatus(message, error = false) {
       status.textContent = message;
       status.classList.toggle('error', error);
     }
     function update() {
       const supported = driver?.isSupported();
+      logButton.hidden = !log.started;
       primary.disabled = busy || !supported;
       primary.textContent = session ? '刷入' + selected.device.name + ' · ' + selected.build.commit.slice(0, 8)
         : retry ? '重新连接 USB' : '连接 USB';
@@ -262,20 +279,34 @@ async function start() {
       update();
       try {
         if (!session) {
+          log.begin(selected.device.name, selected.build.commit);
+          logButton.hidden = false;
           feedback('请选择要连接的 USB 设备。');
-          session = await driver.connect();
+          session = await driver.connect(log.append);
           retry = false;
           feedback('连接成功，可以刷入所选版本。');
         } else {
+          log.setTarget(selected.device.name, selected.build.commit);
+          log.append('开始刷入 ' + selected.device.name + ' · ' + selected.build.commit.slice(0, 8));
           feedback('正在准备固件…');
-          const result = await session.flash(new URL(selected.device.manifest, document.baseURI).href, ({ stage, percent, file }) => {
+          controls.hidden = hint.hidden = true;
+          const result = await session.flash(new URL(selected.device.manifest, document.baseURI).href, ({ stage, percent, file, address, filePercent }) => {
             phase = stage;
             const stages = { validate: '正在校验固件', write: '正在写入', reset: '正在重启设备' };
             const known = Number.isFinite(percent);
-            progress.hidden = false;
+            meter.hidden = progress.hidden = false;
             if (known) progress.value = percent;
             else progress.removeAttribute('value');
-            feedback([stages[stage], file, known ? Math.round(percent) + '%' : ''].filter(Boolean).join(' · '));
+            if (stage === 'write' && file) {
+              const offset = address == null ? '' : ' → 0x' + address.toString(16);
+              const amount = filePercent == null ? '' : ' · ' + filePercent + '%';
+              log.append('写入 ' + file + offset + amount, { key: 'write-' + file + offset });
+            } else if (stage === 'reset') {
+              log.append('写入校验通过，正在重启设备。');
+            }
+            showStatus(stages[stage]);
+            percentLabel.textContent = known ? Math.round(percent) + '%' : '';
+            fileLabel.textContent = file || '';
           });
           let message = result.manualResetRequired ? '固件已写入且校验通过，请按设备 RESET 键重启。' : '刷入完成。可以拔下 USB 线。';
           try { await closeSession(); } catch (error) { message += ' 关闭 USB 连接时出现错误：' + error.message; }
@@ -284,6 +315,7 @@ async function start() {
         }
       } catch (error) {
         let message = error.name === 'NotFoundError' ? '未选择设备。' : error.message || 'USB 连接失败。';
+        if (error.message && error.message !== message) log.append(error.message, { error: true });
         try { await closeSession(); } catch (closeError) { message += ' ' + closeError.message; }
         if (phase === 'connect' && error.name !== 'NotFoundError') {
           message += ' 检查 OTG 数据线。如果设备未出现，可按住 BOOT 并点按 RESET，再重新连接。';
@@ -293,7 +325,8 @@ async function start() {
         feedback(message, true);
         retry = true;
       } finally {
-        progress.hidden = true;
+        meter.hidden = progress.hidden = true;
+        hint.hidden = controls.hidden = false;
         busy = false;
         update();
       }

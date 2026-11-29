@@ -128,6 +128,9 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
   });
   t.mock.method(ESPLoader.prototype, 'detectChip', async function () {
     await this.transport.connect();
+    this.terminal.write('Connecting');
+    this.terminal.writeLine('...');
+    this.terminal.writeLine('Writing at 0x20000... (20%)');
     this.chip = {};
   });
   t.mock.method(ESPLoader.prototype, 'runStub', async function () { this.IS_STUB = true; });
@@ -152,7 +155,8 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
     writeStarted.resolve();
     await finish.promise;
   });
-  const pending = connect();
+  const log = [];
+  const pending = connect(line => log.push(line));
   assert.equal(prompts, 1);
   const session = await pending;
   const app = entries.get('app.bin').bytes;
@@ -171,6 +175,11 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
   assert.equal(closes, 1);
   assert.equal(reset, 1);
   assert.equal(writes, 1);
+  assert.ok(log.includes('Connecting...'));
+  assert.ok(log.includes('分区表校验通过，准备写入 4 个镜像'));
+  assert.ok(log.includes('app.bin SHA-256 校验通过'));
+  assert.ok(!log.some(line => line.startsWith('Writing at')));
+  assert.equal(events.find(e => e.file === 'partitions.bin' && e.stage === 'write').address, 0x8000);
   assert.equal(events.find(e => e.stage === 'write' && e.file).file, 'partitions.bin');
   assert.deepEqual(events.slice(-2), [{ stage: 'write', percent: 100 }, { stage: 'reset' }]);
   await assert.rejects(session.flash('manifest.json'), /重新连接/);
