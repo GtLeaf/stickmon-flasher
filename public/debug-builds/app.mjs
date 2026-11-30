@@ -208,21 +208,19 @@ async function start() {
     const primary = button('', 'action primary', run);
     const disconnect = button('断开连接', 'action', releaseConnection);
     const supportsSave = current.project === 'stickmon' && ['sdgoods','waveshare-v2'].includes(current.device);
-    const exported = new WeakSet();
-    const manage = button('存档管理','action',()=>openSaves());
+    const manage = button('存档管理','action',openSaves);
     manage.hidden = !supportsSave;
     controls.append(primary, manage, disconnect);
-    function openSaves(flash) {
+    function openSaves() {
       if (busy || !supportsSave || !driver?.isSupported()) return;
       openSavePanel({
-        device:current.device, name:selected.device.name, flash,
+        device:current.device, name:selected.device.name,
         connected:()=>Boolean(session), decode:driver.decodeBackup,
         async getSession() {
           if (!session) session = await driver.connect();
           return session;
         },
         release:closeSession, setBusy(value) { busy = value; update(); },
-        markSaved:io=>exported.add(io),
       });
     }
     const logButton = document.querySelector('#log-entry').content.firstElementChild.cloneNode(true);
@@ -303,7 +301,7 @@ async function start() {
         update();
       }
     }
-    async function run(skipPrompt = false) {
+    async function run() {
       if (busy || !driver?.isSupported()) return;
       if (nextAction === '完成') {
         nextAction = '';
@@ -312,10 +310,6 @@ async function start() {
         return;
       }
       const retryDownload = session && ['重新下载','重试下载'].includes(nextAction);
-      if (session && !retryDownload && supportsSave && !exported.has(session) && skipPrompt !== true) {
-        openSaves(()=>run(true));
-        return;
-      }
       let phase = session ? 'connection-check' : 'connect';
       let label = '固件';
       busy = true;

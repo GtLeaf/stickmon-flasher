@@ -268,14 +268,24 @@ class DebugBuildsMobilePage(unittest.TestCase):
         self.assertTrue(page.evaluate('window.restored'))
         self.assertEqual(page.evaluate('window.connections'),1)
 
-    def test_flash_prompt_and_backup_mismatch(self):
+    def test_supported_devices_flash_directly(self):
+        self.builds = [build('测试', 'stickmon', ['sdgoods','waveshare-v2'])]
+        for device in ('sdgoods','waveshare-v2'):
+            with self.subTest(device=device):
+                page = self.page
+                page.goto(PAGE+'?g=stickmon&d='+device)
+                page.get_by_role('button',name='连接 USB').click()
+                page.get_by_role('button',name='刷入'+device+' · 12345678').click()
+                expect(page.get_by_role('status')).to_contain_text('正在写入')
+                expect(page.get_by_role('dialog')).to_have_count(0)
+                page.evaluate('window.finishWrite()')
+                expect(page.get_by_role('status')).to_have_text('刷入完成')
+
+    def test_backup_mismatch(self):
         self.builds = [build('测试', 'stickmon', ['sdgoods'])]
         page = self.page
         page.goto(PAGE)
         page.get_by_role('button',name='连接 USB').click()
-        page.get_by_role('button',name='刷入sdgoods · 12345678').click()
-        expect(page.get_by_role('button',name='先备份')).to_be_visible()
-        page.get_by_role('button',name='关闭',exact=True).click()
         page.get_by_role('button',name='存档管理').click()
         page.get_by_role('button',name='从备份恢复').click()
         page.evaluate('window.mismatch=true')

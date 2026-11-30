@@ -1,6 +1,6 @@
 // 弹窗持有本次操作的备份数据，关闭后释放文件和下载地址。
 export function openSavePanel(options) {
-  const {device,name,getSession,connected,decode,release,setBusy,markSaved} = options;
+  const {device,name,getSession,connected,decode,release,setBusy} = options;
   const panel = document.createElement('dialog');
   panel.className = 'save-panel';
   panel.setAttribute('aria-labelledby','save-title');
@@ -11,7 +11,7 @@ export function openSavePanel(options) {
   const body = panel.querySelector('.save-body');
   const footer = panel.querySelector('footer');
   let running = false, objectUrl, backup, fileName;
-  let afterClose, dismissing = false, operation;
+  let dismissing = false, operation;
   const token = crypto.randomUUID();
   const localDate = value => new Date(value).toLocaleString('zh-CN',{hour12:false});
   function screen(heading, description='') {
@@ -57,10 +57,9 @@ export function openSavePanel(options) {
       label.textContent = text+' · '+Math.floor(n)+'%';
     };
   }
-  function dismiss(next) {
+  function dismiss() {
     if (running || dismissing) return;
     dismissing = true;
-    afterClose = next;
     if (history.state?.savePanel === token) history.back();
     else panel.close();
   }
@@ -116,7 +115,6 @@ export function openSavePanel(options) {
         document.body.append(link);
         link.click();
         link.remove();
-        markSaved(io);
         screen('已发起下载','请在浏览器下载记录中确认文件已保存。');
         detail(name+' · '+localDate(file.createdAt),fileName);
         action('再次保存',save,false);
@@ -171,23 +169,16 @@ export function openSavePanel(options) {
       action('完成',()=>dismiss());
     },connectOriginal));
   }
-  function promptFlash() {
-    screen('刷入测试固件？','测试固件可能影响存档。');
-    action('直接刷入',()=>dismiss(options.flash),false);
-    action('先备份',startExport);
-  }
   close.onclick = () => dismiss();
   panel.oncancel = event => { event.preventDefault(); dismiss(); };
   panel.onclose = () => {
     removeEventListener('popstate',onBack);
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     panel.remove();
-    afterClose?.();
   };
   document.body.append(panel);
   history.pushState({savePanel:token},'');
   addEventListener('popstate',onBack);
   panel.showModal();
-  if (options.flash) promptFlash();
-  else menu();
+  menu();
 }
