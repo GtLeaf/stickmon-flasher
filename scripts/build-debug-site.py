@@ -28,6 +28,7 @@ def assemble(snapshot, download, public, output):
                     ignore=shutil.ignore_patterns('catalog.json', 'packages'))
     shutil.copytree(public / 'vendor', output / 'vendor')
     shutil.copy2(public / 'usb-partition-table.js', output)
+    shutil.copy2(public / 'device-backup-core.js', output)
     builds = []
     for release, meta in groups[:KEEP]:
         tag = release['tag_name']

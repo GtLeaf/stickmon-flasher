@@ -67,7 +67,7 @@ class DebugPublishingTest(unittest.TestCase):
                      dict(releases[0], draft=True, id=91)]
         out = self.root / 'site'
         public = self.root / 'public'
-        for rel in ['debug-builds/index.html', 'vendor/dep.js', 'usb-partition-table.js']:
+        for rel in ['debug-builds/index.html', 'vendor/dep.js', 'usb-partition-table.js', 'device-backup-core.js']:
             p = public / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text('shared')
@@ -83,6 +83,7 @@ class DebugPublishingTest(unittest.TestCase):
         self.assertEqual(catalog['schema'], 1)
         self.assertEqual([int(b['commit'], 16) for b in catalog['builds']], list(range(12, 2, -1)))
         self.assertTrue((out / 'usb-partition-table.js').is_file())
+        self.assertTrue((out / 'device-backup-core.js').is_file())
         self.assertTrue((out / 'vendor/dep.js').is_file())
         for build in catalog['builds']:
             self.assertEqual(len(build['devices']), 2)

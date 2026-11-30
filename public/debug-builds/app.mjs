@@ -1,4 +1,5 @@
 // GitHub Pages 调试固件目录。所有文件链接均相对于本站当前页面。
+import { openSavePanel } from './save-panel.mjs';
 import { createFlashLog } from './flash-log.mjs';
 
 export function indexCatalog(catalog) {
@@ -39,6 +40,12 @@ function sectionTitle(title, count) {
 }
 
 const dates = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+function byteSize(bytes) {
+  if (bytes < 1024) return bytes+' B';
+  if (bytes < 1048576) return Number((bytes/1024).toFixed(1))+' KiB';
+  return Number((bytes/1048576).toFixed(2))+' MiB';
+}
+
 function buildMeta(build) {
   return dates.format(new Date(build.createdAt)) + ' · ' + build.commit.slice(0, 8);
 }
@@ -182,7 +189,7 @@ async function start() {
 
   function showReleases(releases, list) {
     let selected = releases[0];
-    let retry = false;
+    let nextAction = '';
     const install = element('section', null, 'install');
     const versionTitle = element('h2');
     const meta = element('span', null, 'build-meta');
@@ -194,21 +201,36 @@ async function start() {
     progress.hidden = true;
     progress.setAttribute('aria-label', '刷入进度');
     const percentLabel = element('span', '', 'percent-label');
-    const fileLabel = element('p', '', 'build-meta');
     const meter = element('div', null, 'flash-meter');
     meter.hidden = true;
-    meter.append(progress, percentLabel, fileLabel);
+    meter.append(progress, percentLabel);
     const controls = element('div', null, 'actions');
     const primary = button('', 'action primary', run);
     const disconnect = button('断开连接', 'action', releaseConnection);
-    const download = element('a', '下载固件包', 'action');
-    download.download = '';
-    controls.append(primary, download, disconnect);
+    const supportsSave = current.project === 'stickmon' && ['sdgoods','waveshare-v2'].includes(current.device);
+    const exported = new WeakSet();
+    const manage = button('存档管理','action',()=>openSaves());
+    manage.hidden = !supportsSave;
+    controls.append(primary, manage, disconnect);
+    function openSaves(flash) {
+      if (busy || !supportsSave || !driver?.isSupported()) return;
+      openSavePanel({
+        device:current.device, name:selected.device.name, flash,
+        connected:()=>Boolean(session), decode:driver.decodeBackup,
+        async getSession() {
+          if (!session) session = await driver.connect();
+          return session;
+        },
+        release:closeSession, setBusy(value) { busy = value; update(); },
+        markSaved:io=>exported.add(io),
+      });
+    }
     const logButton = document.querySelector('#log-entry').content.firstElementChild.cloneNode(true);
     logButton.addEventListener('click', log.open);
     const statusRow = element('div', null, 'flash-status');
     statusRow.append(status, logButton);
-    install.append(versionTitle, meta, hint, controls, statusRow, meter);
+    const detail = element('p', '', 'flash-detail build-meta');
+    install.append(versionTitle, meta, hint, statusRow, meter, detail, controls);
     view.append(install, sectionTitle('版本历史', releases.length + ' 个版本'), list);
     for (const item of releases) {
       const label = element('label', null, 'release');
@@ -218,7 +240,7 @@ async function start() {
       radio.checked = item === selected;
       radio.addEventListener('change', () => {
         selected = item;
-        retry = false;
+        nextAction = '';
         progress.hidden = true;
         feedback('');
         update();
@@ -234,16 +256,20 @@ async function start() {
     }
     function showStatus(message, error = false) {
       status.textContent = message;
+      detail.textContent = '';
+      status.classList.remove('checking');
       status.classList.toggle('error', error);
     }
     function update() {
       const supported = driver?.isSupported();
       logButton.hidden = !log.started;
       primary.disabled = busy || !supported;
-      primary.textContent = session ? '刷入' + selected.device.name + ' · ' + selected.build.commit.slice(0, 8)
-        : retry ? '重新连接 USB' : '连接 USB';
-      disconnect.hidden = !session || busy;
-      download.href = selected.device.download;
+      primary.textContent = nextAction || (session ? '刷入' + selected.device.name + ' · ' + selected.build.commit.slice(0, 8) : '连接 USB');
+      hint.hidden = busy || Boolean(nextAction);
+      disconnect.hidden = !session || busy || Boolean(nextAction);
+      manage.hidden = !supportsSave || Boolean(nextAction);
+      controls.classList.toggle('single-action', Boolean(nextAction));
+      manage.disabled = busy || !supported;
       for (const input of list.querySelectorAll('input')) input.disabled = busy;
       selector.disabled = busy;
       versionTitle.textContent = selected.build.summary;
@@ -252,10 +278,15 @@ async function start() {
         hint.textContent = session ? '已连接 USB。请核对设备型号和所选版本，再开始刷入。'
           : '用 OTG 数据线连接手机与设备。安卓 USB 模式支持标准 CDC-ACM 串口。';
       } else if (driverFailed) {
-        hint.textContent = 'USB 组件加载失败。请刷新页面重试，或下载固件包。';
+        hint.textContent = 'USB 组件加载失败。请刷新页面重试。';
       } else {
-        hint.textContent = driver ? '请在支持 USB 的安卓 Chrome 中打开此 HTTPS 页面，或下载固件包。' : '正在加载 USB 组件…';
+        hint.textContent = driver ? '请在支持 USB 的安卓 Chrome 中打开此 HTTPS 页面。' : '正在加载 USB 组件…';
       }
+    }
+    function setPercent(value) {
+      meter.hidden = progress.hidden = false;
+      progress.value = value;
+      percentLabel.textContent = value+'%';
     }
     async function releaseConnection() {
       if (busy) return;
@@ -263,6 +294,7 @@ async function start() {
       update();
       try {
         await closeSession();
+        nextAction = '';
         feedback('已断开连接。');
       } catch (error) {
         feedback('关闭 USB 连接失败。' + error.message, true);
@@ -271,9 +303,21 @@ async function start() {
         update();
       }
     }
-    async function run() {
+    async function run(skipPrompt = false) {
       if (busy || !driver?.isSupported()) return;
-      let phase = session ? 'validate' : 'connect';
+      if (nextAction === '完成') {
+        nextAction = '';
+        showStatus('');
+        update();
+        return;
+      }
+      const retryDownload = session && ['重新下载','重试下载'].includes(nextAction);
+      if (session && !retryDownload && supportsSave && !exported.has(session) && skipPrompt !== true) {
+        openSaves(()=>run(true));
+        return;
+      }
+      let phase = session ? 'connection-check' : 'connect';
+      let label = '固件';
       busy = true;
       progress.hidden = true;
       update();
@@ -283,47 +327,73 @@ async function start() {
           logButton.hidden = false;
           feedback('请选择要连接的 USB 设备。');
           session = await driver.connect(log.append);
-          retry = false;
+          nextAction = '';
           feedback('连接成功，可以刷入所选版本。');
         } else {
+          if (!log.started) log.begin(selected.device.name, selected.build.commit);
           log.setTarget(selected.device.name, selected.build.commit);
+          logButton.hidden = false;
+          if (retryDownload) await session.checkConnection();
+          nextAction = '';
           log.append('开始刷入 ' + selected.device.name + ' · ' + selected.build.commit.slice(0, 8));
-          feedback('正在准备固件…');
           controls.hidden = hint.hidden = true;
-          const result = await session.flash(new URL(selected.device.manifest, document.baseURI).href, ({ stage, percent, file, address, filePercent }) => {
-            phase = stage;
-            const stages = { validate: '正在校验固件', write: '正在写入', reset: '正在重启设备' };
-            const known = Number.isFinite(percent);
-            meter.hidden = progress.hidden = false;
-            if (known) progress.value = percent;
-            else progress.removeAttribute('value');
-            if (stage === 'write' && file) {
-              const offset = address == null ? '' : ' → 0x' + address.toString(16);
-              const amount = filePercent == null ? '' : ' · ' + filePercent + '%';
-              log.append('写入 ' + file + offset + amount, { key: 'write-' + file + offset });
-            } else if (stage === 'reset') {
+          const result = await session.flash(new URL(selected.device.manifest, document.baseURI).href, event => {
+            phase = event.stage;
+            label = event.label || event.file || '固件';
+            meter.hidden = progress.hidden = true;
+            if (phase === 'manifest') {
+              showStatus('正在获取固件清单');
+              detail.textContent = '等待服务器响应…';
+            } else if (phase === 'download') {
+              showStatus('正在下载'+label);
+              detail.textContent = event.loaded ? '已下载 '+byteSize(event.loaded)+' / '+byteSize(event.total) : '等待服务器响应…';
+              if (event.loaded) setPercent(Math.floor(100 * event.loaded / event.total));
+            } else if (phase === 'verify' || phase === 'layout') {
+              showStatus('正在校验'+label);
+              status.classList.add('checking');
+              if (event.cached) detail.textContent = '正在检查本地缓存。';
+              else detail.textContent = phase === 'layout' ? '正在检查写入地址。' : '正在检查文件完整性。';
+            } else if (phase === 'write') {
+              showStatus('正在写入'+label);
+              detail.textContent = '请保持 USB 连接。';
+              setPercent(event.filePercent ?? event.percent);
+              if (event.file) {
+                const offset = event.address == null ? '' : ' → 0x'+event.address.toString(16);
+                log.append('写入 '+event.file+offset+' · '+event.filePercent+'%', {key:'write-'+event.file+offset});
+              }
+            } else if (phase === 'reset') {
               log.append('写入校验通过，正在重启设备。');
+              showStatus('正在重启设备');
             }
-            showStatus(stages[stage]);
-            percentLabel.textContent = known ? Math.round(percent) + '%' : '';
-            fileLabel.textContent = file || '';
           });
-          let message = result.manualResetRequired ? '固件已写入且校验通过，请按设备 RESET 键重启。' : '刷入完成。可以拔下 USB 线。';
-          try { await closeSession(); } catch (error) { message += ' 关闭 USB 连接时出现错误：' + error.message; }
-          feedback(message);
-          retry = false;
+          try { await closeSession(); } catch (err) { log.append('关闭 USB 连接失败。'+err.message,{error:true}); }
+          feedback(result.manualResetRequired ? '刷入完成，请手动重启' : '刷入完成');
+          detail.textContent = result.manualResetRequired ? '请按设备的 RESET 键。' : '设备已执行重启。';
+          nextAction = '完成';
         }
       } catch (error) {
-        let message = error.name === 'NotFoundError' ? '未选择设备。' : error.message || 'USB 连接失败。';
-        if (error.message && error.message !== message) log.append(error.message, { error: true });
-        try { await closeSession(); } catch (closeError) { message += ' ' + closeError.message; }
-        if (phase === 'connect' && error.name !== 'NotFoundError') {
-          message += ' 检查 OTG 数据线。如果设备未出现，可按住 BOOT 并点按 RESET，再重新连接。';
-        } else if (phase === 'write') {
-          message += ' 请重新连接设备后重试。';
+        log.append(error.name+' · '+error.message,{error:true});
+        const preparing = ['manifest','download','verify','layout'].includes(phase);
+        if (preparing) {
+          const verifying = phase === 'verify' || phase === 'layout';
+          const timedOut = error.name === 'TimeoutError';
+          feedback(label+(verifying ? '校验失败' : timedOut ? '下载超时' : '下载失败'),true);
+          detail.textContent = verifying ? '尚未写入设备，请重新下载。' : '尚未写入设备，存档未受影响。请检查网络后重试。';
+          nextAction = verifying ? '重新下载' : '重试下载';
+        } else {
+          try { await closeSession(); } catch (err) { log.append('关闭 USB 连接失败。'+err.message,{error:true}); }
+          nextAction = '重新连接 USB';
+          if (phase === 'write') {
+            feedback(label+'写入中断',true);
+            detail.textContent = '设备可能无法启动。请重新连接 USB，再完整刷入。';
+          } else if (phase === 'connect' && error.name === 'NotFoundError') {
+            feedback('未选择设备。');
+            nextAction = '选择 USB 设备';
+          } else {
+            feedback(phase === 'connection-check' ? 'USB 连接已失效' : 'USB 连接失败',true);
+            detail.textContent = '检查数据线后重新连接。如果找不到设备，可按住 BOOT 并点按 RESET。';
+          }
         }
-        feedback(message, true);
-        retry = true;
       } finally {
         meter.hidden = progress.hidden = true;
         hint.hidden = controls.hidden = false;
@@ -350,7 +420,7 @@ async function start() {
     }
   }
 
-  // 目录与下载仍可在浏览器缺少 USB 能力或驱动资源加载失败时使用。
+  // 目录仍可在浏览器缺少 USB 能力或驱动资源加载失败时使用。
   const prepareDriver = import('./flash.mjs').then(module => { driver = module; }).catch(() => { driverFailed = true; });
   prepareDriver.then(() => updateDriverControls?.());
   addEventListener('popstate', () => {

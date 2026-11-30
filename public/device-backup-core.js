@@ -34,7 +34,8 @@
     let str;
     try { str = atob(value); } catch { throw new Error('备份数据无法解码。'); }
     requireThat(str.length === size, '备份数据长度不符。');
-    const bytes = Uint8Array.from(str, ch => ch.charCodeAt(0));
+    const bytes = new Uint8Array(str.length);
+    for (let i = 0; i < str.length; i++) bytes[i] = str.charCodeAt(i);
     requireThat(toBase64(bytes) === value, '备份编码不规范。');
     return bytes;
   }
@@ -42,7 +43,7 @@
     const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
     return Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, '0')).join('');
   }
-  function parsePartitions(bytes, md5) {
+  function parsePartitions(bytes, md5, capacity = 16 * 1024 * 1024) {
     requireThat(bytes instanceof Uint8Array && bytes.length === TABLE_SIZE, '分区表读取不完整。');
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const entries = [];
@@ -64,7 +65,7 @@
       const label = String.fromCharCode(...labelBytes.subarray(0, zero < 0 ? 16 : zero));
       const entry = {label, type:bytes[at + 2], subtype:bytes[at + 3], offset:view.getUint32(at + 4, true), size:view.getUint32(at + 8, true), flags:view.getUint32(at + 28, true)};
       requireThat(/^[a-zA-Z0-9_-]+$/.test(label) && !entries.some(e => e.label === label), '分区标签无效或重复。');
-      requireThat(entry.offset >= 0x9000 && entry.offset % 4096 === 0 && entry.size > 0 && entry.size % 4096 === 0 && entry.offset + entry.size <= 16 * 1024 * 1024, '分区范围不合法。');
+      requireThat(entry.offset >= 0x9000 && entry.offset % 4096 === 0 && entry.size > 0 && entry.size % 4096 === 0 && entry.offset + entry.size <= capacity, '分区范围不合法。');
       requireThat(!entries.some(e => entry.offset < e.offset + e.size && e.offset < entry.offset + entry.size), '分区范围重叠，已停止操作。');
       entries.push(entry);
     }
@@ -145,5 +146,5 @@
     const readback = await driver.read(backup.nvs.offset, backup.nvs.size);
     requireThat(equal(backup.data, readback), '恢复后的内容校验失败。请保留备份文件，保持设备连接并重新恢复。');
   }
-  return {DEVICE,deviceSlugs,supportsCombo,FORMAT,TABLE_OFFSET,TABLE_SIZE,MAX_FILE_SIZE,toBase64,canonical,sha256,equal,parsePartitions,parseTable,checkNvs,checkIdentity,encode,decode,capture,prepareRestore,restore};
+  return {DEVICE,deviceSlugs,supportsCombo,FORMAT,TABLE_OFFSET,TABLE_SIZE,MAX_FILE_SIZE,toBase64,fromBase64,canonical,sha256,equal,parsePartitions,parseTable,checkNvs,checkIdentity,encode,decode,capture,prepareRestore,restore};
 });

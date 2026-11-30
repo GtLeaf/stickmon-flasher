@@ -114,6 +114,7 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
     })),
   };
   let downloads = [], writes = 0, closes = 0, prompts = 0, reset = 0;
+  let timeoutBody = true;
   const port = {
     getInfo() { return {}; }, async open() {}, async setSignals() {}, async close() { closes++; },
   };
@@ -124,6 +125,20 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
   setGlobal(t, 'fetch', async url => {
     const name = url.pathname.split('/').pop();
     downloads.push(name);
+    if (timeoutBody && name === 'app.bin') {
+      return new Response(new ReadableStream({start(controller) {
+        controller.enqueue(Uint8Array.of(1,2));
+        controller.error(new DOMException('signal timed out','TimeoutError'));
+      }}));
+    }
+    if (name === 'app.bin') {
+      const bytes = entries.get(name).bytes;
+      return new Response(new ReadableStream({start(controller) {
+        controller.enqueue(bytes.slice(0,2));
+        controller.enqueue(bytes.slice(2));
+        controller.close();
+      }}));
+    }
     return name === 'manifest.json' ? Response.json(manifest) : new Response(entries.get(name).bytes);
   });
   t.mock.method(ESPLoader.prototype, 'detectChip', async function () {
@@ -143,7 +158,7 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
     writes++;
     assert.equal(options.eraseAll, false);
     assert.equal(options.flashSize, 'keep');
-    assert.deepEqual(downloads, ['manifest.json', ...entries.keys()]);
+    assert.deepEqual(downloads, writes === 1 ? ['manifest.json','app.bin'] : ['manifest.json']);
     assert.deepEqual(options.fileArray.map(f => [f.file, f.address]), [
       ['loader.bin', 0], ['partitions.bin', 0x8000], ['app.bin', 0x20000], ['app.bin', 0x320000],
     ]);
@@ -159,6 +174,11 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
   const pending = connect(line => log.push(line));
   assert.equal(prompts, 1);
   const session = await pending;
+  await assert.rejects(session.flash('manifest.json'),{name:'TimeoutError'});
+  assert.equal(writes,0);
+  assert.equal(closes,0);
+  assert.deepEqual(downloads,['manifest.json',...entries.keys()]);
+  timeoutBody = false;
   const app = entries.get('app.bin').bytes;
   app[0]++;
   await assert.rejects(session.flash('manifest.json'), /SHA-256/);
@@ -175,6 +195,8 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
   assert.equal(closes, 1);
   assert.equal(reset, 1);
   assert.equal(writes, 1);
+  assert.ok(events.some(e => e.stage === 'download' && e.file === 'app.bin' && e.loaded === 2 && e.total === 4));
+  assert.ok(events.some(e => e.stage === 'verify' && e.label === '主程序'));
   assert.ok(log.includes('Connecting...'));
   assert.ok(log.includes('分区表校验通过，准备写入 4 个镜像'));
   assert.ok(log.includes('app.bin SHA-256 校验通过'));
@@ -236,4 +258,59 @@ test('Android 没有串口输入时也能关闭连接，取消挂起的 USB 读�
   await session.close();
   await loop;
   assert.equal(device.opened, false);
+});
+
+test('谷仓同一 USB 会话导出并恢复 32 MiB 高地址存档，每段校验后再重启', async t => {
+  const {connect,decodeBackup} = await import('../public/debug-builds/flash.mjs');
+  const {ESPLoader,Transport} = await import('../public/vendor/esptool-0.7.0.js');
+  const entry = (label,type,subtype,offset,size) => ({label,type,subtype,offset,size});
+  const userOffset = 0x1e20000;
+  const partitions = new Map([
+    [0x8000,table([entry('nvs',1,2,0x9000,0x6000),entry('ota_0',0,16,0x20000,0x300000),
+      entry('resources',1,0x83,0x620000,0x1800000),entry('userdata',1,0x83,userOffset,0x1c0000)])],
+    [0x9000,require('./helpers/device-backup-fixtures').nvs()],
+    [userOffset,new Uint8Array(0x1c0000).fill(42)]
+  ]);
+  const port = {getInfo(){return {};}, async setSignals() {}};
+  setGlobal(t,'isSecureContext',true);
+  setGlobal(t,'navigator',{serial:{async requestPort(){return port;}}});
+  let pendingMd5, resets=0;
+  const writes=[];
+  t.mock.method(ESPLoader.prototype,'detectChip',async function(){
+    this.chip = {CHIP_NAME:'ESP32-S3',readMac:async()=> '12:34:56:78:9a:bc'};
+  });
+  t.mock.method(ESPLoader.prototype,'runStub',async function(){this.IS_STUB=true;});
+  t.mock.method(ESPLoader.prototype,'usesUsbOtg',async()=>false);
+  t.mock.method(ESPLoader.prototype,'detectFlashSize',async()=>'32MB');
+  t.mock.method(ESPLoader.prototype,'getSecurityInfo',async()=>({flashCryptCnt:0,parsedFlags:{SECURE_BOOT_EN:false,SECURE_DOWNLOAD_ENABLE:false}}));
+  t.mock.method(ESPLoader.prototype,'readFlash',async (address,size)=>{
+    assert.equal(pendingMd5,undefined);
+    assert.ok(size<=65536);
+    const [base,bytes]=[...partitions].find(([base,bytes])=>address>=base && address+size<=base+bytes.length);
+    const data=bytes.slice(address-base,address-base+size);
+    pendingMd5=Buffer.from(md5(data),'hex');
+    return data;
+  });
+  t.mock.method(Transport.prototype,'read',async()=>{
+    const digest=pendingMd5;
+    pendingMd5=undefined;
+    return digest;
+  });
+  t.mock.method(ESPLoader.prototype,'writeFlash',async options=>{
+    assert.equal(options.eraseAll,false);
+    const {address,data}=options.fileArray[0];
+    writes.push(address);
+    partitions.set(address,data.slice());
+  });
+  t.mock.method(ESPLoader.prototype,'after',async()=>{resets++;});
+  const session=await connect();
+  const backup=await session.capture('sdgoods',()=>{});
+  const decoded=await decodeBackup(new Blob([JSON.stringify(backup)]),'sdgoods');
+  partitions.get(userOffset).fill(0);
+  await session.checkRestore(decoded);
+  await session.restore(decoded,()=>{});
+  await session.close();
+  assert.deepEqual(writes,[userOffset,0x9000]);
+  assert.equal(partitions.get(userOffset)[0],42);
+  assert.equal(resets,1);
 });

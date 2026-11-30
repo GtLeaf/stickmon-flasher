@@ -2,6 +2,8 @@
 import { ESPLoader, Transport } from '../vendor/esptool-0.7.0.js';
 import * as spark from '../vendor/spark-md5-3.0.2.js';
 import { validateManifest, resolveParts } from './package.mjs';
+import * as saves from './save-core.mjs';
+import { readDownload, readImage } from './firmware-download.mjs';
 import { CdcPort } from './cdc.mjs';
 
 const SparkMD5 = spark.default || globalThis.SparkMD5;
@@ -11,6 +13,8 @@ function md5(bytes) {
     ? bytes.buffer : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   return SparkMD5.ArrayBuffer.hash(buffer);
 }
+
+export const decodeBackup = (file, device) => saves.decodeBackup(file, device, md5);
 
 function useWebUSB() {
   const android = navigator.userAgentData?.platform === 'Android' || /Android/i.test(navigator.userAgent);
@@ -49,36 +53,37 @@ class FlashTransport extends Transport {
   }
 }
 
-async function download(url) {
-  const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(120000) });
-  if (!response.ok) throw Error(`无法下载 ${url.pathname.split('/').pop()}（HTTP ${response.status}）。`);
-  return response;
+function imageLabel(file) {
+  const names = {'@bootloader':'引导程序','@partitions':'分区表',otadata:'启动配置',
+    resmeta:'资源信息',resources:'资源包',littlefs:'资源包',spiffs:'资源包'};
+  for (const target of file.targets) {
+    if (Object.hasOwn(names,target)) return names[target];
+    if (/^(ota_\d+|app|factory)$/.test(target)) return '主程序';
+  }
+  return file.name;
 }
 
 async function loadPackage(manifestUrl, progress, log) {
-  progress({ stage: 'validate', percent: 0 });
   const url = new URL(manifestUrl, location.href);
-  const manifest = validateManifest(await (await download(url)).json());
+  progress({stage:'manifest',label:'固件清单'});
+  const decoder = new TextDecoder();
+  let text = '';
+  await readDownload(url,chunk=>{ text += decoder.decode(chunk,{stream:true}); });
+  text += decoder.decode();
+  progress({stage:'verify',file:'manifest.json',label:'固件清单'});
+  const manifest = validateManifest(JSON.parse(text));
   const files = new Map();
-  const totalSize = manifest.files.reduce((total, file) => total + file.size, 0);
-  let loaded = 0;
+  const labels = new Map();
   for (const file of manifest.files) {
-    progress({ stage: 'validate', percent: Math.floor(100 * loaded / totalSize), file: file.name });
-    const response = await download(new URL(file.name, url));
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length !== file.size) throw Error(`${file.name} 的文件大小与清单不符。`);
-    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-    const hex = Array.from(hash, b => b.toString(16).padStart(2, '0')).join('');
-    if (hex !== file.sha256) throw Error(`${file.name} 未通过 SHA-256 校验。`);
-    log(file.name + ' SHA-256 校验通过');
-    files.set(file.name, bytes);
-    loaded += file.size;
+    const label = imageLabel(file);
+    labels.set(file.name,label);
+    files.set(file.name,await readImage(new URL(file.name,url),file,label,progress,log));
   }
   const table = manifest.files.find(file => file.targets.includes('@partitions'));
-  const parts = resolveParts(manifest, files.get(table.name), md5);
-  log('分区表校验通过，准备写入 ' + parts.length + ' 个镜像');
-  progress({ stage: 'validate', percent: 100 });
-  return parts.map(({ file, address }) => ({ file, address, data: files.get(file) }));
+  progress({stage:'layout',file:table.name,label:'分区布局'});
+  const parts = resolveParts(manifest,files.get(table.name),md5);
+  log('分区表校验通过，准备写入 '+parts.length+' 个镜像');
+  return parts.map(({file,address}) => ({file,address,data:files.get(file),label:labels.get(file)}));
 }
 
 export async function connect(log = () => {}) {
@@ -135,7 +140,7 @@ export async function connect(log = () => {}) {
       reportProgress(index, done, total) {
         const loaded = starts[index] + images[index].data.length * done / total;
         progress({ stage: 'write', percent: Math.min(99, Math.floor(100 * loaded / starts.at(-1))), file: images[index].file,
-          address: images[index].address, filePercent: Math.floor(100 * done / total) });
+          label: images[index].label, address: images[index].address, filePercent: Math.floor(100 * done / total) });
       },
     });
     progress({ stage: 'write', percent: 100 });
@@ -144,13 +149,52 @@ export async function connect(log = () => {}) {
     catch { return { manualResetRequired: true }; }
     return { manualResetRequired: false };
   }
-  return {
-    async flash(url, onProgress = () => {}) {
-      if (closing || used || active) throw Error('请重新连接设备后再开始烧录。');
-      active = flash(url, onProgress);
-      try { return await active; }
-      finally { active = null; }
+  const storage = {
+    async identity() {
+      const security = await loader.getSecurityInfo();
+      if (security.flashCryptCnt !== 0 || security.parsedFlags.SECURE_BOOT_EN ||
+          security.parsedFlags.SECURE_DOWNLOAD_ENABLE) throw Error('此设备已启用加密或安全启动。');
+      const size = await loader.detectFlashSize();
+      return {family:loader.chip.CHIP_NAME, mac:(await loader.chip.readMac(loader)).toLowerCase(),
+        flashSize:loader.flashSizeBytes(size || '')};
     },
+    async read(offset, size, progress = () => {}) {
+      const data = new Uint8Array(size);
+      // 限制固定版 esptool 拼接包时的内存开销，每个读命令均消费独立的 MD5 尾包。
+      for (let pos = 0; pos < size; pos += 65536) {
+        const count = Math.min(65536, size - pos);
+        const chunk = await loader.readFlash(offset + pos, count);
+        const digest = await transport.read(10000);
+        const hex = Array.from(digest || [], b => b.toString(16).padStart(2,'0')).join('');
+        if (chunk.length !== count || md5(chunk) !== hex) throw Error('USB 读取校验失败，请重新连接。');
+        data.set(chunk,pos);
+        progress((pos + count) * 100 / size);
+      }
+      return data;
+    },
+    async write(offset, data, progress) {
+      used = true;
+      await loader.writeFlash({fileArray:[{address:offset,data}],flashSize:'keep',flashMode:'keep',
+        flashFreq:'keep',eraseAll:false,compress:true,calculateMD5Hash:md5,
+        reportProgress:(_i,done,total)=>progress(100 * done / total)});
+    },
+  };
+  async function exclusive(operation) {
+    if (closing || used || active) throw Error('USB 正忙或需要重新连接。');
+    active = operation();
+    try { return await active; }
+    finally { active = null; }
+  }
+  return {
+    checkConnection: () => exclusive(()=>loader.readReg(loader.CHIP_DETECT_MAGIC_REG_ADDR,1500)),
+    flash: (url,progress = () => {}) => exclusive(()=>flash(url,progress)),
+    capture: (device,progress) => exclusive(()=>saves.capture(storage,device,md5,progress)),
+    checkRestore: backup => exclusive(()=>saves.checkRestore(storage,backup,md5)),
+    restore: (backup,progress) => exclusive(async () => {
+      await saves.restore(storage,backup,md5,progress);
+      try { await reset(); return {manualResetRequired:false}; }
+      catch { return {manualResetRequired:true}; }
+    }),
     close() {
       closing ??= (async () => {
         try {

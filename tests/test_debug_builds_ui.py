@@ -1,4 +1,5 @@
 """移动端交互回归。安装 Python Playwright 和 Chromium 后直接运行本文件。"""
+import hashlib
 import json
 import shutil
 import unittest
@@ -13,17 +14,33 @@ PAGE = 'https://pages.test/repo/debug-builds/'
 FILES = Path(__file__).resolve().parents[1] / 'public' / 'debug-builds'
 FAKE_DRIVER = """
 export function isSupported() { return window.usbSupported; }
-export async function connect(log) {
+export async function decodeBackup(file, device) {
+  return {device,createdAt:'2026-11-30T05:00:00Z'};
+}
+export async function connect(log = () => {}) {
+  window.connections = (window.connections || 0) + 1;
   window.emitLog = log;
   log('Stub running...');
   return {
+    async checkConnection() { if (window.unplugged) throw Error('USB disconnected'); },
+    async capture(device, progress) {
+      progress('读取 userdata', 50);
+      return {device, createdAt:'2026-11-30T05:00:00Z', partitions:{userdata:'',nvs:''}};
+    },
+    async checkRestore() { if (window.mismatch) throw Error('分区布局不匹配'); },
+    async restore() { window.restored = true; return {}; },
     async flash(url, onProgress) {
+      if (window.slow) {
+        onProgress({stage:'download',label:'主程序',file:'firmware.bin',loaded:696320,total:2223184});
+        await new Promise(resolve=>{window.timeoutDownload=resolve});
+        throw new DOMException('signal timed out','TimeoutError');
+      }
       if (window.badHash) {
-        onProgress({stage: 'validate'});
+        onProgress({stage: 'verify',file:'firmware.bin',label:'主程序'});
         throw new Error('firmware.bin 未通过 SHA-256 校验。');
       }
       window.writtenUrl = url;
-      for (const percent of [1, 42]) onProgress({stage: 'write', percent, filePercent: percent, address: 0x20000, file: 'firmware.bin'});
+      for (const percent of [1, 42]) onProgress({stage: 'write', percent, filePercent: percent, address: 0x20000, file: 'firmware.bin',label:'主程序'});
       await new Promise(resolve => { window.finishWrite = resolve; });
       if (window.failWrite) throw new Error('写入中断');
       return {manualResetRequired: window.manualReset === true};
@@ -66,7 +83,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
         elif path == 'flash.mjs':
             route.fulfill(content_type='text/javascript', body=FAKE_DRIVER)
         else:
-            mime = {'': 'text/html', 'app.mjs': 'text/javascript', 'flash-log.mjs': 'text/javascript', 'style.css': 'text/css'}
+            mime = {'': 'text/html', 'app.mjs': 'text/javascript', 'flash-log.mjs': 'text/javascript', 'firmware-download.mjs':'text/javascript', 'save-panel.mjs':'text/javascript', 'style.css': 'text/css'}
             route.fulfill(content_type=mime[path], path=FILES / (path or 'index.html'))
 
     def test_nested_selector_history_and_saved_choice(self):
@@ -82,7 +99,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
         picker.get_by_role('button', name='圆屏').click()
         expect(picker).to_have_count(0)
         expect(page.get_by_role('radio')).to_have_count(1)
-        expect(page.get_by_role('link', name='下载固件包')).to_have_attribute('href', 'A1/圆屏.zip')
+        expect(page.get_by_role('link', name='下载固件包')).to_have_count(0)
         page.goto(PAGE)
         expect(page.get_by_role('button', name='项目甲 · 圆屏')).to_be_visible()
 
@@ -92,13 +109,13 @@ class DebugBuildsMobilePage(unittest.TestCase):
         selector = page.get_by_role('button', name='项目甲 · 方屏')
         older = page.get_by_role('radio', name='A1')
         older.check()
-        expect(page.get_by_role('link', name='下载固件包')).to_have_attribute('href', 'A1/方屏.zip')
+        expect(page.get_by_role('button', name='存档管理')).to_have_count(0)
         page.get_by_role('button', name='连接 USB').click()
         page.evaluate('window.failWrite = true')
         page.get_by_role('button', name='刷入方屏 · 12345678').click()
         expect(page.get_by_role('status')).to_contain_text('正在写入')
         expect(page.locator('.flash-meter')).to_contain_text('42%')
-        expect(page.locator('.flash-meter')).to_contain_text('firmware.bin')
+        expect(page.get_by_role('status')).to_contain_text('主程序')
         expect(page.get_by_role('progressbar')).to_be_visible()
         expect(selector).to_be_disabled()
         expect(older).to_be_disabled()
@@ -119,15 +136,60 @@ class DebugBuildsMobilePage(unittest.TestCase):
         page.evaluate('window.badHash = true')
         page.get_by_role('button', name='刷入方屏 · 12345678').click()
         status = page.get_by_role('status')
-        expect(status).to_contain_text('SHA-256')
+        expect(status).to_contain_text('主程序校验失败')
         expect(status).not_to_contain_text('BOOT')
-        page.get_by_role('button', name='重新连接 USB').click()
         page.evaluate('window.badHash = false; window.manualReset = true')
-        page.get_by_role('button', name='刷入方屏 · 12345678').click()
+        page.get_by_role('button', name='重新下载').click()
+        self.assertEqual(page.evaluate('window.connections'),1)
         page.evaluate('window.finishWrite()')
-        expect(status).to_contain_text('RESET')
+        expect(page.locator('.flash-detail')).to_contain_text('RESET')
         expect(status).not_to_have_class('feedback error')
         expect(page.get_by_role('button', name='重新连接 USB')).to_have_count(0)
+
+    def test_verified_resource_survives_reload_and_version_change(self):
+        payload = b'stickmon-resource'
+        requests = []
+        def serve_image(route):
+            requests.append(route.request.url)
+            route.fulfill(body=payload, content_type='application/octet-stream')
+        self.page.route(PAGE + '*/resources.bin', serve_image)
+        file = {'name':'resources.bin','size':len(payload),'sha256':hashlib.sha256(payload).hexdigest()}
+        script = """async ({file,version}) => {
+          const {readImage} = await import('./firmware-download.mjs');
+          const logs = [];
+          const bytes = await readImage(new URL(version+'/resources.bin',location.href),
+            file,'资源包',()=>{},line=>logs.push(line));
+          return [new TextDecoder().decode(bytes),logs.join(' ')];
+        }"""
+        self.page.goto(PAGE)
+        self.assertEqual(self.page.evaluate(script,{'file':file,'version':'v1'})[0],payload.decode())
+        self.page.reload()
+        result = self.page.evaluate(script,{'file':file,'version':'v2'})
+        self.assertEqual(result[0],payload.decode())
+        self.assertIn('已复用本地缓存',result[1])
+        self.assertEqual(requests,[PAGE+'v1/resources.bin'])
+
+    def test_download_timeout_reuses_usb_and_detects_disconnect(self):
+        page = self.page
+        page.goto(PAGE)
+        page.get_by_role('button',name='连接 USB').click()
+        page.evaluate('window.slow=true')
+        page.get_by_role('button',name='刷入方屏 · 12345678').click()
+        expect(page.get_by_role('status')).to_have_text('正在下载主程序')
+        expect(page.locator('.flash-detail')).to_have_text('已下载 680 KiB / 2.12 MiB')
+        expect(page.get_by_role('progressbar')).to_have_attribute('value','31')
+        page.evaluate('window.timeoutDownload()')
+        expect(page.get_by_role('status')).to_have_text('主程序下载超时')
+        expect(page.locator('.flash-detail')).to_contain_text('尚未写入设备')
+        self.assertIsNone(page.evaluate('window.closedPort'))
+        page.get_by_role('button',name='重试下载').click()
+        expect(page.get_by_role('status')).to_have_text('正在下载主程序')
+        self.assertEqual(page.evaluate('window.connections'),1)
+        page.evaluate('window.unplugged=true;window.timeoutDownload()')
+        page.get_by_role('button',name='重试下载').click()
+        expect(page.get_by_role('status')).to_have_text('USB 连接已失效')
+        expect(page.get_by_role('button',name='重新连接 USB')).to_be_visible()
+        self.assertTrue(page.evaluate('window.closedPort'))
 
     def test_catalog_failure_then_empty(self):
         self.catalog_status = 500
@@ -185,11 +247,49 @@ class DebugBuildsMobilePage(unittest.TestCase):
         expect(latest).to_be_hidden()
         expect(page.get_by_text('新消息')).to_be_in_viewport()
 
-    def test_download_without_usb(self):
+    def test_save_backup_and_restore_same_connection(self):
+        self.builds = [build('测试', 'stickmon', ['sdgoods'])]
+        page = self.page
+        page.goto(PAGE)
+        page.get_by_role('button',name='存档管理').click()
+        page.get_by_role('button',name='导出备份').click()
+        page.get_by_role('button',name='选择 USB 设备').click()
+        with page.expect_download() as saved:
+            page.get_by_role('button',name='保存备份文件').click()
+        self.assertTrue(saved.value.suggested_filename.endswith('.stickmon-backup'))
+        page.get_by_role('button',name='完成',exact=True).click()
+        page.get_by_role('button',name='存档管理').click()
+        page.get_by_role('button',name='从备份恢复').click()
+        page.locator('input[type=file]').set_input_files(saved.value.path())
+        expect(page.get_by_text('设备和分区布局已匹配')).to_be_visible()
+        self.assertIsNone(page.evaluate('window.restored'))
+        page.get_by_role('button',name='确认恢复').click()
+        expect(page.get_by_text('恢复完成',exact=True)).to_be_visible()
+        self.assertTrue(page.evaluate('window.restored'))
+        self.assertEqual(page.evaluate('window.connections'),1)
+
+    def test_flash_prompt_and_backup_mismatch(self):
+        self.builds = [build('测试', 'stickmon', ['sdgoods'])]
+        page = self.page
+        page.goto(PAGE)
+        page.get_by_role('button',name='连接 USB').click()
+        page.get_by_role('button',name='刷入sdgoods · 12345678').click()
+        expect(page.get_by_role('button',name='先备份')).to_be_visible()
+        page.get_by_role('button',name='关闭',exact=True).click()
+        page.get_by_role('button',name='存档管理').click()
+        page.get_by_role('button',name='从备份恢复').click()
+        page.evaluate('window.mismatch=true')
+        page.locator('input[type=file]').set_input_files({'name':'test.stickmon-backup','mimeType':'application/octet-stream','buffer':b'fake'})
+        expect(page.get_by_text('分区布局不匹配')).to_be_visible()
+        expect(page.get_by_role('button',name='确认恢复')).to_have_count(0)
+        self.assertIsNone(page.evaluate('window.restored'))
+
+    def test_unavailable_without_usb(self):
+        self.builds = [build('测试', 'stickmon', ['sdgoods'])]
         self.page.add_init_script('Object.defineProperty(window, "usbSupported", { get: () => false })')
         self.page.goto(PAGE)
         expect(self.page.get_by_role('button', name='连接 USB')).to_be_disabled()
-        expect(self.page.get_by_role('link', name='下载固件包')).to_be_visible()
+        expect(self.page.get_by_role('button', name='存档管理')).to_be_disabled()
         expect(self.page.get_by_text('请在支持 USB')).to_be_visible()
 
 
