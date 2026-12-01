@@ -40,9 +40,20 @@ export async function connect(log = () => {}) {
         throw new Error('firmware.bin 未通过 SHA-256 校验。');
       }
       window.writtenUrl = url;
-      for (const percent of [1, 42]) onProgress({stage: 'write', percent, filePercent: percent, address: 0x20000, file: 'firmware.bin',label:'主程序'});
+      for (const percent of [1, 42]) onProgress({stage: 'write', sent:percent, total:100, filePercent:percent, address: 0x20000, file: 'firmware.bin',label:'主程序'});
       await new Promise(resolve => { window.finishWrite = resolve; });
       if (window.failWrite) throw new Error('写入中断');
+      if (window.deviceVerify) {
+        const image = {file:'resources.bin', label:'资源包', size:25165824, address:0x620000};
+        onProgress({...image,stage:'write-finish'});
+        await new Promise(resolve => { window.startVerify = resolve; });
+        onProgress({...image,stage:'device-verify'});
+        await new Promise(resolve => { window.finishVerify = resolve; });
+        if (window.deviceVerify === 'disconnect') throw Error('USB disconnected');
+        if (window.deviceVerify === 'fail') throw Error('MD5 of file does not match data in flash!');
+        onProgress({...image,stage:'device-verified'});
+        onProgress({stage:'reset'});
+      }
       return {manualResetRequired: window.manualReset === true};
     },
     async close() { window.closedPort = true; }
@@ -129,6 +140,37 @@ class DebugBuildsMobilePage(unittest.TestCase):
         page.evaluate('window.finishWrite()')
         expect(page.get_by_role('status')).to_contain_text('刷入完成')
 
+    def test_device_verify_waits_for_result_and_handles_mismatch(self):
+        page = self.page
+        page.goto(PAGE)
+        page.clock.install()
+        for outcome in ['fail', 'disconnect', 'ok']:
+            page.get_by_role('button', name='连接 USB' if outcome == 'fail' else '重新连接 USB', exact=True).click()
+            page.evaluate('v => window.deviceVerify = v', outcome)
+            page.get_by_role('button', name='刷入方屏 · 12345678').click()
+            bar = page.get_by_role('progressbar')
+            expect(bar).to_have_css('height', '12px')
+            expect(bar).to_have_css('pointer-events', 'none')
+            page.evaluate('window.finishWrite()')
+            expect(page.get_by_role('status')).to_contain_text('正在完成资源包写入')
+            expect(bar).to_have_count(0)
+            page.evaluate('window.startVerify()')
+            expect(page.get_by_role('status')).to_contain_text('正在校验设备中的资源包')
+            page.clock.fast_forward(35000)
+            expect(page.locator('.flash-detail')).to_contain_text('24 MiB · 已等待 35 秒')
+            expect(bar).to_have_count(0)
+            page.evaluate('window.finishVerify()')
+            page.clock.fast_forward(2000)
+            if outcome != 'ok':
+                message = '资源包校验不一致' if outcome == 'fail' else '资源包设备端校验中断'
+                expect(page.get_by_role('status')).to_contain_text(message)
+                expect(page.locator('.flash-detail')).to_contain_text('重新连接 USB')
+                expect(page.locator('#log-lines')).not_to_contain_text('资源包校验通过')
+            else:
+                expect(page.get_by_role('status')).to_contain_text('刷入完成')
+                expect(page.locator('#log-lines')).to_contain_text('资源包校验通过')
+            expect(page.locator('.flash-detail')).not_to_contain_text('已等待')
+
     def test_validation_error_and_written_device_requiring_manual_reset(self):
         page = self.page
         page.goto(PAGE)
@@ -214,10 +256,20 @@ class DebugBuildsMobilePage(unittest.TestCase):
         dialog = page.get_by_role('dialog', name='刷机日志')
         expect(dialog).to_contain_text('Stub running...')
         expect(dialog.get_by_text('写入 firmware.bin', exact=False)).to_have_count(1)
+        page.clock.install()
+        page.evaluate("window.emitLog('传输 40%', {key:'test-transfer'})")
+        row = dialog.locator('.log-line').last
+        first_time = row.locator('time').inner_text()
+        page.clock.fast_forward(5000)
+        page.evaluate("window.emitLog('传输 80%', {key:'test-transfer'})")
+        latest_time = row.locator('time').inner_text()
+        self.assertNotEqual(first_time, latest_time)
         copy = dialog.get_by_role('button', name='复制全部日志')
         copy.click()
         self.assertIn('0x20000', page.evaluate('window.copied'))
         self.assertIn('方屏', page.evaluate('window.copied'))
+        self.assertIn(latest_time+'  传输 80%', page.evaluate('window.copied'))
+        self.assertNotIn('传输 40%', page.evaluate('window.copied'))
         page.go_back()
         expect(dialog).to_have_count(0)
         page.evaluate('window.failWrite = true; window.finishWrite()')

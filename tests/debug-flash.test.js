@@ -154,21 +154,26 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
   t.mock.method(ESPLoader.prototype, 'after', async mode => { assert.equal(mode, 'hard_reset'); reset++; });
   const writeStarted = Promise.withResolvers();
   const finish = Promise.withResolvers();
-  t.mock.method(ESPLoader.prototype, 'writeFlash', async options => {
-    writes++;
-    assert.equal(options.eraseAll, false);
-    assert.equal(options.flashSize, 'keep');
-    assert.deepEqual(downloads, writes === 1 ? ['manifest.json','app.bin'] : ['manifest.json']);
-    assert.deepEqual(options.fileArray.map(f => [f.file, f.address]), [
-      ['loader.bin', 0], ['partitions.bin', 0x8000], ['app.bin', 0x20000], ['app.bin', 0x320000],
-    ]);
-    for (const { file, data } of options.fileArray) {
-      assert.deepEqual(data, entries.get(file).bytes);
-      assert.equal(options.calculateMD5Hash(data), md5(data));
+  // 保留实际 esptool 的进度回调、MD5 比对和日志顺序，只替换设备命令。
+  let mismatch = false;
+  const app = entries.get('app.bin').bytes;
+  const images = new Map([[0,Uint8Array.of(42,255,255,255)], [0x8000,entries.get('partitions.bin').bytes],
+    [0x20000,app], [0x320000,app]]);
+  t.mock.method(ESPLoader.prototype, 'flashDeflBegin', async (_size, compressed, address) => {
+    if (address === 0) writes++;
+    return Math.ceil(compressed / 0x4000);
+  });
+  t.mock.method(ESPLoader.prototype, 'flashDeflBlock', async () => {});
+  t.mock.method(ESPLoader.prototype, 'flashDeflFinish', async () => {});
+  t.mock.method(ESPLoader.prototype, 'eraseFlash', assert.fail);
+  t.mock.method(ESPLoader.prototype, 'flashMd5sum', async (address, size) => {
+    if (address === 0x20000) {
+      writeStarted.resolve();
+      await finish.promise;
+      if (mismatch) return '0'.repeat(32);
     }
-    options.reportProgress(1, 40, 100);
-    writeStarted.resolve();
-    await finish.promise;
+    assert.equal(size, images.get(address).length);
+    return md5(images.get(address));
   });
   const log = [];
   const pending = connect(line => log.push(line));
@@ -179,7 +184,6 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
   assert.equal(closes,0);
   assert.deepEqual(downloads,['manifest.json',...entries.keys()]);
   timeoutBody = false;
-  const app = entries.get('app.bin').bytes;
   app[0]++;
   await assert.rejects(session.flash('manifest.json'), /SHA-256/);
   assert.equal(writes, 0);
@@ -188,6 +192,9 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
   const events = [];
   const flashing = session.flash('manifest.json', value => events.push(value));
   await writeStarted.promise;
+  assert.equal(events.at(-1).stage, 'device-verify');
+  assert.equal(events.at(-1).address, 0x20000);
+  assert.deepEqual(downloads, ['manifest.json','app.bin']);
   const close = session.close();
   assert.equal(closes, 0);
   finish.resolve();
@@ -202,8 +209,10 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
   assert.ok(log.includes('app.bin SHA-256 校验通过'));
   assert.ok(!log.some(line => line.startsWith('Writing at')));
   assert.equal(events.find(e => e.file === 'partitions.bin' && e.stage === 'write').address, 0x8000);
-  assert.equal(events.find(e => e.stage === 'write' && e.file).file, 'partitions.bin');
-  assert.deepEqual(events.slice(-2), [{ stage: 'write', percent: 100 }, { stage: 'reset' }]);
+  for (const stage of ['write-finish','device-verify','device-verified']) {
+    assert.deepEqual(events.filter(e => e.stage === stage).map(e => e.address), [...images.keys()]);
+  }
+  assert.equal(events.at(-1).stage, 'reset');
   await assert.rejects(session.flash('manifest.json'), /重新连接/);
 
   t.mock.method(ESPLoader.prototype, 'after', async () => { throw Error('复位时 USB 已断开'); });
@@ -212,6 +221,15 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
   assert.deepEqual(await manualReset.flash('manifest.json'), { manualResetRequired: true });
   await manualReset.close();
   assert.equal(writes, 2);
+  assert.deepEqual(downloads, ['manifest.json']);
+
+  mismatch = true;
+  const failed = await connect();
+  const failedEvents = [];
+  await assert.rejects(failed.flash('manifest.json', e => failedEvents.push(e)), /MD5/);
+  assert.equal(failedEvents.at(-1).stage, 'device-verify');
+  assert.equal(failedEvents.at(-1).address, 0x20000);
+  await failed.close();
 });
 
 test('串口写入异常后释放 writer 锁，可关闭串口', async t => {

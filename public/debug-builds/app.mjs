@@ -312,6 +312,7 @@ async function start() {
       const retryDownload = session && ['重新下载','重试下载'].includes(nextAction);
       let phase = session ? 'connection-check' : 'connect';
       let label = '固件';
+      let waitTimer;
       busy = true;
       progress.hidden = true;
       update();
@@ -332,6 +333,7 @@ async function start() {
           log.append('开始刷入 ' + selected.device.name + ' · ' + selected.build.commit.slice(0, 8));
           controls.hidden = hint.hidden = true;
           const result = await session.flash(new URL(selected.device.manifest, document.baseURI).href, event => {
+            clearInterval(waitTimer);
             phase = event.stage;
             label = event.label || event.file || '固件';
             meter.hidden = progress.hidden = true;
@@ -347,14 +349,36 @@ async function start() {
               status.classList.add('checking');
               if (event.cached) detail.textContent = '正在检查本地缓存。';
               else detail.textContent = phase === 'layout' ? '正在检查写入地址。' : '正在检查文件完整性。';
+            } else if (phase === 'write-prepare') {
+              showStatus('准备写入'+label);
+              detail.textContent = '请保持 USB 连接。';
             } else if (phase === 'write') {
               showStatus('正在写入'+label);
-              detail.textContent = '请保持 USB 连接。';
-              setPercent(event.filePercent ?? event.percent);
+              detail.textContent = '已传输 '+byteSize(event.sent)+' / '+byteSize(event.total)+'（压缩后）';
+              setPercent(event.filePercent);
               if (event.file) {
                 const offset = event.address == null ? '' : ' → 0x'+event.address.toString(16);
                 log.append('写入 '+event.file+offset+' · '+event.filePercent+'%', {key:'write-'+event.file+offset});
               }
+            } else if (phase === 'write-finish') {
+              showStatus('正在完成'+label+'写入');
+              detail.textContent = '数据已传输，正在等待设备完成写入。';
+              status.classList.add('checking');
+            } else if (phase === 'device-verify') {
+              const message = '正在校验设备中的'+label;
+              showStatus(message);
+              status.classList.add('checking');
+              log.append(message+' · '+event.file+' → 0x'+event.address.toString(16));
+              const started = performance.now();
+              const size = byteSize(event.size);
+              const updateWait = () => {
+                const seconds = Math.floor((performance.now() - started) / 1000);
+                detail.textContent = size+' · 已等待 '+seconds+' 秒，请保持 USB 连接。';
+              };
+              updateWait();
+              waitTimer = setInterval(updateWait, 1000);
+            } else if (phase === 'device-verified') {
+              feedback(label+'校验通过');
             } else if (phase === 'reset') {
               log.append('写入校验通过，正在重启设备。');
               showStatus('正在重启设备');
@@ -366,6 +390,7 @@ async function start() {
           nextAction = '完成';
         }
       } catch (error) {
+        clearInterval(waitTimer);
         log.append(error.name+' · '+error.message,{error:true});
         const preparing = ['manifest','download','verify','layout'].includes(phase);
         if (preparing) {
@@ -377,8 +402,11 @@ async function start() {
         } else {
           try { await closeSession(); } catch (err) { log.append('关闭 USB 连接失败。'+err.message,{error:true}); }
           nextAction = '重新连接 USB';
-          if (phase === 'write') {
-            feedback(label+'写入中断',true);
+          if (phase.startsWith('write') || phase === 'device-verify') {
+            const failure = phase === 'device-verify'
+              ? (/MD5 of file does not match/i.test(error.message) ? '校验不一致' : '设备端校验中断')
+              : '写入中断';
+            feedback(label+failure,true);
             detail.textContent = '设备可能无法启动。请重新连接 USB，再完整刷入。';
           } else if (phase === 'connect' && error.name === 'NotFoundError') {
             feedback('未选择设备。');
@@ -389,6 +417,7 @@ async function start() {
           }
         }
       } finally {
+        clearInterval(waitTimer);
         meter.hidden = progress.hidden = true;
         hint.hidden = controls.hidden = false;
         busy = false;

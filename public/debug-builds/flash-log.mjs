@@ -20,10 +20,10 @@ export function createFlashLog() {
       row = document.createElement('div');
       row.className = 'log-line';
       const time = document.createElement('time');
-      time.textContent = clock.format(new Date());
       row.append(time, document.createElement('span'));
       lines.append(row);
     }
+    row.firstElementChild.textContent = clock.format(new Date());
     lastKey = key;
     row.classList.toggle('active', Boolean(key));
     row.classList.toggle('error', error);

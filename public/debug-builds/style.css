@@ -49,7 +49,11 @@ button:disabled { opacity: .55; }
 .feedback { margin-top: 14px; font-size: .92rem; }
 .feedback:empty { display: none; }
 .feedback.error { color: #ffbdac; }
-progress { width: 100%; height: 8px; margin-top: 12px; accent-color: var(--amber); }
+progress { width: 100%; height: 12px; margin-top: 12px; pointer-events: none; accent-color: var(--amber); }
+progress[value] { appearance: none; overflow: hidden; border: 0; border-radius: 999px; background: var(--line); }
+progress[value]::-webkit-progress-bar { background: var(--line); }
+progress[value]::-webkit-progress-value { border-radius: 999px; background: var(--amber); }
+progress[value]::-moz-progress-bar { border-radius: 999px; background: var(--amber); }
 body:has(dialog[open]) { overflow: hidden; }
 dialog { position: fixed; inset: auto 0 0; margin: 0 auto; width: min(100%,720px); max-width: 100%; height: 73dvh; max-height: 100dvh; overflow: hidden; padding: 0 0 env(safe-area-inset-bottom); border: 1px solid var(--line); border-bottom: 0; border-radius: 20px 20px 0 0; color: var(--text); background: #152135; box-shadow: 0 -12px 36px #0004; }
 dialog::backdrop { background: #050911ad; }

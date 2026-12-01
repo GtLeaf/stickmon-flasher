@@ -94,12 +94,16 @@ export async function connect(log = () => {}) {
     : await navigator.serial.requestPort();
   const transport = new FlashTransport(port, false);
   let partial = '';
+  let onFlashLine;
   function terminalWrite(chunk) {
     const lines = (partial + chunk).split(/\r\n|[\r\n]/);
     partial = lines.pop();
     for (const line of lines) {
       // 每块的地址和百分比已由 reportProgress 汇总到当前镜像的一行。
-      if (line.trim() && !/^Writing at 0x[0-9a-f]+\.\.\. \(\d+%\)$/i.test(line.trim())) log(line);
+      const message = line.trim();
+      if (!message || /^Writing at 0x[0-9a-f]+\.\.\. \(\d+%\)$/i.test(message)) continue;
+      log(line);
+      onFlashLine?.(message);
     }
   }
   const loader = new ESPLoader({ transport, baudrate: 115200, romBaudrate: 115200,
@@ -129,21 +133,33 @@ export async function connect(log = () => {}) {
   let closing;
   async function flash(manifestUrl, progress) {
     const images = await loadPackage(manifestUrl, progress, log);
-    const starts = [0];
-    for (const image of images) starts.push(starts.at(-1) + image.data.length);
+    const parts = images.map(({file, label, address, data}) => ({file, label, address, size:data.length}));
+    let index = 0;
+    // 固定版 esptool 只对传输块提供回调。这两行分别位于设备 MD5 命令前和比对成功后。
+    onFlashLine = line => {
+      if (/^File\s+md5: [0-9a-f]{32}$/i.test(line)) {
+        progress({stage:'device-verify', ...parts[index]});
+      } else if (line === 'Hash of data verified.') {
+        progress({stage:'device-verified', ...parts[index]});
+        if (index + 1 < parts.length) progress({stage:'write-prepare', ...parts[index + 1]});
+      }
+    };
     // 写入中断时保留下载模式，重连后可重新刷入整个调试包。
     used = true;
-    progress({ stage: 'write', percent: 0 });
-    await loader.writeFlash({
-      fileArray: images, flashSize: 'keep', flashMode: 'keep', flashFreq: 'keep',
-      eraseAll: false, compress: true, calculateMD5Hash: md5,
-      reportProgress(index, done, total) {
-        const loaded = starts[index] + images[index].data.length * done / total;
-        progress({ stage: 'write', percent: Math.min(99, Math.floor(100 * loaded / starts.at(-1))), file: images[index].file,
-          label: images[index].label, address: images[index].address, filePercent: Math.floor(100 * done / total) });
-      },
-    });
-    progress({ stage: 'write', percent: 100 });
+    try {
+      progress({stage:'write-prepare', ...parts[0]});
+      await loader.writeFlash({
+        fileArray: images, flashSize: 'keep', flashMode: 'keep', flashFreq: 'keep',
+        eraseAll: false, compress: true, calculateMD5Hash: md5,
+        reportProgress(current, sent, total) {
+          index = current;
+          progress({stage:'write', ...parts[index], sent, total, filePercent:Math.floor(100 * sent / total)});
+          if (sent === total) progress({stage:'write-finish', ...parts[index]});
+        },
+      });
+    } finally {
+      onFlashLine = undefined;
+    }
     progress({ stage: 'reset' });
     try { await reset(); }
     catch { return { manualResetRequired: true }; }
