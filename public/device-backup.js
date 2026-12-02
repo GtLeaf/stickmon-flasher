@@ -2,6 +2,7 @@
 // 实体设备操作入口。与模拟器存档完全独立，不向服务器发送文件。
 (function() {
   const C = window.DeviceBackupCore;
+  const Z = window.DeviceBackupZip;
   const T = window.FLASHER_I18N.backup;
   const P = window.FLASHER_I18N.photoStorageRepair;
   const section = document.getElementById('device-backup');
@@ -80,14 +81,17 @@
     if (/port|serial|open|network|timeout|timed out|disconnect/i.test(error.message)) return T.connectionFailed;
     return error.message || T.failed;
   }
-  function filename(file, prefix = 'stickmon-v2') {
-    return `${prefix}-${file.createdAt.replace(/[:.]/g,'-')}.stickmon-backup`;
+  function filename(file, prefix = 'stickmon-v2', extension = 'stickmon-backup') {
+    return `${prefix}-${file.createdAt.replace(/[:.]/g,'-')}.${extension}`;
   }
   async function download(file, prefix) {
     const blob = new Blob([JSON.stringify(file)],{type:'application/json'});
+    downloadBlob(blob, filename(file, prefix));
+  }
+  function downloadBlob(blob, name) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.href = url; link.download = filename(file,prefix); link.hidden = true;
+    link.href = url; link.download = name; link.hidden = true;
     // 使用浏览器普通下载，避免文件选择器对自定义扩展名的限制。
     dialog.appendChild(link);
     try { link.click(); }
@@ -135,22 +139,31 @@
     dismiss(); approvedFlash.add(button); button.click();
   }
   function offerBackup(flashButton = null) {
-    display(T.backupTitle,T.backupNote);
+    display(T.backupTitle,T.backupNote + ' ' + T.zipNote);
     let confirmed = false;
-    const render = () => buttons([{text:T.connectRead,disabled:!confirmed,run:async () => {
+    const exportBackup = async includePhotos => {
       buttons([]);
       try {
-        const file = await withDevice(driver => C.capture(driver,window.DeviceBackupMd5,value => moveProgress(T.reading,value)));
-        display(T.readComplete,T.saveNote + resetWarning);
-        buttons([{text:T.saveFile,style:'backup-primary',run:async () => {
-          await download(file); message(T.saveConfirm);
-          if (flashButton) buttons([{text:T.continueFlash,style:'backup-primary',run:()=>continueFlash(flashButton)},{text:T.saveAgain,run:()=>download(file)}]);
+        const file = await withDevice(driver => includePhotos
+          ? Z.captureZip(driver, window.DeviceBackupMd5, (part, value) => moveProgress(part === 'photos' ? T.readingPhotos : T.readingNvs, value))
+          : C.capture(driver, window.DeviceBackupMd5, value => moveProgress(T.reading, value)));
+        const save = includePhotos
+          ? () => downloadBlob(new Blob([file.bytes], {type:'application/zip'}), filename(file, 'stickmon-v2-full', 'zip'))
+          : () => download(file);
+        display(T.readComplete,(includePhotos ? T.zipSaveNote : T.saveNote) + resetWarning);
+        buttons([{text:includePhotos ? T.saveZip : T.saveFile,style:'backup-primary',run:async () => {
+          await save(); message(T.saveConfirm);
+          if (flashButton) buttons([{text:T.continueFlash,style:'backup-primary',run:()=>continueFlash(flashButton)},{text:T.saveAgain,run:save}]);
         }}]);
       } catch (error) {
         display(T.backupFailed,T.backupFailedNote);message(friendlyError(error),true);
         buttons([{text:T.retryBackup,run:()=>offerBackup(flashButton)}]);
       }
-    }}]);
+    };
+    const render = () => buttons([
+      {text:T.connectReadZip,style:'backup-primary',disabled:!confirmed,run:()=>exportBackup(true)},
+      {text:T.connectRead,disabled:!confirmed,run:()=>exportBackup(false)},
+    ]);
     check(T.confirmBoard, value => {confirmed=value;render();});
     render();
   }

@@ -7,7 +7,10 @@ const C=require('../public/device-backup-core');
 const F=require('./helpers/device-backup-fixtures');
 async function main() {
   const app=express(),root=path.resolve(__dirname,'../public');
-  const file=await C.capture(F.device(),F.md5);
+  const device=F.device();
+  const photos={label:'photos',type:1,subtype:0x81,offset:0xf20000,size:0xd0000};
+  device.table=F.table([...C.parsePartitions(device.table,F.md5),photos]);
+  const file=await C.capture(device,F.md5);
   app.use('/assets',express.static(root));
   app.get('/test-only-driver.js',(_req,res)=>res.type('js').send(`
     const file=${JSON.stringify(file)};
@@ -23,7 +26,16 @@ async function main() {
       let data=Uint8Array.from(atob(file.nvs.base64),ch=>ch.charCodeAt(0));data[128]=marker;
       return {writeStarted:false,
         identity:async()=>({...file.chip}),
-        read:async(offset)=>offset===0x8000?Uint8Array.from(atob(file.table.base64),ch=>ch.charCodeAt(0)):data.slice(),
+        async read(offset,size,progress) {
+          if(offset===0x8000)return Uint8Array.from(atob(file.table.base64),ch=>ch.charCodeAt(0));
+          if(offset===0x9000)return data.slice();
+          if(offset===${photos.offset}&&size===${photos.size}){
+            const raw=new Uint8Array(size).fill(255);raw[0]=42;raw[size-1]=126;
+            progress?.(100);
+            return raw;
+          }
+          throw new Error('测试设备收到意外读取请求');
+        },
         async write(_offset,bytes){this.writeStarted=true;data=bytes.slice();marker=data[128];writes++;report();},
         close:async()=>({resetFailed:false})
       };
