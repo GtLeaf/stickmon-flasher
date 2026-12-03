@@ -32,7 +32,12 @@ def assemble(snapshot, download, public, output):
     if run_number is not None:
         version = str(int(run_number))
         index = page / 'index.html'
-        index.write_text(index.read_text(encoding='utf-8').replace('0-dev', version), encoding='utf-8')
+        modules = ['./' + module.name for module in sorted(page.glob('*.mjs'))]
+        modules.extend(['../device-backup-core.js', '../usb-partition-table.js'])
+        imports = json.dumps({'imports': {path: f'{path}?v={version}' for path in modules}})
+        html = index.read_text(encoding='utf-8').replace('0-dev', version)
+        index.write_text(html.replace('<!-- BUILD_IMPORT_MAP -->',
+                                     f'<script type="importmap">{imports}</script>'), encoding='utf-8')
     shutil.copytree(public / 'vendor', output / 'vendor')
     shutil.copy2(public / 'usb-partition-table.js', output)
     shutil.copy2(public / 'device-backup-core.js', output)
@@ -49,6 +54,12 @@ def assemble(snapshot, download, public, output):
             if sha256(archive) != device['sha256']:
                 raise ValueError(f'{tag}/{slug} 下载归档与发布 SHA256 不符')
             unpack(archive, dest)
+            # 即使玩家停留在旧标签页，重新刷历史版本时也必须使用带分区检查的驱动。
+            manifest_path = dest / 'manifest.json'
+            manifest = json.loads(manifest_path.read_text())
+            if manifest['schema'] == 1:
+                manifest.update(schema=2, saveMigration='layout-check-1')
+                manifest_path.write_text(json.dumps(manifest, ensure_ascii=False) + '\n')
             build['devices'].append({'id': slug, 'name': device['name'],
                                      'manifest': (dest / 'manifest.json').relative_to(page).as_posix(),
                                      'download': archive.relative_to(page).as_posix()})

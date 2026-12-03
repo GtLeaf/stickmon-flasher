@@ -44,4 +44,24 @@ async function rehash(file) {
   const {sha256,...body}=file;
   return {...body,sha256:await C.sha256(new TextEncoder().encode(C.canonical(body)))};
 }
-module.exports={table,nvs,md5,device,rehash};
+function liteEntries(layout) {
+  const entry = (label,type,subtype,offset,size) => ({label,type,subtype,offset,size});
+  const common = [
+    entry('nvs',1,2,0x9000,0x6000),
+    entry('otadata',1,0,0xf000,0x2000),
+    entry('phy_init',1,1,0x11000,0x1000),
+    entry('ota_0',0,0x10,0x20000,0x300000),
+    entry('ota_1',0,0x11,0x320000,0x300000),
+  ];
+  const user = layout === 'new' ? [
+    entry('gamesave',1,2,0x620000,0x20000),
+    entry('photos',1,0x81,0x640000,0xd0000),
+    entry('resources',1,0x82,0x710000,0x8e0000),
+  ] : [
+    entry('resources',1,0x82,0x620000,0x900000),
+    entry('photos',1,0x81,0xf20000,0xd0000),
+  ];
+  return [...common,...user,entry('coredump',1,3,0xff0000,0x10000)];
+}
+
+module.exports={table,nvs,md5,device,rehash,liteEntries};

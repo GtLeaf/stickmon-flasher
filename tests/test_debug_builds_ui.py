@@ -27,9 +27,17 @@ export async function connect(log = () => {}) {
       progress('读取 userdata', 50);
       return {device, createdAt:'2026-11-30T05:00:00Z', partitions:{userdata:'',nvs:''}};
     },
+    async migrationBackup() { return {createdAt:'2026-12-03T17:00:00Z',partitions:{nvs:'',photos:''}}; },
     async checkRestore() { if (window.mismatch) throw Error('分区布局不匹配'); },
     async restore() { window.restored = true; return {}; },
-    async flash(url, onProgress) {
+    async flash(url, onProgress, selection) {
+      if (window.migrating) {
+        if (!selection || selection.device !== '方屏') throw Error('设备选择未传入');
+        onProgress({stage:'backup-ready',blob:new Blob(['backup'])});
+        onProgress({stage:'migration',label:'正在搬移照片',percent:43});
+        await new Promise(resolve=>{window.finishMigration=resolve});
+        return {bootVerified:false,bootFailure:'未收到设备的首次启动存档校验结果'};
+      }
       if (window.slow) {
         onProgress({stage:'download',label:'主程序',file:'firmware.bin',loaded:696320,total:2223184});
         await new Promise(resolve=>{window.timeoutDownload=resolve});
@@ -96,6 +104,18 @@ class DebugBuildsMobilePage(unittest.TestCase):
         else:
             mime = {'': 'text/html', 'app.mjs': 'text/javascript', 'flash-log.mjs': 'text/javascript', 'firmware-download.mjs':'text/javascript', 'save-panel.mjs':'text/javascript', 'style.css': 'text/css'}
             route.fulfill(content_type=mime[path], path=FILES / (path or 'index.html'))
+
+    def test_migration_progress_backup_and_unconfirmed_boot(self):
+        page = self.page
+        page.goto(PAGE)
+        page.evaluate('window.migrating = true')
+        page.get_by_role('button', name='连接 USB').click()
+        page.get_by_role('button', name='刷入方屏', exact=False).click()
+        expect(page.locator('.flash-meter')).to_contain_text('43%')
+        expect(page.locator('.feedback')).to_have_text('正在搬移照片')
+        page.evaluate('window.finishMigration()')
+        expect(page.locator('.feedback')).to_contain_text('存档待确认')
+        expect(page.get_by_role('link', name='下载迁移前备份')).to_be_visible()
 
     def test_nested_selector_history_and_saved_choice(self):
         page = self.page
@@ -319,6 +339,16 @@ class DebugBuildsMobilePage(unittest.TestCase):
         expect(page.get_by_text('恢复完成',exact=True)).to_be_visible()
         self.assertTrue(page.evaluate('window.restored'))
         self.assertEqual(page.evaluate('window.connections'),1)
+
+    def test_original_migration_backup_download(self):
+        self.builds = [build('迁移', 'stickmon', ['waveshare-v2'])]
+        page = self.page
+        page.goto(PAGE)
+        page.get_by_role('button',name='存档管理').click()
+        page.get_by_role('button',name='迁移前备份').click()
+        with page.expect_download() as saved:
+            page.get_by_role('button',name='保存备份文件').click()
+        self.assertIn('migration',saved.value.suggested_filename)
 
     def test_supported_devices_flash_directly(self):
         self.builds = [build('测试', 'stickmon', ['sdgoods','waveshare-v2'])]

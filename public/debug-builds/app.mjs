@@ -66,6 +66,7 @@ async function start() {
   let current;
   let pending;
   let selector;
+  let backupUrl;
 
   async function closeSession() {
     const opened = session;
@@ -165,6 +166,8 @@ async function start() {
   }
 
   function render() {
+    if (backupUrl) URL.revokeObjectURL(backupUrl);
+    backupUrl = undefined;
     view.replaceChildren();
     updateDriverControls = undefined;
     selector = undefined;
@@ -228,7 +231,9 @@ async function start() {
     const statusRow = element('div', null, 'flash-status');
     statusRow.append(status, logButton);
     const detail = element('p', '', 'flash-detail build-meta');
-    install.append(versionTitle, meta, hint, statusRow, meter, detail, controls);
+    const backupLink = element('a','下载迁移前备份');
+    backupLink.hidden = true;
+    install.append(versionTitle, meta, hint, statusRow, meter, detail, backupLink, controls);
     view.append(install, sectionTitle('版本历史', releases.length + ' 个版本'), list);
     for (const item of releases) {
       const label = element('label', null, 'release');
@@ -337,7 +342,16 @@ async function start() {
             phase = event.stage;
             label = event.label || event.file || '固件';
             meter.hidden = progress.hidden = true;
-            if (phase === 'manifest') {
+            if (phase === 'backup-ready') {
+              if (backupUrl) URL.revokeObjectURL(backupUrl);
+              backupLink.href = backupUrl = URL.createObjectURL(event.blob);
+              backupLink.download = 'waveshare-v2-migration-'+new Date().toISOString().replace(/[:.]/g,'-')+'.stickmon-backup';
+              backupLink.hidden = false;
+            } else if (phase === 'migration' || phase === 'boot-check') {
+              showStatus(label);
+              detail.textContent = '请保持 USB 连接。';
+              if (Number.isFinite(event.percent)) setPercent(Math.floor(event.percent));
+            } else if (phase === 'manifest') {
               showStatus('正在获取固件清单');
               detail.textContent = '等待服务器响应…';
             } else if (phase === 'download') {
@@ -383,10 +397,17 @@ async function start() {
               log.append('写入校验通过，正在重启设备。');
               showStatus('正在重启设备');
             }
-          });
+          }, {project:current.project,device:current.device});
           try { await closeSession(); } catch (err) { log.append('关闭 USB 连接失败。'+err.message,{error:true}); }
-          feedback(result.manualResetRequired ? '刷入完成，请手动重启' : '刷入完成');
-          detail.textContent = result.manualResetRequired ? '请按设备的 RESET 键。' : '设备已执行重启。';
+          if (result.bootVerified === true) {
+            feedback(result.migrated ? '刷入完成，设备已确认存档迁移成功' : '刷入完成，设备已确认存档可读');
+          } else if (result.bootVerified === false) {
+            feedback('固件已写入，存档待确认');
+            detail.textContent = result.bootFailure;
+          } else {
+            feedback(result.manualResetRequired ? '刷入完成，请手动重启' : '刷入完成');
+            detail.textContent = result.manualResetRequired ? '请按设备的 RESET 键。' : '设备已执行重启。';
+          }
           nextAction = '完成';
         }
       } catch (error) {
@@ -402,7 +423,10 @@ async function start() {
         } else {
           try { await closeSession(); } catch (err) { log.append('关闭 USB 连接失败。'+err.message,{error:true}); }
           nextAction = '重新连接 USB';
-          if (phase.startsWith('write') || phase === 'device-verify') {
+          if (phase === 'migration' || phase === 'backup-ready') {
+            feedback('刷入已停止',true);
+            detail.textContent = error.message;
+          } else if (phase.startsWith('write') || phase === 'device-verify') {
             const failure = phase === 'device-verify'
               ? (/MD5 of file does not match/i.test(error.message) ? '校验不一致' : '设备端校验中断')
               : '写入中断';

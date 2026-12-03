@@ -68,6 +68,10 @@ class DebugPublishingTest(unittest.TestCase):
         html = (page / 'index.html').read_text()
         self.assertRegex(html, r'调试固件 <small[^>]*>v42</small>')
         self.assertIn('src="./app.mjs?v=42"', html)
+        import re
+        imports = json.loads(re.search(r'<script type="importmap">(.+?)</script>', html).group(1))['imports']
+        self.assertEqual(imports['./save-core.mjs'], './save-core.mjs?v=42')
+        self.assertEqual(imports['../device-backup-core.js'], '../device-backup-core.js?v=42')
         self.assertIn("import('./flash.mjs' + new URL(import.meta.url).search)", (page / 'app.mjs').read_text())
 
     def test_ten_groups_snapshot_and_scoped_prune(self):
@@ -99,6 +103,7 @@ class DebugPublishingTest(unittest.TestCase):
             self.assertEqual(len(build['devices']), 2)
             for device in build['devices']:
                 manifest = page / device['manifest']
+                self.assertEqual(json.loads(manifest.read_text())['schema'], 2)
                 self.assertEqual((manifest.parent / 'firmware.bin').read_bytes(), b'abc')
                 self.assertEqual(self.archive.read_bytes(), (page / device['download']).read_bytes())
 

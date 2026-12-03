@@ -1,9 +1,12 @@
 // 调试包的 USB 烧录入口。下载与布局校验全部完成后才开始擦写已声明的地址。
 import { ESPLoader, Transport } from '../vendor/esptool-0.7.0.js';
 import * as spark from '../vendor/spark-md5-3.0.2.js';
-import { validateManifest, resolveParts } from './package.mjs';
+import { validateManifest, resolveParts } from './package-v2.mjs';
 import * as saves from './save-core.mjs';
 import { readDownload, readImage } from './firmware-download.mjs';
+import { openMigrationJournal } from './migration-journal.mjs';
+import { prepareFlash } from './migration.mjs';
+import { verifyFirstBoot } from './boot-check.mjs';
 import { CdcPort } from './cdc.mjs';
 
 // 每条读命令只请求一个 stub 数据包，等摘要核对完才请求下一包。
@@ -86,7 +89,7 @@ async function loadPackage(manifestUrl, progress, log) {
   progress({stage:'layout',file:table.name,label:'分区布局'});
   const parts = resolveParts(manifest,files.get(table.name),md5);
   log('分区表校验通过，准备写入 '+parts.length+' 个镜像');
-  return parts.map(({file,address}) => ({file,address,data:files.get(file),label:labels.get(file)}));
+  return {manifest, images:parts.map(({file,address}) => ({file,address,data:files.get(file),label:labels.get(file)}))};
 }
 
 export async function connect(log = () => {}) {
@@ -134,10 +137,24 @@ export async function connect(log = () => {}) {
   }
 
   let used = false;
+  let keepDownloadMode = false;
   let active;
   let closing;
-  async function flash(manifestUrl, progress) {
-    const images = await loadPackage(manifestUrl, progress, log);
+  async function flash(manifestUrl, progress, selection) {
+    const pkg = await loadPackage(manifestUrl, progress, log);
+    const report = (label, percent) => progress({stage:'migration',label,percent});
+    report('正在检查设备分区');
+    // 一旦发现半途迁移的设备，关闭连接也不能把它重启到已被覆盖的旧布局。
+    keepDownloadMode = true;
+    const plan = await prepareFlash({
+      io:storage, device:selection.device, project:selection.project, images:pkg.images, md5, report,
+      onBackup:blob => progress({stage:'backup-ready',blob}),
+      async validateSource(nvs, photos) {
+        const { validatePlayerSource } = await import('./preflight.mjs');
+        await validatePlayerSource(nvs, photos, pkg.manifest.saveSchema, pkg.manifest.saveVersion);
+      },
+    });
+    const images = plan.images;
     const parts = images.map(({file, label, address, data}) => ({file, label, address, size:data.length}));
     let index = 0;
     // 固定版 esptool 只对传输块提供回调。这两行分别位于设备 MD5 命令前和比对成功后。
@@ -164,6 +181,11 @@ export async function connect(log = () => {}) {
       });
     } finally {
       onFlashLine = undefined;
+    }
+    await plan.finish();
+    if (pkg.manifest.saveMigration === 'v2-lite-1') {
+      progress({stage:'boot-check',label:'等待设备确认存档'});
+      return {...await verifyFirstBoot(transport, reset), migrated:plan.migrated};
     }
     progress({ stage: 'reset' });
     try { await reset(); }
@@ -199,13 +221,22 @@ export async function connect(log = () => {}) {
       }
       return data;
     },
-    async write(offset, data, progress) {
+    digest: (offset, size) => loader.flashMd5sum(offset, size),
+    async write(offset, data, progress = () => {}) {
       used = true;
       await loader.writeFlash({fileArray:[{address:offset,data}],flashSize:'keep',flashMode:'keep',
         flashFreq:'keep',eraseAll:false,compress:true,calculateMD5Hash:md5,
         reportProgress:(_i,done,total)=>progress(100 * done / total)});
     },
   };
+  async function checkPending(device) {
+    if (device !== 'waveshare-v2' || !globalThis.indexedDB) return;
+    const chip = await storage.identity();
+    if (await openMigrationJournal().get(chip.mac)) {
+      keepDownloadMode = true;
+      throw Error('上次分区迁移尚未完成，请先重新刷入新版微雪 V2 Lite。');
+    }
+  }
   async function exclusive(operation) {
     if (closing || used || active) throw Error('USB 正忙或需要重新连接。');
     active = operation();
@@ -214,10 +245,26 @@ export async function connect(log = () => {}) {
   }
   return {
     checkConnection: () => exclusive(()=>loader.readReg(loader.CHIP_DETECT_MAGIC_REG_ADDR,1500)),
-    flash: (url,progress = () => {}) => exclusive(()=>flash(url,progress)),
-    capture: (device,progress) => exclusive(()=>saves.capture(storage,device,md5,progress)),
-    checkRestore: backup => exclusive(()=>saves.checkRestore(storage,backup,md5)),
+    flash: (url,progress = () => {},selection = {}) => exclusive(()=>flash(url,progress,selection)),
+    capture: (device,progress) => exclusive(async () => {
+      await checkPending(device);
+      return saves.capture(storage,device,md5,progress);
+    }),
+    migrationBackup: () => exclusive(async () => {
+      const chip = await storage.identity();
+      const journal = openMigrationJournal();
+      if (await journal.get(chip.mac)) keepDownloadMode = true;
+      const file = await journal.latest(chip.mac);
+      if (!file) throw Error('此浏览器没有这台设备的迁移前备份。');
+      await decodeBackup(new Blob([JSON.stringify(file)]),'waveshare-v2');
+      return file;
+    }),
+    checkRestore: backup => exclusive(async () => {
+      await checkPending(backup.device);
+      return saves.checkRestore(storage,backup,md5);
+    }),
     restore: (backup,progress) => exclusive(async () => {
+      await checkPending(backup.device);
       await saves.restore(storage,backup,md5,progress);
       try { await reset(); return {manualResetRequired:false}; }
       catch { return {manualResetRequired:true}; }
@@ -226,7 +273,7 @@ export async function connect(log = () => {}) {
       closing ??= (async () => {
         try {
           await active?.catch(() => {});
-          if (!used) await reset();
+          if (!used && !keepDownloadMode) await reset();
         } finally {
           await transport.disconnect();
         }

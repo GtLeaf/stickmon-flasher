@@ -1,0 +1,87 @@
+// 原始备份按摘要只写一次。MAC 的待完成指针与原件在同一次严格持久化事务中提交。
+import * as shared from '../device-backup-core.js';
+const core = shared.default || globalThis.DeviceBackupCore;
+export function openMigrationJournal(indexedDB = globalThis.indexedDB) {
+  const open = () => new Promise((resolve,reject) => {
+    if (!indexedDB) { reject(Error('浏览器无法保存迁移备份，请在启用 IndexedDB 的浏览器重试。')); return; }
+    const request = indexedDB.open('stickmon-usb-migrations',2);
+    request.onupgradeneeded = ({oldVersion}) => {
+      if (oldVersion < 1) {
+        request.result.createObjectStore('originals');
+        request.result.createObjectStore('pending');
+      }
+      request.transaction.objectStore('originals').createIndex('deviceDate',['chip.mac','format','createdAt','sha256']);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+
+  async function transaction(mode,operation) {
+    const db = await open();
+    try {
+      return await new Promise((resolve,reject) => {
+        const tx = db.transaction(['pending','originals'],mode,{durability:'strict'});
+        const pending = tx.objectStore('pending'), originals = tx.objectStore('originals');
+        let result, reason;
+        tx.oncomplete = () => resolve(result);
+        tx.onabort = () => reject(reason || tx.error || Error('本机备份事务中断。'));
+        operation(pending, originals, value => { result = value; }, error => {
+          reason = error;
+          tx.abort();
+        });
+      });
+    } finally { db.close(); }
+  }
+
+  return {
+    async latest(mac) {
+      const prefix = [mac,core.FORMAT];
+      let upper = [...prefix,[]];
+      while (true) {
+        const item = await transaction('readonly',(_pending,originals,set) => {
+          const range = IDBKeyRange.bound(prefix,upper,false,true);
+          const cursor = originals.index('deviceDate').openCursor(range,'prev');
+          cursor.onsuccess = () => {
+            if (cursor.result) set({file:cursor.result.value,key:cursor.result.key,storedHash:cursor.result.primaryKey});
+          };
+        });
+        if (!item) return undefined;
+        const {sha256,...body} = item.file;
+        if (item.storedHash === sha256 && body.version === 2 && body.device === 'waveshare-v2' && body.game === 'stickmon' &&
+            sha256 === await core.sha256(new TextEncoder().encode(core.canonical(body)))) return item.file;
+        upper = item.key;
+      }
+    },
+    get(mac) {
+      return transaction('readonly',(pending,originals,set,fail) => {
+        const pointer = pending.get(mac);
+        pointer.onsuccess = () => {
+          if (pointer.result === undefined) return;
+          const record = originals.get(pointer.result);
+          record.onsuccess = () => {
+            if (!record.result || record.result.sha256 !== pointer.result) {
+              fail(Error('待完成迁移的原始备份缺失或损坏。'));
+            } else set(record.result);
+          };
+        };
+      });
+    },
+    async create(mac,backup) {
+      // Chromium 可能保留此来源的存储；用户下载的原件也可独立保存。
+      try { await globalThis.navigator?.storage?.persist?.(); } catch { /* 以严格事务及回读结果为准 */ }
+      return transaction('readwrite',(pending,originals) => {
+        originals.add(backup,backup.sha256);
+        pending.add(backup.sha256,mac);
+      });
+    },
+    finish(mac,sha256) {
+      return transaction('readwrite',(pending,_originals,_set,fail) => {
+        const pointer = pending.get(mac);
+        pointer.onsuccess = () => {
+          if (pointer.result !== sha256) { fail(Error('待完成迁移已变化，原始备份保留。')); return; }
+          pending.delete(mac); // originals 永久保留，完成后释放该设备的迁移指针。
+        };
+      });
+    },
+  };
+}

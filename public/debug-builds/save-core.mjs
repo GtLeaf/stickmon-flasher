@@ -2,13 +2,62 @@
 import * as shared from '../device-backup-core.js';
 const core = shared.default || globalThis.DeviceBackupCore;
 const MB = 1048576;
-const profiles = [
-  {device:'sdgoods', label:'userdata', offset:0xf20000, size:0xc0000, resources:0x900000},
-  {device:'sdgoods', label:'userdata', offset:0x1e20000, size:0x1c0000, resources:0x1800000},
-  {device:'waveshare-v2', label:'photos', offset:0xf20000, size:0xd0000, resources:0x900000},
-  {device:'waveshare-v2', label:'brainfs', offset:0xa30000, size:0x5d0000, resources:0x400000},
+// 迁移会覆盖原照片地址，刷机前须核对所有分区，包括应用槽和 coredump。
+const common = [
+  ['nvs',1,2,0x9000,0x6000],
+  ['otadata',1,0,0xf000,0x2000],
+  ['phy_init',1,1,0x11000,0x1000],
+  ['ota_0',0,0x10,0x20000,0x300000],
+  ['ota_1',0,0x11,0x320000,0x300000],
 ];
-
+const coredump16 = ['coredump',1,3,0xff0000,0x10000];
+const layouts = {
+  old:[...common,
+    ['resources',1,0x82,0x620000,0x900000],
+    ['photos',1,0x81,0xf20000,0xd0000], coredump16],
+  new:[...common,
+    ['gamesave',1,2,0x620000,0x20000],
+    ['photos',1,0x81,0x640000,0xd0000],
+    ['resources',1,0x82,0x710000,0x8e0000], coredump16],
+  claw:[...common,
+    ['resources',1,0x82,0x620000,0x400000],
+    ['coredump',1,3,0xa20000,0x10000],
+    ['brainfs',1,0x81,0xa30000,0x5d0000]],
+  sd16:[...common,
+    ['resources',1,0x83,0x620000,0x900000],
+    ['userdata',1,0x83,0xf20000,0xc0000],
+    ['resmeta',1,2,0xfe0000,0x10000], coredump16],
+  sd32:[...common,
+    ['resources',1,0x83,0x620000,0x1800000],
+    ['userdata',1,0x83,0x1e20000,0x1c0000],
+    ['resmeta',1,2,0x1fe0000,0x10000],
+    ['coredump',1,3,0x1ff0000,0x10000]],
+};
+function matchingEntry(entries,[label,type,subtype,offset,size]) {
+  return entries.find(e => e.label === label && e.type === type && e.subtype === subtype &&
+    e.offset === offset && e.size === size && e.flags === 0);
+}
+function layoutFor(entries) {
+  for (const [name,layout] of Object.entries(layouts)) {
+    if (entries.length === layout.length && layout.every(row => matchingEntry(entries,row))) return name;
+  }
+  return null;
+}
+export function recognizeLayout(table,md5) {
+  if (!(table instanceof Uint8Array)) return null;
+  // 构建产物只有 0xc00 字节；USB 则读取整个分区表扇区。
+  if (table.length === 0xc00) {
+    const sector = new Uint8Array(core.TABLE_SIZE).fill(255);
+    sector.set(table);
+    table = sector;
+  }
+  try { return layoutFor(core.parsePartitions(table,md5,32*MB)); }
+  catch { return null; }
+}
+export function recognizeLite(table,md5) {
+  const name = recognizeLayout(table,md5);
+  return name === 'old' || name === 'new' ? name : null;
+}
 function validateChip(chip, device) {
   const capacity = device === 'waveshare-v2' ? 16 : device === 'sdgoods' ? 32 : 0;
   if (!capacity || chip?.family !== 'ESP32-S3' || chip.flashSize !== capacity * MB ||
@@ -21,14 +70,19 @@ function areasFor(chip, device, table, md5, legacy) {
   validateChip(chip,device);
   if (legacy) return [core.parseTable(table,md5)];
   const entries = core.parsePartitions(table,md5,chip.flashSize);
-  const area = (label, subtype, offset, size) => entries.find(e => e.label === label &&
-    e.type === 1 && e.subtype === subtype && e.offset === offset && e.size === size && !e.flags);
-  const nvs = area('nvs',2,0x9000,0x6000);
-  const round = device === 'sdgoods';
-  for (const p of profiles) {
-    if (device !== p.device || !area('resources',round ? 0x83 : 0x82,0x620000,p.resources)) continue;
-    const user = area(p.label,round ? 0x83 : 0x81,p.offset,p.size);
-    if (nvs && user && entries.some(e => e.type === 0 && e.label === 'ota_0')) return [user,nvs];
+  if (device === 'waveshare-v2' && entries.some(e => e.label === 'gamesave')) {
+    if (layoutFor(entries) !== 'new') throw Error('设备分区布局无法识别，已停止操作。');
+    return ['photos','nvs','gamesave'].map(label => entries.find(e => e.label === label));
+  }
+  // 历史备份仅以 NVS、资源和用户区识别；保持已有备份的恢复兼容性。
+  const candidates = device === 'sdgoods' ? [['sd16','userdata'],['sd32','userdata']] :
+    [['old','photos'],['claw','brainfs']];
+  for (const [name,userLabel] of candidates) {
+    const area = label => matchingEntry(entries,layouts[name].find(row => row[0] === label));
+    const nvs = area('nvs'), user = area(userLabel);
+    if (nvs && user && area('resources') && entries.some(e => e.type === 0 && e.label === 'ota_0')) {
+      return [user,nvs];
+    }
   }
   throw Error('设备分区布局无法识别，已停止操作。');
 }
@@ -60,7 +114,7 @@ export async function capture(io,device,md5,progress=()=>{}) {
       return bytes;
     };
     const data = await read('读取');
-    if (p.label === 'nvs') core.checkNvs(data);
+    if (p.type === 1 && p.subtype === 2) core.checkNvs(data,p.size);
     if (!core.equal(data,await read('校验'))) throw Error('两次读取校验不一致，请重试。');
     body.partitions[p.label] = core.toBase64(data);
   }
@@ -81,14 +135,17 @@ export async function decodeBackup(blob,device,md5) {
   if (await digest(body) !== sha256) throw Error('备份文件校验失败。');
   const areas = areasFor(file.chip,device,core.fromBase64(file.table,core.TABLE_SIZE),md5,false);
   if (Object.keys(file.partitions || {}).length !== areas.length) throw Error('备份分区不完整。');
-  const data = areas.map(p=>core.fromBase64(file.partitions[p.label],p.size));
-  core.checkNvs(data[areas.findIndex(p=>p.label==='nvs')]);
+  const data = areas.map(p => {
+    const bytes = core.fromBase64(file.partitions[p.label],p.size);
+    if (p.type === 1 && p.subtype === 2) core.checkNvs(bytes,p.size);
+    return bytes;
+  });
   return {device,chip:file.chip,createdAt:file.createdAt,areas,data};
 }
 export async function checkRestore(io,backup,md5) {
   const {chip,areas} = await inspect(io,backup.device,md5,backup.legacy);
   if (chip.mac !== backup.chip.mac) throw Error('备份来自另一台设备，请连接原设备。');
-  if (areas.some((p,i)=>p.label !== backup.areas[i].label || p.offset !== backup.areas[i].offset ||
+  if (areas.length !== backup.areas.length || areas.some((p,i)=>p.label !== backup.areas[i].label || p.offset !== backup.areas[i].offset ||
       p.size !== backup.areas[i].size)) throw Error('分区布局不匹配，请先刷回备份时的布局。');
   return areas;
 }

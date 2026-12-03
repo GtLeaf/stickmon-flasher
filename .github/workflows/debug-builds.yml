@@ -12,6 +12,7 @@ on:
       - 'public/debug-builds/**'
       - 'public/vendor/**'
       - 'public/usb-partition-table.js'
+      - 'public/device-backup-core.js'
 
 # 所有上传共用此队列；下一次执行重新读取完整的预发布集合。
 concurrency:

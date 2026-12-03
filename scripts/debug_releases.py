@@ -90,7 +90,7 @@ def unpack(archive_path, directory=None):
             raise ValueError(f'{archive_path.name} 清单缺失、文件重复或解压容量超限')
         manifest_bytes = archive.read('manifest.json')
         manifest = json.loads(manifest_bytes)
-        if manifest.get('schema') != 1 or not isinstance(manifest.get('files'), list) or not manifest['files']:
+        if manifest.get('schema') not in (1, 2) or not isinstance(manifest.get('files'), list) or not manifest['files']:
             raise ValueError('设备包 manifest.json 格式错误')
         names.remove('manifest.json')
         table = b''

@@ -4,7 +4,8 @@ import { chmod, utimes, mkdtemp, readFile, rename, rm, writeFile, mkdir } from '
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { resolveParts } from '../public/debug-builds/package.mjs';
+import usb from '../public/usb-partition-table.js';
+import { resolveParts } from '../public/debug-builds/package-v2.mjs';
 
 const hash = (algorithm, bytes) => createHash(algorithm).update(bytes).digest('hex');
 const sha = bytes => hash('sha256', bytes);
@@ -111,6 +112,22 @@ export async function packageBuild(target, source, destination) {
     if (targets.includes('ota_0')) checkImage(bytes, spec.project, flashMB);
     manifest.files.push({ name, size: bytes.length, sha256, targets });
     images.set(name, bytes);
+  }
+  if (target === 'waveshare-v2' && usb.parse(table, flashMB, partitionsOffset, md5).some(p => p.label === 'gamesave')) {
+    let metadata;
+    try { metadata = await json(dir, 'ota-generated/ota-build.json'); }
+    catch (error) {
+      if (error.code === 'ENOENT') throw Error('新版 Lite 包需要构建时的 ota-generated/ota-build.json，请选择完整的 ESP-IDF 构建目录。');
+      throw error;
+    }
+    if (metadata.layout !== 'waveshare-v2-16m-lite-v2' || metadata.target !== 'waveshare-amoled-1.8-v2' ||
+        metadata.flavor !== 'lite') {
+      throw Error('构建目录中的存档迁移元数据与固件不符');
+    }
+    manifest.saveSchema = metadata.saveSchema;
+    manifest.saveVersion = metadata.saveVersion;
+    manifest.schema = 2;
+    manifest.saveMigration = 'v2-lite-1';
   }
   const parts = resolveParts(manifest, table, md5);
   if (spec.addresses) {

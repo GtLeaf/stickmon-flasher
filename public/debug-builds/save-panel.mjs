@@ -90,6 +90,9 @@ export function openSavePanel(options) {
   function menu() {
     screen('存档管理');
     choice('导出备份','将设备上的存档和照片保存到本地','M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',startExport);
+    if (device === 'waveshare-v2') {
+      choice('迁移前备份','下载此浏览器为原设备保留的备份','M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',()=>capture(true));
+    }
     choice('从备份恢复','选择本地备份，恢复到当前设备','M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5',selectFile);
   }
   function startExport() {
@@ -97,15 +100,15 @@ export function openSavePanel(options) {
     if (connected()) { capture(); return; }
     screen('导出备份','用 USB 数据线连接'+name+'，再选择设备。');
     detail(name,'备份游戏存档和用户文件');
-    action('选择 USB 设备',capture);
+    action('选择 USB 设备',()=>capture());
   }
-  function capture() {
+  function capture(original = false) {
     task(async()=>{
-      const report = progressView('正在导出');
+      const report = progressView(original ? '正在查找迁移前备份' : '正在导出');
       const io = await getSession();
-      const file = await io.capture(device,report);
+      const file = original ? await io.migrationBackup() : await io.capture(device,report);
       const stamp = file.createdAt.replace(/[:.]/g,'-');
-      fileName = device+'-'+stamp+'.stickmon-backup';
+      fileName = device+(original ? '-migration-' : '-')+stamp+'.stickmon-backup';
       objectUrl = URL.createObjectURL(new Blob([JSON.stringify(file)],{type:'application/octet-stream'}));
       const archive = Object.keys(file.partitions).join('、');
       function save() {
@@ -123,7 +126,7 @@ export function openSavePanel(options) {
       screen('备份已就绪','文件可能包含设备凭据，请妥善保管。');
       detail(name+' · '+localDate(file.createdAt),'已读取并校验 '+archive);
       action('保存备份文件',save);
-    },startExport);
+    },original ? ()=>capture(true) : startExport);
   }
   function selectFile() {
     operation = 'restore';

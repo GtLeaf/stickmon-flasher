@@ -23,7 +23,7 @@ function manifest() {
 }
 
 test('从分区表解析两个 OTA 槽，不依赖文件名或固定数据地址', async () => {
-  const { resolveParts } = await import('../public/debug-builds/package.mjs');
+  const { resolveParts } = await import('../public/debug-builds/package-v2.mjs');
   const bytes = table(v2Entries.map(entry => entry.label === 'resources' ? { ...entry, offset: 0x720000 } : entry));
   assert.deepEqual(resolveParts(manifest(), bytes, md5).map(({ file, address }) => [file, address]), [
     ['boot.bin', 0], ['table.bin', 0x8000], ['app.bin', 0x20000], ['app.bin', 0x320000], ['resources.bin', 0x720000],
@@ -31,7 +31,7 @@ test('从分区表解析两个 OTA 槽，不依赖文件名或固定数据地址
 });
 
 test('拒绝损坏、重叠、加密、超长和用户数据分区，保留 SDGOODS resmeta', async () => {
-  const { resolveParts } = await import('../public/debug-builds/package.mjs');
+  const { resolveParts } = await import('../public/debug-builds/package-v2.mjs');
   const extra = { offset: 0xa20000, size: 0x10000, type: 1, label: 'resmeta', subtype: 2 };
   for (const [label, subtype] of [['userdata', 0x83], ['photos', 0x81], ['other_nvs', 2], ['brainfs', 0x81], ['nvs', 2]]) {
     const m = manifest();
@@ -51,7 +51,7 @@ test('拒绝损坏、重叠、加密、超长和用户数据分区，保留 SDGO
 });
 
 test('下载前拒绝非法文件名、重复目标、损坏摘要和越界地址', async () => {
-  const { validateManifest } = await import('../public/debug-builds/package.mjs');
+  const { validateManifest } = await import('../public/debug-builds/package-v2.mjs');
   for (const change of [
     m => { m.files[0].name = '../boot.bin'; }, m => { m.files[0].name = 'TABLE.bin'; },
     m => { m.files[2].targets = ['ota_0', 'ota_0']; }, m => { m.files[0].sha256 = 'a'; },
@@ -140,4 +140,27 @@ test('SDGOODS 原生包保留双 OTA 槽与资源元数据，发现资源混包�
   assert.deepEqual(payload.files.find(file => file.name === 'app.bin').targets, ['ota_0', 'ota_1']);
   await fs.writeFile(path.join(dir, 'resources.bin'), Buffer.from('changed'));
   await assert.rejects(packageBuild('sdgoods', dir, zip), /resources.bin 的 SHA256/);
+});
+
+test('专用存档包要求支持迁移的刷机工具，旧协议和错误目标不通过发布校验', async () => {
+  const { resolveParts } = await import('../public/debug-builds/package-v2.mjs');
+  const bytes = table(v2Entries.map(e => e.label === 'resources' ?
+    {...e,offset:0x710000,size:0x8e0000}:e).concat([
+    {label:'gamesave',type:1,subtype:2,offset:0x620000,size:0x20000},
+    {label:'photos',type:1,subtype:0x81,offset:0x640000,size:0xd0000},
+    {label:'coredump',type:1,subtype:3,offset:0xff0000,size:0x10000}
+  ]));
+  const old = manifest();
+  assert.throws(() => resolveParts(old,bytes,md5),/迁移/);
+  const guarded = {...old,schema:2,saveMigration:'v2-lite-1',saveSchema:12,saveVersion:13};
+  assert.throws(() => resolveParts({...guarded,saveVersion:undefined},bytes,md5),/存档/);
+  assert.doesNotThrow(() => resolveParts(guarded,bytes,md5));
+  assert.throws(() => resolveParts(guarded,table(),md5),/迁移/);
+});
+
+test('v23 的缓存驱动即使取到线上最新的旧模块路径也拒绝受保护清单', async () => {
+  const legacy = await import('../public/debug-builds/package.mjs');
+  const guarded = {...manifest(),schema:2,saveMigration:'layout-check-1'};
+  assert.throws(()=>legacy.validateManifest(guarded));
+  assert.throws(()=>legacy.resolveParts(guarded,table(),md5));
 });

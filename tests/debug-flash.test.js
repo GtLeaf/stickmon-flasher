@@ -100,15 +100,18 @@ test('Android 直接打开 USB 选择器，接口被占用时释放连接并允�
   }
 });
 
-test('校验整包后按表写入，写后校验 MD5，不读取设备分区，关闭时等待烧录结束', async t => {
+test('校验整包后按表写入，写后校验 MD5，关闭时等待烧录结束', async t => {
   const { connect } = await import('../public/debug-builds/flash.mjs');
   const { ESPLoader } = await import('../public/vendor/esptool-0.7.0.js');
   const entries = new Map([
     ['loader.bin', { targets: ['@bootloader'], bytes: Uint8Array.of(42) }],
-    ['partitions.bin', { targets: ['@partitions'], bytes: table() }],
+    ['partitions.bin', { targets: ['@partitions'], bytes: table([
+      {label:'ota_0',type:0,subtype:16,offset:0x20000,size:0x300000},
+      {label:'ota_1',type:0,subtype:17,offset:0x320000,size:0x300000}
+    ]) }],
     ['app.bin', { targets: ['ota_0', 'ota_1'], bytes: Uint8Array.of(1,2,3,4) }],
   ]);
-  const manifest = { schema: 1, flashMB: 16, bootloaderOffset: 0, partitionsOffset: 0x8000,
+  const manifest = { schema: 1, flashMB: 8, bootloaderOffset: 0, partitionsOffset: 0x8000,
     files: [...entries].map(([name, { targets, bytes }]) => ({
       name, targets, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
     })),
@@ -146,20 +149,29 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
     this.terminal.write('Connecting');
     this.terminal.writeLine('...');
     this.terminal.writeLine('Writing at 0x20000... (20%)');
-    this.chip = {};
+    this.chip = { CHIP_NAME:'ESP32-S3',readMac:async()=>'12:34:56:78:9a:bc' };
   });
   t.mock.method(ESPLoader.prototype, 'runStub', async function () { this.IS_STUB = true; });
   t.mock.method(ESPLoader.prototype, 'usesUsbOtg', async () => false);
-  t.mock.method(ESPLoader.prototype, 'readFlash', assert.fail);
+  t.mock.method(ESPLoader.prototype, 'detectFlashSize', async () => '8MB');
+  t.mock.method(ESPLoader.prototype, 'getSecurityInfo', async () => ({flashCryptCnt:0,parsedFlags:{}}));
+  const { Transport } = await import('../public/vendor/esptool-0.7.0.js');
+  const physicalTable = entries.get('partitions.bin').bytes;
+  t.mock.method(Transport.prototype,'read',async()=>Buffer.from(md5(physicalTable),'hex'));
+  t.mock.method(ESPLoader.prototype, 'readFlash', async (at, size) => {
+    assert.equal(at,0x8000);
+    return physicalTable.slice(0,size);
+  });
   t.mock.method(ESPLoader.prototype, 'after', async mode => { assert.equal(mode, 'hard_reset'); reset++; });
   const writeStarted = Promise.withResolvers();
   const finish = Promise.withResolvers();
   // 保留实际 esptool 的进度回调、MD5 比对和日志顺序，只替换设备命令。
-  let mismatch = false;
+  let mismatch = false, checkingBoard = false;
   const app = entries.get('app.bin').bytes;
   const images = new Map([[0,Uint8Array.of(42,255,255,255)], [0x8000,entries.get('partitions.bin').bytes],
     [0x20000,app], [0x320000,app]]);
   t.mock.method(ESPLoader.prototype, 'flashDeflBegin', async (_size, compressed, address) => {
+    if (checkingBoard) throw Error('unexpected write');
     if (address === 0) writes++;
     return Math.ceil(compressed / 0x4000);
   });
@@ -230,6 +242,13 @@ test('校验整包后按表写入，写后校验 MD5，不读取设备分区，�
   assert.equal(failedEvents.at(-1).stage, 'device-verify');
   assert.equal(failedEvents.at(-1).address, 0x20000);
   await failed.close();
+  // 玩家误选微雪固件时，必须在第一次擦写前拒绝容量不符的开发板。
+  checkingBoard = true;
+  const before = writes;
+  const wrongBoard = await connect();
+  await assert.rejects(wrongBoard.flash('manifest.json',()=>{}, {device:'waveshare-v2',project:'stickmon'}), /设备|布局|容量|微雪/);
+  assert.equal(writes,before);
+  await wrongBoard.close();
 });
 
 test('串口写入异常后释放 writer 锁，可关闭串口', async t => {

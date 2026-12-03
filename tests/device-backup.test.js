@@ -79,3 +79,15 @@ test('写入中断及回读错误不能报告恢复成功',async()=>{
   device.write=async()=>{device.data[128]^=1;};
   await assert.rejects(C.restore(device,backup,rollback,F.md5),/校验失败/);
 });
+
+test('NVS 单分区备份在独立 gamesave 布局上禁止导出和恢复',async()=>{
+  const device=F.device();
+  const legacy=await C.capture(device,F.md5);
+  const backup=await C.decode(JSON.stringify(legacy),F.md5);
+  device.table=F.table(F.liteEntries('new'));
+  await assert.rejects(C.capture(device,F.md5),/布局/);
+  await assert.rejects(C.restore(device,backup,legacy,F.md5),/布局/);
+  assert.deepEqual(device.writes,[]);
+  const partial=await F.rehash({...legacy,table:{...legacy.table,base64:C.toBase64(device.table)}});
+  await assert.rejects(C.decode(JSON.stringify(partial),F.md5),/布局/);
+});

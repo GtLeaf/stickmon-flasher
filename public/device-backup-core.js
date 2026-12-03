@@ -75,13 +75,14 @@
   }
   function parseTable(bytes, md5) {
     const entries = parsePartitions(bytes, md5);
+    requireThat(!entries.some(e => e.label === 'gamesave'), '此布局含独立 gamesave 存档，请使用调试包页面的「存档管理」备份或恢复。');
     const nvs = entries.find(e => e.label === 'nvs' && e.type === 1 && e.subtype === 2);
     requireThat(nvs && nvs.offset === 0x9000 && nvs.size === NVS_SIZE && nvs.flags === 0, '此设备的存档分区不属于受支持的微雪 V2 布局。');
     requireThat(entries.some(e => e.type === 1 && e.subtype === 0x82 && e.label === 'resources') && entries.some(e => e.type === 0), '未找到微雪固件所需的资源与应用分区。');
     return nvs;
   }
-  function checkNvs(bytes) {
-    requireThat(bytes instanceof Uint8Array && bytes.length === NVS_SIZE, '存档分区读取不完整。');
+  function checkNvs(bytes, expectedSize = NVS_SIZE) {
+    requireThat(bytes instanceof Uint8Array && bytes.length === expectedSize, '存档分区读取不完整。');
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     for (let at = 0; at < bytes.length; at += 4096) {
       const state = view.getUint32(at, true);
