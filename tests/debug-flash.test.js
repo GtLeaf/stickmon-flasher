@@ -332,3 +332,47 @@ test('谷仓同一 USB 会话导出并恢复 32 MiB 高地址存档，每段校�
   assert.equal(partitions.get(userOffset)[0],42);
   assert.equal(resets,1);
 });
+
+test('微雪导出在 USB 缓冲受限时读完整个相册，中断则定位分区地址并停止', async t => {
+  const {connect} = await import('../public/debug-builds/flash.mjs');
+  const {ESPLoader, Transport} = await import('../public/vendor/esptool-0.7.0.js');
+  const entry = (label,type,subtype,offset,size) => ({label,type,subtype,offset,size});
+  const photos = 0xf20000, size = 0xd0000, stalled = photos + 0x40000;
+  const areas = new Map([
+    [0x8000, table([entry('nvs',1,2,0x9000,0x6000),entry('ota_0',0,16,0x20000,0x300000),
+      entry('resources',1,0x82,0x620000,0x900000),entry('photos',1,0x81,photos,size)])],
+    [0x9000,require('./helpers/device-backup-fixtures').nvs()],
+    [photos,new Uint8Array(size).fill(0xc0)],
+  ]);
+  const port = {getInfo:()=>({}),setSignals:async()=>{}};
+  setGlobal(t,'isSecureContext',true);
+  setGlobal(t,'navigator',{serial:{requestPort:async()=>port}});
+  t.mock.method(ESPLoader.prototype,'detectChip',async function(){
+    this.chip = {CHIP_NAME:'ESP32-S3',readMac:async()=> '12:34:56:78:9a:bc'};
+  });
+  t.mock.method(ESPLoader.prototype,'runStub',async function(){this.IS_STUB=true;});
+  t.mock.method(ESPLoader.prototype,'usesUsbOtg',async()=>false);
+  t.mock.method(ESPLoader.prototype,'detectFlashSize',async()=>'16MB');
+  t.mock.method(ESPLoader.prototype,'getSecurityInfo',async()=>({flashCryptCnt:0,parsedFlags:{}}));
+  t.mock.method(ESPLoader.prototype,'writeFlash',assert.fail);
+  t.mock.method(ESPLoader.prototype,'after',async()=>{});
+  let digest, interrupt = true;
+  t.mock.method(ESPLoader.prototype,'readFlash',async function(at, length) {
+    if ((interrupt && at === stalled) || (at >= photos && length > 4096)) {
+      throw Error('Serial data stream stopped: Possible serial noise or corruption.');
+    }
+    const [base,bytes] = [...areas].find(([start,buf])=>at>=start && at+length<=start+buf.length);
+    const block = bytes.subarray(at-base,at-base+length);
+    digest = Buffer.from(md5(block),'hex');
+    return block;
+  });
+  t.mock.method(Transport.prototype,'read',async()=>digest);
+  const first = await connect();
+  await assert.rejects(first.capture('waveshare-v2'), /0xf60000.*重新连接/);
+  await first.close();
+  interrupt = false;
+  const second = await connect();
+  const file = await second.capture('waveshare-v2');
+  assert.deepEqual(Buffer.from(file.partitions.photos,'base64'),Buffer.from(areas.get(photos)));
+  await second.close();
+});

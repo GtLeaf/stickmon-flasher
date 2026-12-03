@@ -6,6 +6,9 @@ import * as saves from './save-core.mjs';
 import { readDownload, readImage } from './firmware-download.mjs';
 import { CdcPort } from './cdc.mjs';
 
+// 每条读命令只请求一个 stub 数据包，等摘要核对完才请求下一包。
+const READ_BLOCK = 4096;
+const READ_IDLE_TIMEOUT = 10000;
 const SparkMD5 = spark.default || globalThis.SparkMD5;
 
 function md5(bytes) {
@@ -107,7 +110,9 @@ export async function connect(log = () => {}) {
     }
   }
   const loader = new ESPLoader({ transport, baudrate: 115200, romBaudrate: 115200,
+    serialOptions: {bufferSize: 64 * 1024},
     terminal: { clean() { partial = ''; }, write: terminalWrite, writeLine(line) { terminalWrite(line + '\n'); } } });
+  loader.FLASH_READ_TIMEOUT = READ_IDLE_TIMEOUT;
   let usbOtg;
   try {
     await loader.detectChip();
@@ -176,14 +181,20 @@ export async function connect(log = () => {}) {
     },
     async read(offset, size, progress = () => {}) {
       const data = new Uint8Array(size);
-      // 限制固定版 esptool 拼接包时的内存开销，每个读命令均消费独立的 MD5 尾包。
-      for (let pos = 0; pos < size; pos += 65536) {
-        const count = Math.min(65536, size - pos);
-        const chunk = await loader.readFlash(offset + pos, count);
-        const digest = await transport.read(10000);
-        const hex = Array.from(digest || [], b => b.toString(16).padStart(2,'0')).join('');
-        if (chunk.length !== count || md5(chunk) !== hex) throw Error('USB 读取校验失败，请重新连接。');
-        data.set(chunk,pos);
+      for (let pos = 0; pos < size; pos += READ_BLOCK) {
+        const count = Math.min(READ_BLOCK, size - pos);
+        const address = offset + pos;
+        let step = '读取数据';
+        try {
+          const chunk = await loader.readFlash(address, count);
+          step = '核对数据摘要';
+          const digest = await transport.read(READ_IDLE_TIMEOUT);
+          const hex = Array.from(digest || [], b => b.toString(16).padStart(2,'0')).join('');
+          if (chunk.length !== count || md5(chunk) !== hex) throw Error('设备返回的数据校验失败');
+          data.set(chunk,pos);
+        } catch (error) {
+          throw Error(`USB 在 0x${address.toString(16)} ${step}时中断，请重新连接后重试。（${error.message}）`, {cause:error});
+        }
         progress((pos + count) * 100 / size);
       }
       return data;
