@@ -444,7 +444,7 @@ async function start() {
   }
 
   // 目录仍可在浏览器缺少 USB 能力或驱动资源加载失败时使用。
-  const prepareDriver = import('./flash.mjs').then(module => { driver = module; }).catch(() => { driverFailed = true; });
+  const prepareDriver = import('./flash.mjs' + new URL(import.meta.url).search).then(module => { driver = module; }).catch(() => { driverFailed = true; });
   prepareDriver.then(() => updateDriverControls?.());
   addEventListener('popstate', () => {
     if (!projects) return;

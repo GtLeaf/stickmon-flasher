@@ -2,6 +2,7 @@
 """从已发布的调试构建生成独立 Pages 站点；部署成功后按同一份快照清理。"""
 import argparse
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -26,6 +27,12 @@ def assemble(snapshot, download, public, output):
     page = output / 'debug-builds'
     shutil.copytree(public / 'debug-builds', page, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns('catalog.json', 'packages'))
+    # 用本次 Pages 工作流的编号标记工具，并让入口与 USB 驱动使用同一缓存版本。
+    run_number = os.environ.get('GITHUB_RUN_NUMBER')
+    if run_number is not None:
+        version = str(int(run_number))
+        index = page / 'index.html'
+        index.write_text(index.read_text(encoding='utf-8').replace('0-dev', version), encoding='utf-8')
     shutil.copytree(public / 'vendor', output / 'vendor')
     shutil.copy2(public / 'usb-partition-table.js', output)
     shutil.copy2(public / 'device-backup-core.js', output)

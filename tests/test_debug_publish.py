@@ -60,6 +60,16 @@ class DebugPublishingTest(unittest.TestCase):
         return {'id': i, 'tag_name': lib.tag_for(metadata), 'prerelease': True, 'draft': False,
                 'body': lib.notes_for(metadata), 'published_at': f'2026-11-{i:02}T19:00:00Z'}
 
+    def test_heading_and_loaded_driver_use_the_same_page_build(self):
+        out = self.root / 'site'
+        with patch.dict('os.environ', {'GITHUB_RUN_NUMBER': '42'}):
+            self.site.assemble([], None, SCRIPTS.parent / 'public', out)
+        page = out / 'debug-builds'
+        html = (page / 'index.html').read_text()
+        self.assertRegex(html, r'调试固件 <small[^>]*>v42</small>')
+        self.assertIn('src="./app.mjs?v=42"', html)
+        self.assertIn("import('./flash.mjs' + new URL(import.meta.url).search)", (page / 'app.mjs').read_text())
+
     def test_ten_groups_snapshot_and_scoped_prune(self):
         releases = [self.release(i) for i in range(1, 13)]
         releases += [dict(releases[0], tag_name='v1.0.0'),

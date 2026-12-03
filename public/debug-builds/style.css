@@ -21,6 +21,7 @@ h1 { font-size: 1.4rem; line-height: 1.25; }
 h2 { font-size: 1.12rem; line-height: 1.4; }
 .brand, main, noscript { width: min(100% - 40px, 680px); margin-inline: auto; }
 .brand { min-height: 64px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
+.brand h1 small { color: var(--muted); font-size: .8rem; font-weight: 500; }
 .brand svg { color: var(--amber); }
 main { padding: 18px 0 max(48px,env(safe-area-inset-bottom)); overflow-wrap: anywhere; }
 .selector { width: 100%; display: block; position: relative; padding: 11px 36px 11px 15px; min-height: 48px; text-align: left; border: 1.5px solid var(--amber); border-radius: 10px; font-size: 1.04rem; background: #151c27; }
