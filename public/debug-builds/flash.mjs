@@ -277,8 +277,9 @@ export async function connect(log = () => {}, journal = openMigrationJournal()) 
     migrationBackup: () => exclusive(async () => {
       const chip = await storage.identity();
       const pending = await journal.get(chip.mac);
-      const file = await journal.latest(chip.mac,pending?.sha256);
-      if (!file) throw Error('此浏览器没有这台设备的迁移前备份。');
+      if (pending?.format === 'stickmon-blank-install') return null;
+      const file = pending && await journal.latest(chip.mac,pending.sha256);
+      if (!file) throw Error('此浏览器没有可验证的本次迁移备份。');
       return file;
     }),
     checkRestore: backup => exclusive(async () => {

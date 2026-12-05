@@ -217,8 +217,6 @@ async function start() {
     const supportsSave = current.project === 'stickmon' && ['sdgoods','waveshare-v2'].includes(current.device);
     const manage = button('存档管理','action',() => openSaves());
     manage.hidden = !supportsSave;
-    const chooseOriginal = button('用迁移前备份继续', 'action', () => recoveryInput.click());
-    const downloadOriginal = button('下载迁移前备份', 'action', () => openSaves(true));
     const recoveryInput = element('input');
     recoveryInput.type = 'file';
     recoveryInput.hidden = true;
@@ -238,7 +236,7 @@ async function start() {
       update();
     });
     controls.append(primary);
-    if (supportsMigration) controls.append(chooseOriginal, clearOriginal, downloadOriginal, recoveryInput);
+    if (supportsMigration) controls.append(clearOriginal, recoveryInput);
     controls.append(manage, disconnect);
     function clearRecoveryFile() {
       recoveryFile = undefined;
@@ -266,18 +264,32 @@ async function start() {
       session = await driver.connect(log.append);
       if (supportsMigration) {
         inspectTarget(selected);
-        try { migrationState = (await session.migrationStatus()).state; }
-        catch (error) {
+        try {
+          const status = await session.migrationStatus();
+          migrationState = status.state;
+          if (status.sha256) {
+            try {
+              const file = await session.migrationBackup();
+              if (file) {
+                if (file.sha256 !== status.sha256) throw Error('本次迁移记录已变化。');
+                showBackup(new Blob([JSON.stringify(file)]), file.createdAt);
+              }
+            } catch (error) {
+              if (migrationState === 'pending') migrationState = 'uncertain';
+              log.append('无法读取迁移前备份。'+error.message);
+            }
+          }
+        } catch (error) {
           migrationState = 'uncertain';
           log.append('读取迁移状态失败。'+error.message, {error:true});
         }
       }
       return session;
     }
-    function openSaves(original = false) {
+    function openSaves() {
       if (busy || !supportsSave || !driver?.isSupported()) return;
       openSavePanel({
-        device:current.device, name:selected.device.name, original,
+        device:current.device, name:selected.device.name,
         connected:()=>Boolean(session), decode:driver.decodeBackup,
         getSession:connectSelected,
         release:closeSession, setBusy(value) { busy = value; update(); },
@@ -292,6 +304,12 @@ async function start() {
     photoWarning.hidden = true;
     const backupLink = element('a','下载迁移前备份');
     backupLink.hidden = true;
+    function showBackup(blob, createdAt = new Date().toISOString()) {
+      if (backupUrl) URL.revokeObjectURL(backupUrl);
+      backupLink.href = backupUrl = URL.createObjectURL(blob);
+      backupLink.download = 'waveshare-v2-migration-'+createdAt.replace(/[:.]/g,'-')+'.stickmon-backup';
+      backupLink.hidden = false;
+    }
     install.append(versionTitle, meta, hint, statusRow, meter, detail, photoWarning, backupLink, controls);
     view.append(install, sectionTitle('版本历史', releases.length + ' 个版本'), list);
     for (const item of releases) {
@@ -329,19 +347,14 @@ async function start() {
       const supported = driver?.isSupported();
       const pending = migrationState === 'pending';
       const uncertain = migrationState === 'uncertain';
-      const recovering = supportsMigration && session && (pending || uncertain || recoveryFile);
+      const recovering = supportsMigration && session && (pending || uncertain);
       const incompatible = liteTarget === 'checking' || liteTarget === false;
-      const canChooseOriginal = supportsMigration && session && !incompatible && !nextAction;
       logButton.hidden = !log.started;
-      primary.disabled = busy || !supported || Boolean(recovering && (incompatible || (uncertain && !recoveryFile)));
+      primary.disabled = busy || !supported || Boolean(recovering && incompatible);
       const flashLabel = '刷入' + selected.device.name + ' · ' + selected.build.commit.slice(0, 8);
       primary.textContent = nextAction || (recovering ? '继续上次迁移' : session ? flashLabel : '连接 USB');
-      chooseOriginal.hidden = !canChooseOriginal;
-      chooseOriginal.disabled = busy;
-      clearOriginal.hidden = !canChooseOriginal || !recoveryFile;
+      clearOriginal.hidden = !session || !uncertain || !recoveryFile || Boolean(nextAction);
       clearOriginal.disabled = busy;
-      downloadOriginal.hidden = !session || migrationState === 'normal' || !backupLink.hidden || Boolean(nextAction);
-      downloadOriginal.disabled = busy;
       hint.hidden = busy || Boolean(nextAction);
       disconnect.hidden = !session || busy || Boolean(nextAction);
       manage.hidden = !supportsSave || Boolean(nextAction);
@@ -356,9 +369,9 @@ async function start() {
       } else if (session && recoveryFile) {
         hint.textContent = '已选择「'+recoveryFile.name+'」。继续后将校验原机备份并刷入所选新版 Lite 固件。';
       } else if (session && pending) {
-        hint.textContent = '检测到上次迁移中断。请核对所选新版 Lite 固件，再使用原机备份继续。';
+        hint.textContent = '检测到上次迁移中断。请核对所选新版 Lite 固件，继续后将自动核对本次迁移记录。';
       } else if (session && uncertain) {
-        hint.textContent = '无法确认设备上次的迁移进度。请选择这台设备的迁移前备份和新版 Lite 固件。';
+        hint.textContent = '无法确认上次迁移进度。点击「继续上次迁移」后请选择这台设备的迁移前备份。如果没有文件，请回到上次刷机的浏览器。';
       } else if (supported) {
         hint.textContent = session ? '已连接 USB。请核对设备型号和所选版本，再开始刷入。'
           : '用 OTG 数据线连接手机与设备。安卓 USB 模式支持标准 CDC-ACM 串口。';
@@ -397,6 +410,10 @@ async function start() {
         update();
         return;
       }
+      if (session && migrationState === 'uncertain' && !recoveryFile) {
+        recoveryInput.click();
+        return;
+      }
       const retryDownload = session && ['重新下载','重试下载'].includes(nextAction);
       let phase = session ? 'connection-check' : 'connect';
       let label = '固件';
@@ -433,10 +450,7 @@ async function start() {
             label = event.label || event.file || '固件';
             meter.hidden = progress.hidden = true;
             if (phase === 'backup-ready') {
-              if (backupUrl) URL.revokeObjectURL(backupUrl);
-              backupLink.href = backupUrl = URL.createObjectURL(event.blob);
-              backupLink.download = 'waveshare-v2-migration-'+new Date().toISOString().replace(/[:.]/g,'-')+'.stickmon-backup';
-              backupLink.hidden = false;
+              showBackup(event.blob);
             } else if (phase === 'migration' || phase === 'boot-check') {
               showStatus(label);
               detail.textContent = '请保持 USB 连接。';

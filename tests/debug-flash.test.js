@@ -484,6 +484,10 @@ test('迁移原件可单独下载，即使其中的 NVS 不能用于普通恢复
   };
   const session = await board.connect();
   assert.equal(await session.migrationBackup(),file);
+  board.journal.original = undefined;
+  await assert.rejects(session.migrationBackup(),/没有可验证的本次迁移备份/);
+  board.journal.original = {format:'stickmon-blank-install'};
+  assert.equal(await session.migrationBackup(),null);
   await session.close();
   assert.deepEqual(board.writes,[]);
 });

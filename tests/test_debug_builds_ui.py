@@ -23,12 +23,12 @@ export async function connect(log = () => {}) {
   log('Stub running...');
   return {
     async checkConnection() { if (window.unplugged) throw Error('USB disconnected'); },
-    async migrationStatus() { return {state: window.migrationState || 'normal'}; },
+    async migrationStatus() { return {state: window.migrationState || 'normal', sha256: window.pendingHash}; },
     async capture(device, progress) {
       progress('读取 userdata', 50);
       return {device, createdAt:'2026-11-30T05:00:00Z', partitions:{userdata:'',nvs:''}};
     },
-    async migrationBackup() { return {createdAt:'2026-12-03T17:00:00Z',partitions:{nvs:'',photos:''}}; },
+    async migrationBackup() { return {sha256:'original-hash',createdAt:'2026-12-03T17:00:00Z',partitions:{nvs:'',photos:''}}; },
     async checkRestore() { if (window.mismatch) throw Error('分区布局不匹配'); },
     async restore() { window.restored = true; return {}; },
     async flash(url, onProgress, selection) {
@@ -353,28 +353,27 @@ class DebugBuildsMobilePage(unittest.TestCase):
         self.assertTrue(page.evaluate('window.restored'))
         self.assertEqual(page.evaluate('window.connections'),1)
 
-    def test_original_migration_backup_download(self):
+    def test_save_management_shows_only_export_and_restore(self):
         self.builds = [build('迁移', 'stickmon', ['waveshare-v2'])]
         page = self.page
         page.goto(PAGE)
         page.get_by_role('button',name='存档管理').click()
-        page.get_by_role('button',name='迁移前备份').click()
-        with page.expect_download() as saved:
-            page.get_by_role('button',name='保存备份文件').click()
-        self.assertIn('migration',saved.value.suggested_filename)
+        menu = page.get_by_role('dialog')
+        expect(menu.get_by_role('button', name='导出备份')).to_be_visible()
+        expect(menu.get_by_role('button', name='从备份恢复')).to_be_visible()
+        expect(menu.get_by_role('button', name='迁移前备份')).to_have_count(0)
 
     def test_pending_migration_download_original_then_resume(self):
         self.builds = [build('Lite', 'stickmon', ['waveshare-v2'])]
         page = self.page
         page.goto(PAGE)
-        page.evaluate("window.migrationState = 'pending'")
+        page.evaluate("window.migrationState = 'pending'; window.pendingHash = 'original-hash'")
         page.get_by_role('button', name='连接 USB').click()
         expect(page.get_by_role('status')).to_contain_text('迁移待完成')
-        page.get_by_role('button', name='下载迁移前备份').click()
         with page.expect_download() as saved:
-            page.get_by_role('button', name='保存备份文件').click()
+            page.get_by_role('link', name='下载迁移前备份').click()
         self.assertIn('migration', saved.value.suggested_filename)
-        page.get_by_role('button', name='完成', exact=True).click()
+        self.assertEqual(json.loads(saved.value.path().read_text())['sha256'], 'original-hash')
         page.get_by_role('button', name='继续上次迁移').click()
         expect(page.get_by_role('status')).to_contain_text('正在写入')
         self.assertEqual(page.evaluate('window.flashSelection'), {
@@ -396,9 +395,10 @@ class DebugBuildsMobilePage(unittest.TestCase):
         expect(resume).to_be_disabled()
         expect(choose).to_be_hidden()
         page.get_by_role('radio', name='new').check()
-        expect(resume).to_be_disabled()
+        expect(resume).to_be_enabled()
+        expect(page.get_by_role('link', name='下载迁移前备份')).to_be_hidden()
         with page.expect_file_chooser() as chooser:
-            choose.click()
+            resume.click()
         chooser.value.set_files({'name': 'original.stickmon-backup', 'mimeType': 'application/octet-stream', 'buffer': b'original'})
         expect(page.locator('.hint')).to_contain_text('original.stickmon-backup')
         self.assertIsNone(page.evaluate('window.flashSelection'))
@@ -410,27 +410,39 @@ class DebugBuildsMobilePage(unittest.TestCase):
         page.evaluate('window.finishWrite()')
         expect(page.get_by_role('status')).to_have_text('刷入完成')
 
-    def test_backed_up_device_can_flash_normally_or_choose_original(self):
+    def test_backed_up_device_can_flash_normally(self):
         self.builds = [build('Lite', 'stickmon', ['waveshare-v2'])]
         page = self.page
         page.goto(PAGE)
         page.evaluate("window.migrationState = 'backed-up'")
         page.get_by_role('button', name='连接 USB').click()
-        ordinary = page.get_by_role('button', name='刷入waveshare-v2 · 12345678')
-        choose = page.get_by_role('button', name='用迁移前备份继续')
-        expect(ordinary).to_be_enabled()
+        expect(page.get_by_role('button', name='继续上次迁移')).to_be_hidden()
+        page.get_by_role('button', name='刷入waveshare-v2 · 12345678').click()
+        expect(page.get_by_role('status')).to_contain_text('正在写入')
+        self.assertFalse(page.evaluate('window.flashSelection.hasFile'))
+        page.evaluate('window.finishWrite()')
+
+    def test_uncertain_can_cancel_and_reject_wrong_original(self):
+        self.builds = [build('Lite', 'stickmon', ['waveshare-v2'])]
+        page = self.page
+        page.goto(PAGE)
+        page.evaluate("window.migrationState = 'pending'; window.pendingHash = 'different-hash'")
+        page.get_by_role('button', name='连接 USB').click()
+        expect(page.get_by_role('link', name='下载迁移前备份')).to_be_hidden()
+        resume = page.get_by_role('button', name='继续上次迁移')
         for cancel in (True, False):
             with page.expect_file_chooser() as chooser:
-                choose.click()
+                resume.click()
             chooser.value.set_files({'name': 'wrong.stickmon-backup', 'mimeType': 'application/octet-stream', 'buffer': b'wrong'})
             if cancel:
                 page.get_by_role('button', name='取消选择备份').click()
-                expect(ordinary).to_be_enabled()
+                expect(page.locator('.hint')).to_contain_text('上次刷机的浏览器')
+                self.assertIsNone(page.evaluate('window.flashSelection'))
         page.evaluate('window.invalidOriginal = true')
-        page.get_by_role('button', name='继续上次迁移').click()
+        resume.click()
         expect(page.locator('.flash-detail')).to_contain_text('迁移原件与当前设备不符')
         expect(page.get_by_role('button', name='重新连接 USB')).to_be_visible()
-        self.assertIsNone(page.evaluate('window.restored'))
+        self.assertIsNone(page.evaluate('window.writtenUrl'))
 
     def test_supported_devices_flash_directly(self):
         self.builds = [build('测试', 'stickmon', ['sdgoods','waveshare-v2'])]
@@ -440,10 +452,8 @@ class DebugBuildsMobilePage(unittest.TestCase):
                 page.goto(PAGE+'?g=stickmon&d='+device)
                 page.get_by_role('button',name='连接 USB').click()
                 picker = page.get_by_role('button', name='用迁移前备份继续')
-                if device == 'sdgoods':
-                    expect(picker).to_have_count(0)
-                else:
-                    expect(picker).to_be_visible()
+                expect(picker).to_have_count(0)
+                expect(page.get_by_role('link', name='下载迁移前备份')).to_be_hidden()
                 page.get_by_role('button',name='刷入'+device+' · 12345678').click()
                 expect(page.get_by_role('status')).to_contain_text('正在写入')
                 expect(page.get_by_role('dialog')).to_have_count(0)
