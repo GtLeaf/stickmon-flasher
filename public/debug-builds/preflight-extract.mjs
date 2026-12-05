@@ -92,7 +92,15 @@ function readNvsBlob(entries, index) {
 export function nvsGameBlobs(raw) {
   requireSectors(raw, 0x6000, 'NVS');
   const entries = [];
-  for (let at = 0; at < raw.length; at += sector) entries.push(...nvsEntries(raw.subarray(at, at + sector)));
+  let allPagesInUse = true;
+  for (let at = 0; at < raw.length; at += sector) {
+    const page = raw.subarray(at, at + sector);
+    entries.push(...nvsEntries(page));
+    const state = uint32(page, 0);
+    if (state !== 0xfffffffe && state !== 0xfffffffc) allPagesInUse = false;
+  }
+  // 完整旧分区全是 ACTIVE/FULL 页时，IDF 无法读写挂载；FREEING 页可能在启动时回收。
+  if (raw.length === 0x6000 && allPagesInUse) throw new Error('旧 NVS 没有可用页，固件无法初始化存档。');
   const namespaces = new Set(entries.filter(e => e.header[0] === 0 && e.header[1] === 1 && e.key === 'stickmon')
     .map(e => e.header[24]));
   if (namespaces.size > 1) throw new Error('旧 NVS 存档命名空间冲突');
@@ -105,6 +113,8 @@ export function nvsGameBlobs(raw) {
   }
   return blobs;
 }
+
+export class PhotoVolumeError extends Error {}
 
 export function isPhotoConfig(config, size) {
   return config.length === sector && uint32(config, 32) === idfCrc(config.subarray(0, 32)) &&
@@ -120,23 +130,25 @@ function unwrapPhotos(raw) {
   const config = raw.subarray(-sector);
   const physicalSectors = stateAt / sector;
   const moves = uint32(state, 8);
-  if (!equal(state, copy) || uint32(state, 60) !== idfCrc(state.subarray(0, 60)) ||
-      uint32(state, 20) !== sector || uint32(state, 4) !== physicalSectors || moves >= physicalSectors - 1 ||
+  // 状态头和实际使用的位置记录影响寻址，扇区尾部的填充没有含义。
+  const stateBytes = 64 + physicalSectors * 16;
+  if (!equal(state.subarray(0, stateBytes), copy.subarray(0, stateBytes)) || uint32(state, 60) !== idfCrc(state.subarray(0, 60)) ||
+      uint32(state, 24) !== 2 || uint32(state, 20) !== sector || uint32(state, 4) !== physicalSectors || moves >= physicalSectors - 1 ||
       !isPhotoConfig(config, raw.length)) {
-    throw new Error('旧照片分区磨损均衡元数据异常');
+    throw new PhotoVolumeError('旧照片分区磨损均衡元数据异常');
   }
   let dummy = 0;
   const seed = uint32(state, 28);
   const word = new DataView(new ArrayBuffer(4));
   const value = new Uint8Array(word.buffer);
-  for (let pos = 64; pos < sector && !erased(state.subarray(pos, pos + 16)); pos += 16) {
+  for (let pos = 64; pos < stateBytes && !erased(state.subarray(pos, pos + 16)); pos += 16) {
     for (let i = 0; i < 4; i++) {
       word.setUint32(0, seed + dummy * 4 + i, true);
-      if (uint32(state, pos + i * 4) !== idfCrc(value)) throw new Error('旧照片分区位置记录校验失败');
+      if (uint32(state, pos + i * 4) !== idfCrc(value)) throw new PhotoVolumeError('旧照片分区位置记录校验失败');
     }
     dummy++;
   }
-  if (dummy >= physicalSectors) throw new Error('旧照片分区磨损均衡位置越界');
+  if (dummy >= physicalSectors) throw new PhotoVolumeError('旧照片分区磨损均衡位置越界');
   const count = physicalSectors - 1;
   const volume = new Uint8Array(count * sector);
   for (let logical = 0; logical < count; logical++) {
@@ -159,7 +171,7 @@ export function fatArchives(raw) {
   requireSectors(raw, 0xd0000, '照片');
   const archives = new Map();
   if (erased(raw)) return archives;
-  if (raw.length < 8 * sector) throw new Error('旧照片分区过小');
+  if (raw.length < 8 * sector) throw new PhotoVolumeError('旧照片分区过小');
   const volume = unwrapPhotos(raw);
   const reserved = uint16(volume, 14);
   const copies = volume[16];
@@ -168,14 +180,17 @@ export function fatArchives(raw) {
   const fatAt = reserved * sector;
   const rootAt = fatAt + copies * fatSize;
   const dataAt = rootAt + Math.ceil(entries * entrySize / sector) * sector;
-  const maxCluster = (volume.length - dataAt) / sector + 1;
+  // 832 KiB 的旧相册使用 FatFs 小卷格式，簇边界由 BPB 声明的扇区数决定。
+  const sectors = uint16(volume, 19);
+  const maxCluster = sectors - dataAt / sector + 1;
   if (uint16(volume, 11) !== sector || volume[13] !== 1 || uint16(volume, 510) !== 0xaa55 ||
-      !reserved || !entries || !fatSize || ![1, 2].includes(copies) || maxCluster < 2 ||
+      ![0xe8, 0xe9, 0xeb].includes(volume[0]) || sectors < 4 || sectors * sector > volume.length ||
+      !reserved || !entries || entries % (sector / entrySize) !== 0 || !fatSize || ![1, 2].includes(copies) || maxCluster < 2 ||
       maxCluster >= 4086 || maxCluster + Math.floor(maxCluster / 2) + 2 > fatSize) {
-    throw new Error('旧照片 FAT12 文件系统布局异常');
+    throw new PhotoVolumeError('旧照片 FAT12 文件系统布局异常');
   }
   const fat = volume.subarray(fatAt, fatAt + fatSize);
-  if (copies === 2 && !equal(fat, volume.subarray(fatAt + fatSize, rootAt))) throw new Error('旧照片 FAT 副本不一致');
+  if (copies === 2 && !equal(fat, volume.subarray(fatAt + fatSize, rootAt))) throw new PhotoVolumeError('旧照片 FAT 副本不一致');
 
   function readChain(cluster) {
     const order = new Set();
@@ -200,11 +215,11 @@ export function fatArchives(raw) {
   for (const root of directoryEntries(volume.subarray(rootAt, rootAt + entries * entrySize))) {
     if (ascii(root.subarray(0, 11)).toUpperCase() !== 'PHOTOS     ' || !(root[11] & 0x10)) continue;
     const directory = readChain(uint16(root, 26));
-    if (!directory?.length) throw new Error('旧照片目录簇链损坏');
+    if (!directory?.length) throw new PhotoVolumeError('旧照片目录簇链损坏');
     for (const entry of directoryEntries(directory)) {
       const name = files.get(ascii(entry.subarray(0, 11)).toUpperCase());
       if (!name || entry[11] & 0x10) continue;
-      if (seen.has(name)) throw new Error('旧照片目录含重复的存档文件');
+      if (seen.has(name)) throw new PhotoVolumeError('旧照片目录含重复的存档文件');
       seen.add(name);
       const length = uint32(entry, 28);
       if (!length) continue;

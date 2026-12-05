@@ -5,6 +5,7 @@ import { validateManifest, resolveParts } from './package-v2.mjs';
 import * as saves from './save-core.mjs';
 import { readDownload, readImage } from './firmware-download.mjs';
 import { openMigrationJournal } from './migration-journal.mjs';
+import { inspectMigrationState } from './migration-state.mjs';
 import { prepareFlash } from './migration.mjs';
 import { verifyFirstBoot } from './boot-check.mjs';
 import { CdcPort } from './cdc.mjs';
@@ -92,7 +93,19 @@ async function loadPackage(manifestUrl, progress, log) {
   return {manifest, images:parts.map(({file,address}) => ({file,address,data:files.get(file),label:labels.get(file)}))};
 }
 
-export async function connect(log = () => {}) {
+async function readRecoveryFile(blob) {
+  if (blob == null) return undefined;
+  if (!(blob instanceof Blob) || !blob.size || blob.size > 9 * 1024 * 1024) {
+    throw Error('迁移原件的文件大小无效。');
+  }
+  let file;
+  try { file = JSON.parse(await blob.text()); }
+  catch { throw Error('无法读取迁移原件，请选择原机的备份文件。'); }
+  if (!file || typeof file !== 'object' || Array.isArray(file)) throw Error('迁移原件格式无效。');
+  return file;
+}
+
+export async function connect(log = () => {}, journal = openMigrationJournal()) {
   if (!isSupported()) throw Error('请在 HTTPS 页面使用支持 USB 串口的浏览器。');
   // 必须直接在点击事件中打开授权框；Android 即使提供蓝牙 Web Serial 也使用 USB 选择器。
   const port = useWebUSB()
@@ -137,50 +150,63 @@ export async function connect(log = () => {}) {
   }
 
   let used = false;
-  let keepDownloadMode = false;
+  let safeToReset;
+  async function migrationStatus() {
+    safeToReset = false;
+    const status = await inspectMigrationState(storage,md5,journal);
+    safeToReset = status.state === 'normal' || status.state === 'backed-up';
+    return status;
+  }
   let active;
   let closing;
   async function flash(manifestUrl, progress, selection) {
-    const pkg = await loadPackage(manifestUrl, progress, log);
     const report = (label, percent) => progress({stage:'migration',label,percent});
     report('正在检查设备分区');
-    // 一旦发现半途迁移的设备，关闭连接也不能把它重启到已被覆盖的旧布局。
-    keepDownloadMode = true;
+    const status = await migrationStatus();
+    const recoveryFile = await readRecoveryFile(selection.recoveryFile);
+    const recovery = status.state === 'pending' || status.state === 'uncertain' || recoveryFile !== undefined;
+    if (recovery && (selection.project !== 'stickmon' || selection.device !== 'waveshare-v2')) {
+      throw Error('请为这台设备选择 StickMon 微雪 V2 Lite 迁移固件。');
+    }
+    if (status.state === 'uncertain' && !recoveryFile) throw Error('迁移状态无法确认，请选择这台设备的迁移前原件。');
+    const pkg = await loadPackage(manifestUrl, progress, log);
+    report('正在核对固件和存档分区');
+    if (recovery && pkg.manifest.saveMigration !== 'v2-lite-1') throw Error('请选择支持存档迁移的新版微雪 V2 Lite。');
+    // 准备期间可能先更新迁移记录。若在首次擦写之前失败，关闭时重新判断能否复位。
+    safeToReset = undefined;
     const plan = await prepareFlash({
-      io:storage, device:selection.device, project:selection.project, images:pkg.images, md5, report,
+      io:storage, device:selection.device, project:selection.project, images:pkg.images, md5, report, journal, recoveryFile,
       onBackup:blob => progress({stage:'backup-ready',blob}),
       async validateSource(nvs, photos) {
         const { validatePlayerSource } = await import('./preflight.mjs');
-        await validatePlayerSource(nvs, photos, pkg.manifest.saveSchema, pkg.manifest.saveVersion);
+        const {photoWarning} = await validatePlayerSource(nvs, photos, pkg.manifest.saveSchema, pkg.manifest.saveVersion);
+        if (photoWarning) progress({stage:'photo-warning', label:photoWarning});
       },
     });
-    const images = plan.images;
-    const parts = images.map(({file, label, address, data}) => ({file, label, address, size:data.length}));
-    let index = 0;
-    // 固定版 esptool 只对传输块提供回调。这两行分别位于设备 MD5 命令前和比对成功后。
-    onFlashLine = line => {
-      if (/^File\s+md5: [0-9a-f]{32}$/i.test(line)) {
-        progress({stage:'device-verify', ...parts[index]});
-      } else if (line === 'Hash of data verified.') {
-        progress({stage:'device-verified', ...parts[index]});
-        if (index + 1 < parts.length) progress({stage:'write-prepare', ...parts[index + 1]});
+    for (const image of plan.images) {
+      const {file,label,address,data} = image;
+      const part = {file,label,address,size:data.length};
+      progress({stage:'write-prepare', ...part});
+      await plan.beforeImage?.(image);
+      // 每个镜像由 esptool 独立写入并核验设备 MD5，之后才能推进迁移阶段。
+      onFlashLine = line => {
+        if (/^File\s+md5: [0-9a-f]{32}$/i.test(line)) progress({stage:'device-verify', ...part});
+        if (line === 'Hash of data verified.') progress({stage:'device-verified', ...part});
+      };
+      used = true;
+      try {
+        await loader.writeFlash({
+          fileArray:[image], flashSize:'keep', flashMode:'keep', flashFreq:'keep',
+          eraseAll:false, compress:true, calculateMD5Hash:md5,
+          reportProgress(_index,sent,total) {
+            progress({stage:'write', ...part, sent, total, filePercent:Math.floor(100 * sent / total)});
+            if (sent === total) progress({stage:'write-finish', ...part});
+          },
+        });
+      } finally {
+        onFlashLine = undefined;
       }
-    };
-    // 写入中断时保留下载模式，重连后可重新刷入整个调试包。
-    used = true;
-    try {
-      progress({stage:'write-prepare', ...parts[0]});
-      await loader.writeFlash({
-        fileArray: images, flashSize: 'keep', flashMode: 'keep', flashFreq: 'keep',
-        eraseAll: false, compress: true, calculateMD5Hash: md5,
-        reportProgress(current, sent, total) {
-          index = current;
-          progress({stage:'write', ...parts[index], sent, total, filePercent:Math.floor(100 * sent / total)});
-          if (sent === total) progress({stage:'write-finish', ...parts[index]});
-        },
-      });
-    } finally {
-      onFlashLine = undefined;
+      await plan.afterImage?.(image);
     }
     await plan.finish();
     if (pkg.manifest.saveMigration === 'v2-lite-1') {
@@ -229,13 +255,10 @@ export async function connect(log = () => {}) {
         reportProgress:(_i,done,total)=>progress(100 * done / total)});
     },
   };
-  async function checkPending(device) {
-    if (device !== 'waveshare-v2' || !globalThis.indexedDB) return;
-    const chip = await storage.identity();
-    if (await openMigrationJournal().get(chip.mac)) {
-      keepDownloadMode = true;
-      throw Error('上次分区迁移尚未完成，请先重新刷入新版微雪 V2 Lite。');
-    }
+  async function checkStandalone() {
+    const status = await migrationStatus();
+    if (!safeToReset) throw Error('无法确认存档分区完整，请先用新版微雪 V2 Lite 完成迁移或恢复。');
+    return status;
   }
   async function exclusive(operation) {
     if (closing || used || active) throw Error('USB 正忙或需要重新连接。');
@@ -244,28 +267,36 @@ export async function connect(log = () => {}) {
     finally { active = null; }
   }
   return {
+    migrationStatus: () => exclusive(migrationStatus),
     checkConnection: () => exclusive(()=>loader.readReg(loader.CHIP_DETECT_MAGIC_REG_ADDR,1500)),
     flash: (url,progress = () => {},selection = {}) => exclusive(()=>flash(url,progress,selection)),
     capture: (device,progress) => exclusive(async () => {
-      await checkPending(device);
+      await checkStandalone();
       return saves.capture(storage,device,md5,progress);
     }),
     migrationBackup: () => exclusive(async () => {
       const chip = await storage.identity();
-      const journal = openMigrationJournal();
-      if (await journal.get(chip.mac)) keepDownloadMode = true;
-      const file = await journal.latest(chip.mac);
+      const pending = await journal.get(chip.mac);
+      const file = await journal.latest(chip.mac,pending?.sha256);
       if (!file) throw Error('此浏览器没有这台设备的迁移前备份。');
-      await decodeBackup(new Blob([JSON.stringify(file)]),'waveshare-v2');
       return file;
     }),
     checkRestore: backup => exclusive(async () => {
-      await checkPending(backup.device);
+      await checkStandalone();
       return saves.checkRestore(storage,backup,md5);
     }),
     restore: (backup,progress) => exclusive(async () => {
-      await checkPending(backup.device);
-      await saves.restore(storage,backup,md5,progress);
+      const status = await checkStandalone();
+      let invalidateBackup = status.state === 'backed-up';
+      await saves.restore({...storage, async write(...args) {
+        // restore 已核对设备、布局和全部数据长度，开始写入时才释放旧原件的指针。
+        if (invalidateBackup) {
+          safeToReset = undefined;
+          await journal.finish(status.mac,status.sha256,'backed-up');
+          invalidateBackup = false;
+        }
+        return storage.write(...args);
+      }},backup,md5,progress);
       try { await reset(); return {manualResetRequired:false}; }
       catch { return {manualResetRequired:true}; }
     }),
@@ -273,7 +304,11 @@ export async function connect(log = () => {}) {
       closing ??= (async () => {
         try {
           await active?.catch(() => {});
-          if (!used && !keepDownloadMode) await reset();
+          if (!used && safeToReset === undefined) {
+            try { await migrationStatus(); }
+            catch { /* 无法核对设备状态时，断开 USB 并保留下载模式。 */ }
+          }
+          if (!used && safeToReset) await reset();
         } finally {
           await transport.disconnect();
         }

@@ -193,6 +193,10 @@ async function start() {
   function showReleases(releases, list) {
     let selected = releases[0];
     let nextAction = '';
+    let migrationState = 'normal';
+    let recoveryFile;
+    let liteTarget;
+    const supportsMigration = current.project === 'stickmon' && current.device === 'waveshare-v2';
     const install = element('section', null, 'install');
     const versionTitle = element('h2');
     const meta = element('span', null, 'build-meta');
@@ -211,18 +215,71 @@ async function start() {
     const primary = button('', 'action primary', run);
     const disconnect = button('断开连接', 'action', releaseConnection);
     const supportsSave = current.project === 'stickmon' && ['sdgoods','waveshare-v2'].includes(current.device);
-    const manage = button('存档管理','action',openSaves);
+    const manage = button('存档管理','action',() => openSaves());
     manage.hidden = !supportsSave;
-    controls.append(primary, manage, disconnect);
-    function openSaves() {
+    const chooseOriginal = button('用迁移前备份继续', 'action', () => recoveryInput.click());
+    const downloadOriginal = button('下载迁移前备份', 'action', () => openSaves(true));
+    const recoveryInput = element('input');
+    recoveryInput.type = 'file';
+    recoveryInput.hidden = true;
+    recoveryInput.accept = '.stickmon-backup,application/octet-stream,application/json';
+    recoveryInput.setAttribute('aria-label', '选择迁移前备份文件');
+    recoveryInput.addEventListener('change', () => {
+      if (busy || !session || !recoveryInput.files.length) return;
+      recoveryFile = recoveryInput.files[0];
+      nextAction = '';
+      showStatus('');
+      update();
+    });
+    const clearOriginal = button('取消选择备份', 'action', () => {
+      clearRecoveryFile();
+      nextAction = '';
+      showStatus('');
+      update();
+    });
+    controls.append(primary);
+    if (supportsMigration) controls.append(chooseOriginal, clearOriginal, downloadOriginal, recoveryInput);
+    controls.append(manage, disconnect);
+    function clearRecoveryFile() {
+      recoveryFile = undefined;
+      recoveryInput.value = '';
+    }
+    async function inspectTarget(item) {
+      liteTarget = 'checking';
+      let compatible;
+      try {
+        const response = await fetch(new URL(item.device.manifest, document.baseURI), {signal:AbortSignal.timeout(10000)});
+        if (response.ok) {
+          const manifest = await response.json();
+          compatible = manifest.schema === 2 && manifest.saveMigration === 'v2-lite-1';
+        }
+      } catch { /* 刷入时驱动会重新读取清单并强制校验实际目标。 */ }
+      if (selected !== item || !install.isConnected) return;
+      liteTarget = compatible;
+      update();
+    }
+    async function connectSelected() {
+      if (session) return session;
+      clearRecoveryFile();
+      backupLink.hidden = true;
+      migrationState = 'normal';
+      session = await driver.connect(log.append);
+      if (supportsMigration) {
+        inspectTarget(selected);
+        try { migrationState = (await session.migrationStatus()).state; }
+        catch (error) {
+          migrationState = 'uncertain';
+          log.append('读取迁移状态失败。'+error.message, {error:true});
+        }
+      }
+      return session;
+    }
+    function openSaves(original = false) {
       if (busy || !supportsSave || !driver?.isSupported()) return;
       openSavePanel({
-        device:current.device, name:selected.device.name,
+        device:current.device, name:selected.device.name, original,
         connected:()=>Boolean(session), decode:driver.decodeBackup,
-        async getSession() {
-          if (!session) session = await driver.connect();
-          return session;
-        },
+        getSession:connectSelected,
         release:closeSession, setBusy(value) { busy = value; update(); },
       });
     }
@@ -231,9 +288,11 @@ async function start() {
     const statusRow = element('div', null, 'flash-status');
     statusRow.append(status, logButton);
     const detail = element('p', '', 'flash-detail build-meta');
+    const photoWarning = element('p', '', 'build-meta');
+    photoWarning.hidden = true;
     const backupLink = element('a','下载迁移前备份');
     backupLink.hidden = true;
-    install.append(versionTitle, meta, hint, statusRow, meter, detail, backupLink, controls);
+    install.append(versionTitle, meta, hint, statusRow, meter, detail, photoWarning, backupLink, controls);
     view.append(install, sectionTitle('版本历史', releases.length + ' 个版本'), list);
     for (const item of releases) {
       const label = element('label', null, 'release');
@@ -242,7 +301,10 @@ async function start() {
       radio.name = 'version';
       radio.checked = item === selected;
       radio.addEventListener('change', () => {
+        photoWarning.hidden = true;
+        clearRecoveryFile();
         selected = item;
+        if (session && supportsMigration) inspectTarget(item);
         nextAction = '';
         progress.hidden = true;
         feedback('');
@@ -265,9 +327,21 @@ async function start() {
     }
     function update() {
       const supported = driver?.isSupported();
+      const pending = migrationState === 'pending';
+      const uncertain = migrationState === 'uncertain';
+      const recovering = supportsMigration && session && (pending || uncertain || recoveryFile);
+      const incompatible = liteTarget === 'checking' || liteTarget === false;
+      const canChooseOriginal = supportsMigration && session && !incompatible && !nextAction;
       logButton.hidden = !log.started;
-      primary.disabled = busy || !supported;
-      primary.textContent = nextAction || (session ? '刷入' + selected.device.name + ' · ' + selected.build.commit.slice(0, 8) : '连接 USB');
+      primary.disabled = busy || !supported || Boolean(recovering && (incompatible || (uncertain && !recoveryFile)));
+      const flashLabel = '刷入' + selected.device.name + ' · ' + selected.build.commit.slice(0, 8);
+      primary.textContent = nextAction || (recovering ? '继续上次迁移' : session ? flashLabel : '连接 USB');
+      chooseOriginal.hidden = !canChooseOriginal;
+      chooseOriginal.disabled = busy;
+      clearOriginal.hidden = !canChooseOriginal || !recoveryFile;
+      clearOriginal.disabled = busy;
+      downloadOriginal.hidden = !session || migrationState === 'normal' || !backupLink.hidden || Boolean(nextAction);
+      downloadOriginal.disabled = busy;
       hint.hidden = busy || Boolean(nextAction);
       disconnect.hidden = !session || busy || Boolean(nextAction);
       manage.hidden = !supportsSave || Boolean(nextAction);
@@ -277,7 +351,15 @@ async function start() {
       selector.disabled = busy;
       versionTitle.textContent = selected.build.summary;
       meta.textContent = buildMeta(selected.build);
-      if (supported) {
+      if (recovering && liteTarget === false) {
+        hint.textContent = '请在版本历史中选择支持存档迁移的新版微雪 V2 Lite 固件。';
+      } else if (session && recoveryFile) {
+        hint.textContent = '已选择「'+recoveryFile.name+'」。继续后将校验原机备份并刷入所选新版 Lite 固件。';
+      } else if (session && pending) {
+        hint.textContent = '检测到上次迁移中断。请核对所选新版 Lite 固件，再使用原机备份继续。';
+      } else if (session && uncertain) {
+        hint.textContent = '无法确认设备上次的迁移进度。请选择这台设备的迁移前备份和新版 Lite 固件。';
+      } else if (supported) {
         hint.textContent = session ? '已连接 USB。请核对设备型号和所选版本，再开始刷入。'
           : '用 OTG 数据线连接手机与设备。安卓 USB 模式支持标准 CDC-ACM 串口。';
       } else if (driverFailed) {
@@ -308,6 +390,7 @@ async function start() {
     }
     async function run() {
       if (busy || !driver?.isSupported()) return;
+      photoWarning.hidden = true;
       if (nextAction === '完成') {
         nextAction = '';
         showStatus('');
@@ -326,18 +409,25 @@ async function start() {
           log.begin(selected.device.name, selected.build.commit);
           logButton.hidden = false;
           feedback('请选择要连接的 USB 设备。');
-          session = await driver.connect(log.append);
+          await connectSelected();
           nextAction = '';
-          feedback('连接成功，可以刷入所选版本。');
+          feedback(['pending','uncertain'].includes(migrationState) ? '已连接 USB，迁移待完成。' : '连接成功，可以刷入所选版本。');
         } else {
           if (!log.started) log.begin(selected.device.name, selected.build.commit);
           log.setTarget(selected.device.name, selected.build.commit);
           logButton.hidden = false;
           if (retryDownload) await session.checkConnection();
+          phase = 'preflight';
           nextAction = '';
           log.append('开始刷入 ' + selected.device.name + ' · ' + selected.build.commit.slice(0, 8));
           controls.hidden = hint.hidden = true;
           const result = await session.flash(new URL(selected.device.manifest, document.baseURI).href, event => {
+            if (event.stage === 'photo-warning') {
+              photoWarning.textContent = event.label;
+              photoWarning.hidden = false;
+              log.append(event.label);
+              return;
+            }
             clearInterval(waitTimer);
             phase = event.stage;
             label = event.label || event.file || '固件';
@@ -397,7 +487,7 @@ async function start() {
               log.append('写入校验通过，正在重启设备。');
               showStatus('正在重启设备');
             }
-          }, {project:current.project,device:current.device});
+          }, {project:current.project,device:current.device,...(recoveryFile ? {recoveryFile} : {})});
           try { await closeSession(); } catch (err) { log.append('关闭 USB 连接失败。'+err.message,{error:true}); }
           if (result.bootVerified === true) {
             feedback(result.migrated ? '刷入完成，设备已确认存档迁移成功' : '刷入完成，设备已确认存档可读');
@@ -423,7 +513,7 @@ async function start() {
         } else {
           try { await closeSession(); } catch (err) { log.append('关闭 USB 连接失败。'+err.message,{error:true}); }
           nextAction = '重新连接 USB';
-          if (phase === 'migration' || phase === 'backup-ready') {
+          if (['preflight','migration','backup-ready','device-verified','boot-check'].includes(phase)) {
             feedback('刷入已停止',true);
             detail.textContent = error.message;
           } else if (phase.startsWith('write') || phase === 'device-verify') {
@@ -431,7 +521,9 @@ async function start() {
               ? (/MD5 of file does not match/i.test(error.message) ? '校验不一致' : '设备端校验中断')
               : '写入中断';
             feedback(label+failure,true);
-            detail.textContent = '设备可能无法启动。请重新连接 USB，再完整刷入。';
+            detail.textContent = supportsMigration && liteTarget === true ?
+              '请重新连接 USB 检查迁移状态，按提示继续刷入所选新版 Lite 固件。' :
+              '设备可能无法启动。请重新连接 USB，再完整刷入。';
           } else if (phase === 'connect' && error.name === 'NotFoundError') {
             feedback('未选择设备。');
             nextAction = '选择 USB 设备';

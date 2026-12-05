@@ -10,7 +10,7 @@ function checksum(data) {
   return crc32(data, 0xffffffff);
 }
 
-function nvsFixture() {
+function nvsFixture({state, marker = true} = {}) {
   const page = Buffer.alloc(sector, 0xff);
   page.writeUInt32LE(0xfffffffe, 0);
   page.writeUInt32LE(0, 4);
@@ -36,7 +36,11 @@ function nvsFixture() {
     }
   }
   add(0, 1, 'stickmon', e => e[24] = 3);
-  add(3, 0x41, 'save_archive', () => {}, Buffer.from('SRA1'));
+  if (marker) add(3, 0x41, 'save_archive', () => {}, Buffer.from('SRA1'));
+  if (state) {
+    add(3, 0x41, 'state', () => {}, state);
+    return page;
+  }
   add(3, 0x42, 'state_a', () => {}, Buffer.from('chunk'));
   add(3, 0x48, 'state_a', e => { e.writeUInt32LE(5, 24); e.set([1, 0x80], 28); });
   return page;
@@ -60,6 +64,7 @@ test('读取旧版与分块 NVS 存档，并排除无效页和数据校验失败
 
 function photoFixture() {
   const volume = Buffer.alloc(9 * sector);
+  volume[0] = 0xeb;
   volume.writeUInt16LE(sector, 11);
   volume[13] = 1;
   volume.writeUInt16LE(1, 14);
@@ -148,4 +153,47 @@ test('旧版 NVS 页可读，未知格式的已写入页不能视为空存档', 
   assert.equal(nvsGameBlobs(raw).size, 2);
   setVersion(0xfd);
   assert.throws(() => nvsGameBlobs(raw));
+});
+
+test('按 NVS 标记选择存档来源，独立报告旧相册状态', async t => {
+  const { readFile } = require('node:fs/promises');
+  const { validatePlayerSource } = await import('../public/debug-builds/preflight.mjs');
+  const wasm = await readFile(require.resolve('../public/debug-builds/preflight.wasm'));
+  t.mock.method(globalThis, 'fetch', async () => new Response(wasm));
+  const state = await readFile(require.resolve('./fixtures/preflight/computer-expansion-raw12-wallpaper.bin'));
+  const nvs = Buffer.alloc(0x6000, 0xff);
+  const photos = Buffer.alloc(0xd0000, 0xff);
+  nvs.set(nvsFixture({state, marker:false}));
+  assert.equal((await validatePlayerSource(nvs, photos)).photoWarning, undefined);
+  photos[0] = 0;
+  assert.match((await validatePlayerSource(nvs, photos)).photoWarning, /旧相册/);
+
+  nvs.set(nvsFixture({state:Buffer.from('bad'), marker:false}));
+  await assert.rejects(validatePlayerSource(nvs, photos), /固件无法迁移/);
+  nvs.set(nvsFixture({state, marker:true}));
+  await assert.rejects(validatePlayerSource(nvs, photos), /磨损均衡/);
+  photos.fill(0xff);
+  await assert.rejects(validatePlayerSource(nvs, photos), /固件无法迁移/);
+});
+
+test('完整 NVS 没有可用页时停止', async () => {
+  const { nvsGameBlobs } = await extractor();
+  const page = nvsFixture();
+  const raw = Buffer.concat(Array.from({length:6}, () => page));
+  assert.throws(() => nvsGameBlobs(raw), /没有可用页/);
+});
+
+test('FAT 卷引导参数与簇范围按固件规则校验，忽略 WL 尾部填充', async () => {
+  const { fatArchives } = await extractor();
+  const raw = photoFixture();
+  raw[raw.length - sector - 1] ^= 1;
+  assert.equal(fatArchives(raw).size, 1);
+  // 测试卷轮转了两页，跳过空闲扇区后，逻辑引导扇区在物理第 8 页。
+  const boot = 8 * sector;
+  assert.equal(raw[boot], 0xeb);
+  for (const [offset, value] of [[0, 0], [17, 127], [19, 0], [19, 10]]) {
+    const damaged = Buffer.from(raw);
+    damaged[boot + offset] = value;
+    assert.throws(() => fatArchives(damaged), /FAT12/);
+  }
 });

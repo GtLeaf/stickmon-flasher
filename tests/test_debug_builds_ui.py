@@ -23,6 +23,7 @@ export async function connect(log = () => {}) {
   log('Stub running...');
   return {
     async checkConnection() { if (window.unplugged) throw Error('USB disconnected'); },
+    async migrationStatus() { return {state: window.migrationState || 'normal'}; },
     async capture(device, progress) {
       progress('读取 userdata', 50);
       return {device, createdAt:'2026-11-30T05:00:00Z', partitions:{userdata:'',nvs:''}};
@@ -31,9 +32,16 @@ export async function connect(log = () => {}) {
     async checkRestore() { if (window.mismatch) throw Error('分区布局不匹配'); },
     async restore() { window.restored = true; return {}; },
     async flash(url, onProgress, selection) {
+      window.flashSelection = {project: selection.project, device: selection.device,
+        hasFile: Object.hasOwn(selection, 'recoveryFile'), original: await selection.recoveryFile?.text()};
+      if (window.invalidOriginal) {
+        onProgress({stage: 'migration', label: '正在核对迁移前备份'});
+        throw Error('迁移原件与当前设备不符。');
+      }
       if (window.migrating) {
         if (!selection || selection.device !== '方屏') throw Error('设备选择未传入');
         onProgress({stage:'backup-ready',blob:new Blob(['backup'])});
+        onProgress({stage:'photo-warning',label:'旧相册未通过校验，请保留备份。'});
         onProgress({stage:'migration',label:'正在搬移照片',percent:43});
         await new Promise(resolve=>{window.finishMigration=resolve});
         return {bootVerified:false,bootFailure:'未收到设备的首次启动存档校验结果'};
@@ -90,6 +98,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
                                           is_mobile=True, has_touch=True)
         self.page.add_init_script('window.usbSupported = true')
         self.catalog_status = 200
+        self.old_targets = set()
         self.builds = [build('A3', '项目甲', ['方屏']), build('B2', '项目乙', ['方屏']),
                        build('A1', '项目甲', ['方屏', '圆屏'])]
         self.page.route(PAGE + '**', self.serve)
@@ -101,6 +110,9 @@ class DebugBuildsMobilePage(unittest.TestCase):
                           body=json.dumps({'schema': 1, 'builds': self.builds}))
         elif path == 'flash.mjs':
             route.fulfill(content_type='text/javascript', body=FAKE_DRIVER)
+        elif path.endswith('.json'):
+            manifest = {'schema': 1} if path in self.old_targets else {'schema': 2, 'saveMigration': 'v2-lite-1'}
+            route.fulfill(content_type='application/json', body=json.dumps(manifest))
         else:
             mime = {'': 'text/html', 'app.mjs': 'text/javascript', 'flash-log.mjs': 'text/javascript', 'firmware-download.mjs':'text/javascript', 'save-panel.mjs':'text/javascript', 'style.css': 'text/css'}
             route.fulfill(content_type=mime[path], path=FILES / (path or 'index.html'))
@@ -116,6 +128,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
         page.evaluate('window.finishMigration()')
         expect(page.locator('.feedback')).to_contain_text('存档待确认')
         expect(page.get_by_role('link', name='下载迁移前备份')).to_be_visible()
+        expect(page.get_by_text('旧相册未通过校验，请保留备份。', exact=True).first).to_be_visible()
 
     def test_nested_selector_history_and_saved_choice(self):
         page = self.page
@@ -350,6 +363,75 @@ class DebugBuildsMobilePage(unittest.TestCase):
             page.get_by_role('button',name='保存备份文件').click()
         self.assertIn('migration',saved.value.suggested_filename)
 
+    def test_pending_migration_download_original_then_resume(self):
+        self.builds = [build('Lite', 'stickmon', ['waveshare-v2'])]
+        page = self.page
+        page.goto(PAGE)
+        page.evaluate("window.migrationState = 'pending'")
+        page.get_by_role('button', name='连接 USB').click()
+        expect(page.get_by_role('status')).to_contain_text('迁移待完成')
+        page.get_by_role('button', name='下载迁移前备份').click()
+        with page.expect_download() as saved:
+            page.get_by_role('button', name='保存备份文件').click()
+        self.assertIn('migration', saved.value.suggested_filename)
+        page.get_by_role('button', name='完成', exact=True).click()
+        page.get_by_role('button', name='继续上次迁移').click()
+        expect(page.get_by_role('status')).to_contain_text('正在写入')
+        self.assertEqual(page.evaluate('window.flashSelection'), {
+            'device': 'waveshare-v2', 'project': 'stickmon', 'hasFile': False, 'original': None})
+        self.assertEqual(page.evaluate('window.connections'), 1)
+        page.evaluate('window.finishWrite()')
+        expect(page.get_by_role('status')).to_have_text('刷入完成')
+
+    def test_uncertain_migration_uses_file_and_only_compatible_target(self):
+        self.builds = [build('old', 'stickmon', ['waveshare-v2']), build('new', 'stickmon', ['waveshare-v2'])]
+        self.old_targets.add('old/waveshare-v2.json')
+        page = self.page
+        page.goto(PAGE)
+        page.evaluate("window.migrationState = 'uncertain'")
+        page.get_by_role('button', name='连接 USB').click()
+        expect(page.locator('.hint')).to_contain_text('版本历史')
+        resume = page.get_by_role('button', name='继续上次迁移')
+        choose = page.get_by_role('button', name='用迁移前备份继续')
+        expect(resume).to_be_disabled()
+        expect(choose).to_be_hidden()
+        page.get_by_role('radio', name='new').check()
+        expect(resume).to_be_disabled()
+        with page.expect_file_chooser() as chooser:
+            choose.click()
+        chooser.value.set_files({'name': 'original.stickmon-backup', 'mimeType': 'application/octet-stream', 'buffer': b'original'})
+        expect(page.locator('.hint')).to_contain_text('original.stickmon-backup')
+        self.assertIsNone(page.evaluate('window.flashSelection'))
+        resume.click()
+        expect(page.get_by_role('status')).to_contain_text('正在写入')
+        self.assertEqual(page.evaluate('window.flashSelection'), {
+            'device': 'waveshare-v2', 'project': 'stickmon', 'hasFile': True, 'original': 'original'})
+        self.assertIsNone(page.evaluate('window.restored'))
+        page.evaluate('window.finishWrite()')
+        expect(page.get_by_role('status')).to_have_text('刷入完成')
+
+    def test_backed_up_device_can_flash_normally_or_choose_original(self):
+        self.builds = [build('Lite', 'stickmon', ['waveshare-v2'])]
+        page = self.page
+        page.goto(PAGE)
+        page.evaluate("window.migrationState = 'backed-up'")
+        page.get_by_role('button', name='连接 USB').click()
+        ordinary = page.get_by_role('button', name='刷入waveshare-v2 · 12345678')
+        choose = page.get_by_role('button', name='用迁移前备份继续')
+        expect(ordinary).to_be_enabled()
+        for cancel in (True, False):
+            with page.expect_file_chooser() as chooser:
+                choose.click()
+            chooser.value.set_files({'name': 'wrong.stickmon-backup', 'mimeType': 'application/octet-stream', 'buffer': b'wrong'})
+            if cancel:
+                page.get_by_role('button', name='取消选择备份').click()
+                expect(ordinary).to_be_enabled()
+        page.evaluate('window.invalidOriginal = true')
+        page.get_by_role('button', name='继续上次迁移').click()
+        expect(page.locator('.flash-detail')).to_contain_text('迁移原件与当前设备不符')
+        expect(page.get_by_role('button', name='重新连接 USB')).to_be_visible()
+        self.assertIsNone(page.evaluate('window.restored'))
+
     def test_supported_devices_flash_directly(self):
         self.builds = [build('测试', 'stickmon', ['sdgoods','waveshare-v2'])]
         for device in ('sdgoods','waveshare-v2'):
@@ -357,6 +439,11 @@ class DebugBuildsMobilePage(unittest.TestCase):
                 page = self.page
                 page.goto(PAGE+'?g=stickmon&d='+device)
                 page.get_by_role('button',name='连接 USB').click()
+                picker = page.get_by_role('button', name='用迁移前备份继续')
+                if device == 'sdgoods':
+                    expect(picker).to_have_count(0)
+                else:
+                    expect(picker).to_be_visible()
                 page.get_by_role('button',name='刷入'+device+' · 12345678').click()
                 expect(page.get_by_role('status')).to_contain_text('正在写入')
                 expect(page.get_by_role('dialog')).to_have_count(0)

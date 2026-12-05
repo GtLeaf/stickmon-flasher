@@ -183,5 +183,6 @@ export function openSavePanel(options) {
   history.pushState({savePanel:token},'');
   addEventListener('popstate',onBack);
   panel.showModal();
-  menu();
+  if (options.original) capture(true);
+  else menu();
 }

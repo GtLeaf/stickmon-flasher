@@ -3,6 +3,7 @@ import * as shared from '../device-backup-core.js';
 import * as usb from '../usb-partition-table.js';
 import {recognizeLayout, decodeBackup} from './save-core.mjs';
 import {openMigrationJournal} from './migration-journal.mjs';
+import {hasRelocationEvidence} from './migration-state.mjs';
 import {isPhotoConfig} from './preflight-extract.mjs';
 
 const core = shared.default || globalThis.DeviceBackupCore;
@@ -74,7 +75,8 @@ async function decodeOriginal(file,chip,md5) {
   if (file.chip?.mac !== chip.mac) throw Error('待完成迁移的原件与当前设备不符。');
   if (file.format === 'stickmon-blank-install') {
     const {sha256,...body} = file;
-    if (body.version !== 1 || body.chip.family !== chip.family || body.chip.flashSize !== chip.flashSize ||
+    if (body.version !== 1 || !Number.isFinite(Date.parse(body.createdAt)) ||
+        body.chip.family !== chip.family || body.chip.flashSize !== chip.flashSize ||
         sha256 !== await checksum(body)) throw Error('空白板安装记录校验失败。');
     return {nvs:blank(NVS_SIZE),photos:blank(PHOTO_SIZE)};
   }
@@ -84,7 +86,7 @@ async function decodeOriginal(file,chip,md5) {
     throw Error('迁移原件不是旧版 Lite 布局。');
   }
   const part = label => decoded.data[decoded.areas.findIndex(area=>area.label === label)];
-  return {nvs:part('nvs'), photos:part('photos'), blob};
+  return {table:core.fromBase64(file.table,core.TABLE_SIZE),nvs:part('nvs'),photos:part('photos'),blob};
 }
 
 async function requireErased(io,regions,md5) {
@@ -108,8 +110,75 @@ function targetPrefix(table,target) {
   return i < target.length && (table[i] & target[i]) === target[i] && erased(table.subarray(i+1));
 }
 
+const phases = ['backed-up','copying-photos','photos-verified','initializing-game','game-initialized',
+  'writing-firmware','firmware-verified','writing-table','table-verified'];
+
+async function matches(io,address,data,md5) {
+  return await regionDigest(io,address,data.length,md5) === md5(data);
+}
+
+async function imagesMatch(io,images,md5) {
+  for (const {address,data} of images) {
+    if (!await matches(io,address,data,md5)) return false;
+  }
+  return true;
+}
+
+// 多次重试时，先前写好的资源可能被下一次断电再次局部擦除。每个受影响扇区只能
+// 留下镜像前缀、正在编程的一个字节及全 FF 的余部；整段仍需有已写好的资源作证。
+async function resourcePrefixMatches(io,prefix,earlierImages,md5) {
+  if (await matches(io,RESOURCE,prefix,md5)) return true;
+  if (!await imagesMatch(io,earlierImages,md5)) return false;
+  let evidence = false;
+  const chunkSize = 0x40000;
+  const empty = blank(chunkSize);
+  for (let pos = 0; pos < prefix.length; pos += chunkSize) {
+    const chunk = prefix.subarray(pos,pos+chunkSize);
+    const hash = await regionDigest(io,RESOURCE+pos,chunk.length,md5);
+    if (hash === md5(chunk)) {
+      evidence ||= !erased(chunk);
+      continue;
+    }
+    if (hash === md5(empty.subarray(0,chunk.length))) continue;
+    const bytes = await readVerified(io,RESOURCE+pos,chunk.length,md5);
+    for (let offset = 0; offset < bytes.length; offset += 4096) {
+      const sector = bytes.subarray(offset,offset+4096);
+      const target = chunk.subarray(offset,offset+4096);
+      if (core.equal(sector,target)) evidence ||= !erased(sector);
+      else if (!targetPrefix(sector,target)) return false;
+    }
+  }
+  return evidence;
+}
+
+// 即使新地址的副本正确，旧地址的变化也必须能用同一次资源写入解释。
+async function interruptedResource(io,image,photos,earlierImages,md5) {
+  const start = OLD_PHOTOS - RESOURCE;
+  if (!await resourcePrefixMatches(io,image.subarray(0,start),earlierImages,md5)) return false;
+  const tail = image.subarray(start,start+PHOTO_SIZE);
+  if (await matches(io,OLD_PHOTOS,tail,md5)) return true;
+  const actual = await readVerified(io,OLD_PHOTOS,PHOTO_SIZE,md5);
+  let end = actual.length;
+  while (end && actual[end-1] === photos[end-1]) end--;
+  let i = 0;
+  while (i < end && actual[i] === tail[i]) i++;
+  if (i === end) return true;
+  // 擦除总是按扇区进行。重试时，擦除前沿之后还可能有上次留下的完整资源字节。
+  let suffix = end;
+  while (suffix > i && actual[suffix-1] === tail[suffix-1]) suffix--;
+  const eraseEnd = Math.ceil(suffix / 4096) * 4096;
+  if (eraseEnd <= i || (actual[i] & tail[i]) !== tail[i]) return false;
+  return erased(actual.subarray(i+1,eraseEnd));
+}
+
+async function validatePlayer(original,validateSource) {
+  if (!original.blob) return;
+  if (typeof validateSource !== 'function') throw Error('缺少固件存档解码器，已停止迁移。');
+  await validateSource(original.nvs,original.photos);
+}
+
 export async function prepareFlash({io,device,project='stickmon',images,md5,report=()=>{},
-    journal=openMigrationJournal(),validateSource,onBackup=noop}) {
+    journal=openMigrationJournal(),validateSource,onBackup=noop,recoveryFile}) {
   const chip = await io.identity();
   const tableImage = images.find(image => image.address === TABLE);
   const target = recognizeLayout(tableImage?.data,md5);
@@ -117,6 +186,9 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   const isStickMon = project === 'stickmon' && [V2,'sdgoods'].includes(device);
   const v2Chip = chip.family === 'ESP32-S3' && chip.flashSize === 16 * MB;
   const genericPlan = {images,finish:noop,migrated:false};
+  if (recoveryFile !== undefined && (target !== 'new' || recoveryFile?.format !== core.FORMAT)) {
+    throw Error('请使用迁移前下载的原始备份，并选择新版微雪 V2 Lite。');
+  }
   if (isStickMon || expectedDevice) {
     if (project !== 'stickmon' || !expectedDevice || expectedDevice !== device || chip.family !== 'ESP32-S3' ||
         chip.flashSize !== (device === V2 ? 16 : 32) * MB) throw Error('设备型号、Flash 容量或目标布局不符。');
@@ -128,49 +200,59 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   if (v2Chip) core.checkIdentity(chip);
   const table = await readVerified(io,TABLE,core.TABLE_SIZE,md5);
   const current = recognizeLayout(table,md5);
-  const pending = v2Chip ? await journal.get(chip.mac) : undefined;
-  if (pending !== undefined && target !== 'new') throw Error('此设备有待完成的 Lite 迁移，请先重试新版 Lite。');
-  if (!expectedDevice && !current) return genericPlan;
-  if (!expectedDevice || (current && model(current) !== device)) throw Error('设备现有分区与所选固件不匹配。');
   const freshTable = erased(table);
+  let pending = v2Chip ? await journal.get(chip.mac) : undefined;
+  let phase = pending && await journal.phase(chip.mac);
+  // 只有持久记录还在首次写入之前，才可以释放这次采集，下次总是以实机当前存档为准。
+  if (phase === 'backed-up') {
+    await journal.finish(chip.mac,pending.sha256,'backed-up');
+    pending = phase = undefined;
+  }
+  if (pending && phase !== 'legacy' && !phases.includes(phase)) throw Error('本机迁移记录发生变化，请重新连接。');
+  if (pending && target !== 'new') throw Error('此设备有待完成的 Lite 迁移，请先重试新版 Lite。');
+  if (current === 'old' && !pending && !recoveryFile && await hasRelocationEvidence(io,md5)) {
+    throw Error('发现未完成的分区迁移，请回到原浏览器，或选择原机迁移前备份后继续刷新版 Lite。');
+  }
+  if (!expectedDevice && !current) {
+    if (v2Chip) {
+      if (freshTable) await requireErased(io,playerRegions(V2),md5);
+      else usbTable.parse(table,16,TABLE,md5);
+    }
+    return genericPlan;
+  }
+  if (!expectedDevice || (current && model(current) !== device)) throw Error('设备现有分区与所选固件不匹配。');
   if (current && current !== target && !(current === 'old' && target === 'new')) {
     throw Error('固件布局会覆盖或丢失当前存档，已停止刷入。');
   }
-  if (current === 'old' && !pending) {
-    // 换浏览器后本机没有迁移指针，但新地址的 WL 配置仍可识别唯一幸存的相册。
-    const config = await readVerified(io,PHOTOS+PHOTO_SIZE-0x1000,0x1000,md5);
-    if (isPhotoConfig(config,PHOTO_SIZE) &&
-        await regionDigest(io,PHOTOS,PHOTO_SIZE,md5) !== await regionDigest(io,OLD_PHOTOS,PHOTO_SIZE,md5)) {
-      throw Error('检测到已搬移的相册，请回到原浏览器继续迁移，以保留照片与存档。');
-    }
-  }
-  if (!current && !freshTable) {
-    if (!pending) throw Error('设备分区未知，需要原机的已验证迁移备份。');
-    // 仅恢复断电写坏的表。其他可解析的分区表仍然属于不支持的布局。
-    let parsed;
-    try { parsed = usbTable.parse(table,16,TABLE,md5); } catch { /* 损坏的表将继续核对相册和 NVS */ }
-    if (parsed && !targetPrefix(table,tableImage.data)) throw Error('此设备已有其他分区布局，不能使用待完成备份。');
+  if (!current && !freshTable && (!(pending || recoveryFile) || !targetPrefix(table,tableImage.data))) {
+    throw Error('设备分区表不符合目标写入前缀，需要核对原机迁移状态。');
   }
   if (target !== 'new') {
     if (!current) {
       await requireErased(io,playerRegions(device),md5);
-      // 玩家区已核对为空时可先安装分区表。资源写入半途断电后以已知布局续刷。
       const plan = writePlan(images,false);
       plan.images.unshift(tableImage);
       return plan;
     }
     return writePlan(images,false);
   }
+
+  // 即使本机有记录，也先独立校验用户选择的文件，不能只比较其中自报的摘要。
+  const imported = recoveryFile && await decodeOriginal(recoveryFile,chip,md5);
+  if (imported) {
+    await validatePlayer(imported,validateSource);
+    if (pending && pending.sha256 !== recoveryFile.sha256) throw Error('所选文件与本机待完成迁移原件不一致。');
+  }
   if (current === 'new') {
+    if (imported && !pending) throw Error('设备已使用新版分区表，请移除迁移原件，直接更新以保留当前存档。');
     const plan = writePlan(images,false);
     if (pending) {
-      // 首次启动可能已更新三个存档区。新表已提交后只归档原件，再次刷入保留当前数据。
-      const original = await decodeOriginal(pending,chip,md5);
+      const original = imported || await decodeOriginal(pending,chip,md5);
       if (original.blob) await onBackup(original.blob);
       plan.originalBackup = original.blob;
       plan.finish = () => journal.finish(chip.mac,pending.sha256);
     }
-    return plan;
+    return plan; // 新表提交后玩家可能已开机游玩，三个玩家区都必须原样保留。
   }
 
   const stage = label => {
@@ -178,60 +260,133 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
     return percent => report(label,Math.floor(percent));
   };
   const nvs = await readVerified(io,NVS,NVS_SIZE,md5,stage('校验原机 NVS'));
-  let file = pending;
-  if (file === undefined) {
+  let file = pending || recoveryFile;
+  const collected = !file;
+  if (collected) {
     if (current === 'old') {
       const photos = await readVerified(io,OLD_PHOTOS,PHOTO_SIZE,md5,stage('备份旧相册'));
       file = await makeBackup(chip,table,nvs,photos);
     } else {
-      if (!erased(nvs)) throw Error('分区表为空但原机 NVS 有数据。');
       await requireErased(io,playerRegions(device),md5);
       const body = {format:'stickmon-blank-install',version:1,chip,createdAt:new Date().toISOString()};
       file = {...body,sha256:await checksum(body)};
     }
+  }
+  async function persist(initialPhase) {
     stage('保存本机迁移备份');
-    await journal.create(chip.mac,file);
+    await journal.create(chip.mac,file,initialPhase);
     const stored = await journal.get(chip.mac);
     if (!stored || stored.sha256 !== file.sha256) throw Error('迁移备份回读失败。');
-    file = stored;
-    if (current === 'old') {
-      const {sha256,...body} = file;
-      if (await checksum(body) !== sha256) throw Error('迁移原件持久化校验失败。');
-      await onBackup(new Blob([JSON.stringify(file)],{type:'application/octet-stream'}));
-    }
+    const {sha256,...body} = stored;
+    if (sha256 !== await checksum(body)) throw Error('迁移原件持久化校验失败。');
+    phase = initialPhase;
+    return stored;
+  }
+  if (collected) {
+    file = await persist('backed-up');
+    // 只要读回的原始字节校验正确，即便后面的 NVS / 存档解码失败，也可供玩家下载。
+    if (file.format === core.FORMAT) await onBackup(new Blob([JSON.stringify(file)],{type:'application/octet-stream'}));
   }
   let original;
   try {
-    original = await decodeOriginal(file,chip,md5);
-    if (pending && original.blob) await onBackup(original.blob);
-    if (!core.equal(nvs,original.nvs)) throw Error('原机 NVS 与待完成备份不符。');
-    if (original.blob) {
-      if (typeof validateSource !== 'function') throw Error('缺少固件存档解码器，已停止迁移。');
-      await validateSource(original.nvs,original.photos);
-    }
+    original = imported || await decodeOriginal(file,chip,md5);
+    if (!collected && original.blob) await onBackup(original.blob);
+    if (!imported) await validatePlayer(original,validateSource);
   } catch (error) {
-    // 仅归档本次刚采集、未开始写入的原件。断电留下的迁移必须保留待完成标记。
-    if (!pending && current === 'old') await journal.finish(chip.mac,file.sha256);
+    if (collected) await journal.finish(chip.mac,file.sha256,'backed-up');
     throw error;
   }
-  const photoHash = md5(original.photos);
-  const relocated = await regionDigest(io,PHOTOS,PHOTO_SIZE,md5) === photoHash;
-  if (pending) {
-    const oldMatches = await regionDigest(io,OLD_PHOTOS,PHOTO_SIZE,md5) === photoHash;
-    if ((!relocated && !oldMatches) || (current !== 'old' && !relocated) ||
-        (!original.blob && current === 'old')) throw Error('现有相册与待完成迁移记录不符，原件已保留。');
+  if (!core.equal(nvs,original.nvs) || (current === 'old' && (!original.table || !core.equal(table,original.table)))) {
+    throw Error('原机 NVS 或分区表与迁移备份不符。');
+  }
+  const reached = name => phases.indexOf(phase) >= phases.indexOf(name);
+  const resource = images.find(image=>image.address === RESOURCE);
+  const firmware = images.filter(image=>image.address !== TABLE);
+  const relocated = await matches(io,PHOTOS,original.photos,md5);
+  const gameBlank = blank(GAME_SIZE);
+  const gameReady = await matches(io,GAME,gameBlank,md5);
+  let resumeAt = 'copying-photos';
+  let firmwareReady = false;
+  if (!collected) {
+    const oldMatches = await matches(io,OLD_PHOTOS,original.photos,md5);
+    const mayHaveWrittenFirmware = imported && !pending || phase === 'legacy' || reached('writing-firmware');
+    if (!oldMatches && (!mayHaveWrittenFirmware || !relocated || !gameReady ||
+        (reached('firmware-verified') && !await matches(io,OLD_PHOTOS,resource.data.subarray(OLD_PHOTOS-RESOURCE),md5)) ||
+        !await interruptedResource(io,resource.data,original.photos,firmware.filter(image=>image !== resource),md5))) {
+      throw Error('旧相册与备份或已选资源镜像不符，已停止写入并保留现场。');
+    }
+    if ((!relocated && (reached('photos-verified') || !oldMatches)) || (!gameReady && reached('game-initialized'))) {
+      throw Error('已校验的相册或 gamesave 发生变化，已停止写入并保留现场。');
+    }
+    if (!original.blob && (!relocated || !gameReady)) throw Error('空板安装记录与当前玩家区不符。');
+    if (!relocated && (!pending || phase === 'legacy')) {
+      const lastSector = await readVerified(io,PHOTOS+PHOTO_SIZE-4096,4096,md5);
+      // gamesave 的首次擦除一定在相册完整回读之后。即使相册没有可识别的 WL
+      // 头，此时新地址与原件不一致，也不能按“照片还未搬完”重写它。
+      if (gameReady || erased(await readVerified(io,GAME,4096,md5)) || isPhotoConfig(lastSector,PHOTO_SIZE)) {
+        throw Error('新相册与原件不符，无法确认搬移进度，已保留设备原状。');
+      }
+    }
+    if (!oldMatches) resumeAt = 'writing-firmware';
+    // 从有旧表的设备采集的原件，必须在所有镜像完整写入后才可能出现空表或残表。
+    if (!current && (original.table || !freshTable || reached('writing-table'))) {
+      if (!relocated || !gameReady || !mayHaveWrittenFirmware ||
+          (pending && phase !== 'legacy' && !reached('writing-table'))) {
+        throw Error('设备状态与分区表提交阶段不符。');
+      }
+      firmwareReady = await imagesMatch(io,firmware,md5);
+      if (!firmwareReady) throw Error('设备固件与分区表提交前的镜像不符。');
+      resumeAt = 'writing-table';
+    } else if (reached('firmware-verified')) {
+      // 提交表前退出时，先确认所有已刷镜像，避免不必要地再次擦除已覆盖的旧相册。
+      firmwareReady = await imagesMatch(io,firmware,md5);
+    }
+    if (!pending) await persist(resumeAt);
+    if (phase === 'legacy') {
+      // 旧记录没有阶段；先记下物理证据揭示的最高阶段，再进行下一次写入。
+      await journal.mark(chip.mac,file.sha256,resumeAt);
+      phase = resumeAt;
+    }
+  }
+
+  async function advance(next) {
+    if (reached(next)) return;
+    await journal.mark(chip.mac,file.sha256,next);
+    phase = next;
   }
   async function writeChecked(at,data,label) {
     await io.write(at,data,stage(label));
-    if (await regionDigest(io,at,data.length,md5) !== md5(data)) throw Error(label+'后设备摘要不符。');
+    if (!await matches(io,at,data,md5)) throw Error(label+'后设备摘要不符。');
   }
-  if (!relocated) await writeChecked(PHOTOS,original.photos,'搬移并验证相册');
-  await writeChecked(GAME,blank(GAME_SIZE),'初始化新 gamesave');
-  const plan = writePlan(images,true,true);
+  if (!relocated) {
+    await advance('copying-photos');
+    await writeChecked(PHOTOS,original.photos,'搬移并验证相册');
+  }
+  // 已存在相同副本时，第一次真实写入之前仍保持 backed-up，可安全重新采集。
+  if (phase !== 'backed-up') await advance('photos-verified');
+  if (!gameReady) {
+    await advance('initializing-game');
+    await writeChecked(GAME,gameBlank,'初始化新 gamesave');
+  }
+  if (phase !== 'backed-up') await advance('game-initialized');
+  const plan = writePlan(images,true,Boolean(original.blob));
+  if (firmwareReady) plan.images = [tableImage];
   plan.originalBackup = original.blob;
+  plan.beforeImage = async image => {
+    if (image.address !== TABLE && reached('firmware-verified')) {
+      // 旧表仍在，但某些镜像需要重写。下一次断电可能再次留下不完整资源。
+      await journal.mark(chip.mac,file.sha256,'writing-firmware');
+      phase = 'writing-firmware';
+    } else await advance(image.address === TABLE ? 'writing-table' : 'writing-firmware');
+  };
+  plan.afterImage = async image => {
+    if (image.address === TABLE) await advance('table-verified');
+    if (image.address === RESOURCE) await advance('firmware-verified');
+  };
   plan.finish = async () => {
     const committed = await readVerified(io,TABLE,core.TABLE_SIZE,md5);
-    if (recognizeLayout(committed,md5) !== 'new') throw Error('新分区表未提交，已保留迁移记录。');
+    if (!core.equal(committed.subarray(0,tableImage.data.length),tableImage.data) ||
+        recognizeLayout(committed,md5) !== 'new') throw Error('新分区表未提交，已保留迁移记录。');
     await journal.finish(chip.mac,file.sha256);
   };
   return plan;

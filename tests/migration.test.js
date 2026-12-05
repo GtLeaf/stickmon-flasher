@@ -37,8 +37,15 @@ function fixture(source='old', target='new') {
   };
   const journal = {
     async get(){return structuredClone(this.pending);},
-    async create(mac,file){assert.equal(mac,MAC);assert.equal(this.pending,undefined);this.pending=structuredClone(file);},
-    async finish(mac,sha){assert.equal(mac,MAC);assert.equal(sha,this.pending.sha256);this.archive=this.pending;delete this.pending;},
+    async phase(){return this.step;},
+    async create(mac,file,phase='backed-up'){
+      assert.equal(mac,MAC);assert.equal(this.pending,undefined);this.pending=structuredClone(file);this.step=phase;
+    },
+    async mark(mac,sha,phase){assert.equal(mac,MAC);assert.equal(sha,this.pending.sha256);this.step=phase;},
+    async finish(mac,sha,phase){
+      assert.equal(mac,MAC);assert.equal(sha,this.pending.sha256);if(phase)assert.equal(phase,this.step);
+      this.archive=this.pending;delete this.pending;delete this.step;
+    },
   };
   const images = [
     [0,Uint8Array.of(1)], [TABLE,layout(target).subarray(0,0xc00)], [0xf000,Uint8Array.of(2)],
@@ -46,7 +53,16 @@ function fixture(source='old', target='new') {
   ].map(([address,data])=>({address,data,file:address.toString(16)+'.bin',label:'镜像'}));
   const args = {device:'waveshare-v2',io,journal,images,md5,validateSource:async()=>{}};
   async function prepare() {const {prepareFlash}=await import('../public/debug-builds/migration.mjs');return prepareFlash(args);}
-  async function install(){const plan=await prepare();for(const img of plan.images) await io.write(img.address,img.data);await plan.finish();return plan;}
+  async function install(){
+    const plan=await prepare();
+    for(const img of plan.images){
+      await plan.beforeImage?.(img);
+      await io.write(img.address,img.data);
+      await plan.afterImage?.(img);
+    }
+    await plan.finish();
+    return plan;
+  }
   return {flash,io,writes,journal,args,prepare,install};
 }
 test('先回读持久备份、验证照片副本、清空新 gamesave，再写资源，最后提交分区表',async()=>{
@@ -109,7 +125,7 @@ test('资源覆盖旧相册和分区表部分写入后均可从同一份备份�
   for(const torn of [false,true]) {
     const f=fixture(), write=f.io.write;
     f.io.write=async(at,data)=>{
-      if(at===TABLE){if(torn) f.flash.fill(0,TABLE,TABLE+32);throw Error('断电');}
+      if(at===TABLE){if(torn){f.flash.fill(255,TABLE,TABLE+0x1000);f.flash.set(data.subarray(0,47),TABLE);}throw Error('断电');}
       await write(at,data);
     };
     await assert.rejects(f.install,/断电/);
@@ -221,8 +237,8 @@ test('更换浏览器丢失迁移指针时，拒绝覆盖仅剩的已搬迁相�
     await assert.rejects(f.install,/原浏览器/);
     assert.deepEqual(f.writes,[]);
     f.flash.copyWithin(OLD,PHOTOS,RESOURCE);
-    await f.install();
-    assert.ok(f.writes.length>0);
+    await assert.rejects(f.install,/原浏览器/);
+    assert.deepEqual(f.writes,[]);
   }
 });
 test('新采集的原件可在存档预检失败前下载，解除待迁移标记但保留归档',async()=>{
@@ -240,4 +256,153 @@ test('断电重试后预检失败，已进行过写入的迁移标记和原始�
   f.args.validateSource=()=>{throw Error('不兼容存档');};
   await assert.rejects(f.install,/不兼容存档/);
   assert.equal(f.journal.pending.sha256,original);assert.deepEqual(f.writes,[]);
+});
+
+test('备份写盘后尚未开始擦写时断开，下次采集原机最新 NVS 和照片',async()=>{
+  const f=fixture();
+  f.args.onBackup=()=>{throw Error('断开');};
+  await assert.rejects(f.install,/断开/);
+  const first=f.journal.pending;
+  assert.equal(f.journal.step,'backed-up');
+  f.flash[NVS+128]=49; f.flash[OLD+17]=225;
+  delete f.args.onBackup;
+  await f.install();
+  assert.notEqual(f.journal.archive.sha256,first.sha256);
+  assert.equal(f.flash[PHOTOS+17],225);
+  assert.equal(f.flash[NVS+128],49);
+});
+
+test('回读校验后的每个擦写阶段持久记录先于真实写入',async()=>{
+  const f=fixture(), phases=[];
+  const write=f.io.write;
+  f.io.write=async(at,data)=>{phases.push(f.journal.step);await write(at,data);};
+  await f.install();
+  assert.deepEqual(phases,['copying-photos','initializing-game','writing-firmware','writing-firmware',
+    'writing-firmware','writing-firmware','writing-table']);
+});
+
+test('相册副本已经验证时，旧相册或原分区表发生变化都要保留现场',async()=>{
+  for(const change of [f=>{f.flash[OLD+77]^=1;},f=>{f.flash[TABLE+0xe00]=10;}]) {
+    const f=fixture();
+    await f.prepare();
+    change(f);
+    f.writes.length=0;
+    await assert.rejects(f.install);
+    assert.deepEqual(f.writes,[]);assert.ok(f.journal.pending);
+  }
+});
+
+async function cutWithBackup(at,partial) {
+  const f=fixture(),write=f.io.write;
+  f.io.write=async(address,data)=>{
+    if(address===at){partial?.(f,data);throw Error('断开');}
+    await write(address,data);
+  };
+  await assert.rejects(f.install,/断开/);
+  f.args.recoveryFile=f.journal.pending;
+  delete f.journal.pending;delete f.journal.step;
+  f.writes.length=0;f.io.write=write;
+  return f;
+}
+
+test('换浏览器后用同机备份续接照片、gamesave、资源和末次分区表写入',async()=>{
+  for(const [at,partial] of [
+    [PHOTOS,(f,data)=>f.flash.set(data.subarray(0,5555),PHOTOS)],
+    [SAVE,(f,data)=>f.flash.set(data.subarray(0,4096),SAVE)],
+    [RESOURCE,(f,data)=>{
+      f.flash.set(data.subarray(0,OLD-RESOURCE+5000),RESOURCE);
+      f.flash.fill(255,OLD+5000,OLD+8192);
+    }],
+    [TABLE,(f,data)=>{f.flash.fill(255,TABLE,TABLE+4096);f.flash.set(data.subarray(0,66),TABLE);}],
+    [TABLE,f=>f.flash.fill(255,TABLE,TABLE+4096)],
+  ]) {
+    const f=await cutWithBackup(at,partial);
+    const sha=f.args.recoveryFile.sha256;
+    assert.equal((await f.install()).migrated,true);
+    assert.equal(f.flash[PHOTOS],19);assert.equal(f.flash[SAVE],255);
+    assert.deepEqual(f.flash.slice(NVS,NVS+0x6000),nvs());
+    assert.equal(f.journal.archive.sha256,sha);
+    if(at===TABLE) assert.deepEqual(f.writes,[TABLE]);
+  }
+});
+
+test('导入原件前核对设备、摘要、原始 NVS、两份照片和写入前缀',async()=>{
+  for(const corrupt of [
+    f=>{f.args.recoveryFile.sha256='0'.repeat(64);},
+    f=>{f.io.identity=async()=>({family:'ESP32-S3',mac:'02:11:22:33:44:51',flashSize:0x1000000});},
+    f=>{f.flash[NVS+128]^=1;},
+    f=>{f.flash[OLD+17]^=1;},
+    f=>{f.flash[PHOTOS+17]^=1;},
+    f=>{f.flash.set(layout('unknown'),TABLE);},
+    f=>{f.flash.fill(255,TABLE,TABLE+4096);f.flash[TABLE]=0;},
+    f=>{f.flash.fill(255,TABLE,TABLE+4096);f.flash[0x20000]^=1;},
+  ]) {
+    const f=await cutWithBackup(TABLE);
+    corrupt(f);
+    await assert.rejects(f.install);assert.deepEqual(f.writes,[]);assert.equal(f.journal.pending,undefined);
+  }
+});
+
+test('旧资源仅部分写入时排除更新过的照片字节，保留原机和独立备份',async()=>{
+  const f=await cutWithBackup(RESOURCE,(device,data)=>{
+    device.flash.set(data.subarray(0,OLD-RESOURCE+36),RESOURCE);
+    device.flash[OLD+100]=28;
+  });
+  await assert.rejects(f.install,/旧相册/);assert.deepEqual(f.writes,[]);assert.equal(f.journal.pending,undefined);
+});
+
+test('v25 的旧式指针以实际介质恢复，已经搬迁的相册不能掩盖新写入的照片',async()=>{
+  for(const changed of [true,false]){
+    const f=await cutWithBackup(TABLE);
+    f.journal.step='legacy';f.journal.pending=f.args.recoveryFile;delete f.args.recoveryFile;
+    if(changed){
+      f.flash[OLD+100]=28;
+      await assert.rejects(f.install,/旧相册/);assert.deepEqual(f.writes,[]);
+    } else {
+      await f.install();assert.equal(f.flash[PHOTOS+100],19);assert.ok(f.journal.archive);
+    }
+  }
+});
+
+test('NVS 损坏时可下载准确的原始区字节，再释放未写入的标记',async()=>{
+  const f=fixture();f.flash[NVS]=1;
+  let original;
+  f.args.onBackup=async blob=>{original=JSON.parse(await blob.text());};
+  await assert.rejects(f.install,/存档分区/);
+  assert.equal(Buffer.from(original.partitions.nvs,'base64')[0],1);
+  assert.equal(f.journal.pending,undefined);assert.deepEqual(f.journal.archive,original);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('新版设备没有待迁移记录时要求走普通更新，禁止用历史原件重建现场',async()=>{
+  const f=await cutWithBackup(TABLE);
+  f.flash.set(layout('new'),TABLE);
+  f.flash[PHOTOS]=193;f.flash[SAVE]=90;
+  await assert.rejects(f.install,/直接更新/);
+  assert.deepEqual(f.writes,[]);assert.equal(f.journal.pending,undefined);
+  assert.equal(f.flash[PHOTOS],193);assert.equal(f.flash[SAVE],90);
+});
+
+test('重复刷资源时更早的扇区再次断电，须用完整固件和逐扇区证据核实两次擦写',async()=>{
+  for(const extraChange of [false,true]){
+    const f=await cutWithBackup(RESOURCE,(device,data)=>{
+      device.flash.set(data.subarray(0,OLD-RESOURCE+16384+83),RESOURCE);
+      device.flash.fill(255,OLD+16384+83,OLD+20480);
+    });
+    f.flash.fill(255,RESOURCE+1821,RESOURCE+4096);
+    if(extraChange){
+      f.flash[RESOURCE+10000]=28;
+      await assert.rejects(f.install,/旧相册/);assert.deepEqual(f.writes,[]);assert.equal(f.journal.pending,undefined);
+    } else {
+      await f.install();assert.equal(f.flash[PHOTOS],19);assert.ok(f.journal.archive);
+    }
+  }
+});
+
+test('外部原件与旧地址相同但新相册已变化，没有 WL 标记也不能覆盖',async()=>{
+  const f=await cutWithBackup(RESOURCE);
+  f.flash[PHOTOS+318]^=1;
+  await assert.rejects(f.install,/新相册/);
+  assert.equal(f.journal.pending,undefined);
+  assert.deepEqual(f.writes,[]);
 });

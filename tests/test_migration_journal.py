@@ -69,7 +69,25 @@ class MigrationJournalTest(unittest.TestCase):
             first, second = backup(MAC, 1), backup(MAC, 2)
             context, page = open_page()
             try:
-                page.evaluate('b => j.create(mac,b)', first)
+                # 从 v25 的真实 v2 数据库打开（没有阶段信息），保留原件与指针。
+                page.evaluate("""b => new Promise((resolve,reject) => {
+                  const open = indexedDB.open('stickmon-usb-migrations',2);
+                  open.onupgradeneeded = () => {
+                    const originals = open.result.createObjectStore('originals');
+                    originals.createIndex('deviceDate',['chip.mac','format','createdAt','sha256']);
+                    open.result.createObjectStore('pending');
+                  };
+                  open.onerror = () => reject(open.error);
+                  open.onsuccess = () => {
+                    const db = open.result, tx = db.transaction(['originals','pending'],'readwrite');
+                    tx.objectStore('originals').add(b,b.sha256);
+                    tx.objectStore('pending').add(b.sha256,b.chip.mac);
+                    tx.oncomplete = () => { db.close(); resolve(); };
+                    tx.onabort = () => reject(tx.error);
+                  };
+                })""", first)
+                self.assertEqual(page.evaluate('j.phase(mac)'), 'legacy')
+                page.evaluate("sha => j.mark(mac,sha,'writing-firmware')", first['sha256'])
                 result = page.evaluate("b => j.create(mac,b).then(()=>true,()=>false)", second)
                 self.assertFalse(result)
             finally:
@@ -78,6 +96,8 @@ class MigrationJournalTest(unittest.TestCase):
             try:
                 self.assertEqual(page.evaluate('async () => (await j.get(mac)).sha256'), first['sha256'])
                 self.assertEqual(page.evaluate('latest()'), first['sha256'])
+                self.assertEqual(page.evaluate('j.phase(mac)'), 'writing-firmware')
+                self.assertFalse(page.evaluate("sha => j.finish(mac,sha,'backed-up').then(()=>true,()=>false)", first['sha256']))
                 self.assertFalse(page.evaluate("() => j.finish(mac,'wrong').then(()=>true,()=>false)"))
                 page.evaluate('sha => j.finish(mac,sha)', first['sha256'])
                 self.assertIsNone(page.evaluate('j.get(mac)'))
@@ -85,6 +105,12 @@ class MigrationJournalTest(unittest.TestCase):
                 # 上一并发创建的原件随着失败的指针创建一起回滚，所以第二次可以成功。
                 page.evaluate('b => j.create(mac,b)', second)
                 page.evaluate('sha => j.finish(mac,sha)', second['sha256'])
+                # 换浏览器导入，或同一份原件重新成为待处理指针时，复用已有记录。
+                page.evaluate("b => j.create(mac,b,'copying-photos')", first)
+                self.assertEqual(page.evaluate('async () => (await j.latest(mac,(await j.get(mac)).sha256)).sha256'), first['sha256'])
+                self.assertEqual(page.evaluate('latest()'), second['sha256'])
+                page.evaluate("sha => j.finish(mac,sha,'copying-photos')", first['sha256'])
+                self.assertIsNone(page.evaluate('j.phase(mac)'))
                 for other in [backup(MAC[:-1] + '1', 9), {**backup(MAC, 8), 'sha256': '0' * 64},
                               {**backup(MAC, 7), 'format': 'stickmon-blank-install'}]:
                     page.evaluate('async b => { await j.create(b.chip.mac,b); await j.finish(b.chip.mac,b.sha256); }', other)
