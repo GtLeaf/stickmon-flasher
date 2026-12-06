@@ -2,11 +2,11 @@
 import { nvsGameBlobs, fatArchives, PhotoVolumeError } from './preflight-extract.mjs';
 import { validateRecords } from './preflight-firmware.mjs';
 
-export async function validatePlayerSource(nvs, photos, maxSchema = 12, saveVersion = 13) {
+export async function validatePlayerSource(nvs, photos, maxSchema = 12, saveVersion = 13, namespace = 'stickmon') {
   if (nvs?.byteLength !== 0x6000 || photos?.byteLength !== 0xd0000) {
-    throw Error('NVS 或照片分区长度与微雪 V2 旧布局不符。');
+    throw Error('NVS 或照片分区长度与迁移布局不符。');
   }
-  const blobs = nvsGameBlobs(nvs);
+  const blobs = nvsGameBlobs(nvs, namespace);
   const usesArchive = blobs.has('save_archive');
   let archives = new Map();
   let photoWarning;

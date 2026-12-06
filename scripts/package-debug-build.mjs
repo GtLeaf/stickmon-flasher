@@ -67,15 +67,17 @@ async function waveshare(dir) {
 
 async function sdgoods(dir) {
   const [release, bundle] = await Promise.all([json(dir, 'release.json'), json(dir, 'bundle.json')]);
-  const bankSizes = new Map([['sdgoods-16m-single-v1', 0x900000], ['sdgoods-32m-single-v1', 0x1800000]]);
+  const bankSizes = new Map([['sdgoods-16m-single-v1', 0x900000], ['sdgoods-32m-single-v1', 0x1800000], ['sdgoods-32m-lite-v1', 0x18e0000]]);
   if (bundle.format !== 1 || release.target !== 'sdgoods' || release.content_abi !== 1 ||
       bankSizes.get(release.layout_id) !== release.resource_size || !bankSizes.has(release.layout_id)) {
     throw Error('SDGOODS release.json 或 bundle.json 与支持的布局不符');
   }
   const plan = [
     ['bootloader.bin', ['@bootloader']], ['partition-table.bin', ['@partitions']], ['otadata.bin', ['otadata']],
-    ['app.bin', ['ota_0', 'ota_1']], ['resources.bin', ['resources']], ['resmeta.bin', ['resmeta']],
+    ['app.bin', ['ota_0', 'ota_1']], ['resources.bin', ['resources']],
   ];
+  const aligned = release.layout_id === 'sdgoods-32m-lite-v1';
+  if (!aligned) plan.push(['resmeta.bin',['resmeta']]);
   const sidecars = ['release.json', 'envelope.json'];
   const expected = [...plan.map(([name]) => name), ...sidecars];
   if (Object.keys(bundle.files || {}).length !== expected.length ||
@@ -88,6 +90,7 @@ async function sdgoods(dir) {
     if (release[field] !== bundle.files[file]) throw Error(`SDGOODS release.json 的 ${field} 不符`);
   }
   return { flashMB: 32, project: 'stickmon_sdgoods', bootloaderOffset: 0, partitionsOffset: 0x8000, plan,
+    migration: aligned ? {schema:2,saveMigration:'sdgoods-lite-1',saveSchema:release.save_schema,saveVersion:release.save_version} : {},
     hashes: bundle.files, sizes: { 'app.bin': release.app_size, 'resources.bin': release.resource_size,
       'otadata.bin': 0x2000, 'resmeta.bin': 0x10000 } };
 }
@@ -98,7 +101,7 @@ export async function packageBuild(target, source, destination) {
   const dir = path.resolve(source);
   const spec = await (target === 'sdgoods' ? sdgoods(dir) : waveshare(dir));
   const { flashMB, bootloaderOffset, partitionsOffset } = spec;
-  const manifest = { schema: 1, flashMB, bootloaderOffset, partitionsOffset, files: [] };
+  const manifest = { schema: 1, flashMB, bootloaderOffset, partitionsOffset, files: [], ...spec.migration };
   const images = new Map();
   let table;
   for (const [relative, targets] of spec.plan) {

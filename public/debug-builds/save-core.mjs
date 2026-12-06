@@ -11,18 +11,25 @@ const common = [
   ['ota_1',0,0x11,0x320000,0x300000],
 ];
 const coredump16 = ['coredump',1,3,0xff0000,0x10000];
+// 已发布的布局需要永久保留，以便旧备份和中断迁移继续按原布局核对。
+const aligned = [
+  ...common, ['gamesave',1,2,0x620000,0x20000], ['photos',1,0x81,0x640000,0xd0000],
+  ['resources',1,0x82,0x710000,0x8e0000], coredump16,
+];
+const resourcesAt = aligned.find(([label]) => label === 'resources')[3];
+const aligned32 = aligned.map(([label,type,subtype,address,size]) => [
+  label,type,subtype,address > resourcesAt ? address+16*MB : address,label === 'resources' ? size+16*MB : size,
+]);
 const layouts = {
   old:[...common,
     ['resources',1,0x82,0x620000,0x900000],
     ['photos',1,0x81,0xf20000,0xd0000], coredump16],
-  new:[...common,
-    ['gamesave',1,2,0x620000,0x20000],
-    ['photos',1,0x81,0x640000,0xd0000],
-    ['resources',1,0x82,0x710000,0x8e0000], coredump16],
+  new:aligned,
   claw:[...common,
     ['resources',1,0x82,0x620000,0x400000],
     ['coredump',1,3,0xa20000,0x10000],
     ['brainfs',1,0x81,0xa30000,0x5d0000]],
+  sdAligned:aligned32,
   sd16:[...common,
     ['resources',1,0x83,0x620000,0x900000],
     ['userdata',1,0x83,0xf20000,0xc0000],
@@ -58,7 +65,7 @@ export function recognizeLite(table,md5) {
   const name = recognizeLayout(table,md5);
   return name === 'old' || name === 'new' ? name : null;
 }
-function validateChip(chip, device) {
+export function validateChip(chip, device) {
   const capacity = device === 'waveshare-v2' ? 16 : device === 'sdgoods' ? 32 : 0;
   if (!capacity || chip?.family !== 'ESP32-S3' || chip.flashSize !== capacity * MB ||
       !/^(?:[\da-f]{2}:){5}[\da-f]{2}$/.test(chip.mac) ||
@@ -70,8 +77,8 @@ function areasFor(chip, device, table, md5, legacy) {
   validateChip(chip,device);
   if (legacy) return [core.parseTable(table,md5)];
   const entries = core.parsePartitions(table,md5,chip.flashSize);
-  if (device === 'waveshare-v2' && entries.some(e => e.label === 'gamesave')) {
-    if (layoutFor(entries) !== 'new') throw Error('设备分区布局无法识别，已停止操作。');
+  if (entries.some(e => e.label === 'gamesave')) {
+    if (layoutFor(entries) !== (device === 'sdgoods' ? 'sdAligned' : 'new')) throw Error('设备分区布局无法识别，已停止操作。');
     return ['photos','nvs','gamesave'].map(label => entries.find(e => e.label === label));
   }
   // 历史备份仅以 NVS、资源和用户区识别；保持已有备份的恢复兼容性。

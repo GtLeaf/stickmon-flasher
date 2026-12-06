@@ -38,7 +38,7 @@ export function openMigrationJournal(indexedDB = globalThis.indexedDB) {
     if (!item) return undefined;
     const {sha256,...body} = item.file;
     if (item.storedHash === sha256 && body.chip?.mac === mac && body.format === core.FORMAT &&
-        body.version === 2 && body.device === 'waveshare-v2' && body.game === 'stickmon' &&
+        body.version === 2 && ['waveshare-v2','sdgoods'].includes(body.device) && body.game === 'stickmon' &&
         sha256 === await core.sha256(new TextEncoder().encode(core.canonical(body)))) return item.file;
   }
 

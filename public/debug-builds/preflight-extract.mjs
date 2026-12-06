@@ -15,7 +15,7 @@ function requireSectors(raw, limit, name) {
 }
 
 // ESP-IDF 的 CRC32 与 zlib.crc32(bytes, 0xffffffff) 一致。
-function idfCrc(...parts) {
+export function idfCrc(...parts) {
   let crc = 0;
   for (const bytes of parts) {
     for (const byte of bytes) {
@@ -89,7 +89,7 @@ function readNvsBlob(entries, index) {
   return data;
 }
 
-export function nvsGameBlobs(raw) {
+export function nvsGameBlobs(raw, namespace = 'stickmon') {
   requireSectors(raw, 0x6000, 'NVS');
   const entries = [];
   let allPagesInUse = true;
@@ -101,7 +101,7 @@ export function nvsGameBlobs(raw) {
   }
   // 完整旧分区全是 ACTIVE/FULL 页时，IDF 无法读写挂载；FREEING 页可能在启动时回收。
   if (raw.length === 0x6000 && allPagesInUse) throw new Error('旧 NVS 没有可用页，固件无法初始化存档。');
-  const namespaces = new Set(entries.filter(e => e.header[0] === 0 && e.header[1] === 1 && e.key === 'stickmon')
+  const namespaces = new Set(entries.filter(e => e.header[0] === 0 && e.header[1] === 1 && e.key === namespace)
     .map(e => e.header[24]));
   if (namespaces.size > 1) throw new Error('旧 NVS 存档命名空间冲突');
   const blobs = new Map();

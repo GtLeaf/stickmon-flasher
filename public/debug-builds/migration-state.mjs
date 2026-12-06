@@ -1,6 +1,6 @@
 // 仅检查设备现状。刷入、备份、恢复和断开连接共用这个判断。
 import * as shared from '../device-backup-core.js';
-import {recognizeLayout} from './save-core.mjs';
+import {recognizeLayout,validateChip} from './save-core.mjs';
 import {isPhotoConfig} from './preflight-extract.mjs';
 
 const core = shared.default || globalThis.DeviceBackupCore;
@@ -29,12 +29,16 @@ function oldResourceBlock(bytes,address) {
   return (bytes[252] | bytes[253] << 8) === ((0x0529 ^ 256 ^ (blocks - index)) & 0xffff);
 }
 
-export async function hasRelocationEvidence(io,md5) {
+export async function hasRelocationEvidence(io,md5,layout='old') {
   const first = await read(io,GAME,SECTOR);
   const photoStart = await read(io,PHOTOS,SECTOR);
   const lastAddress = PHOTOS + PHOTOS_SIZE - SECTOR;
   const photoEnd = await read(io,lastAddress,SECTOR);
   if (isPhotoConfig(photoEnd,PHOTOS_SIZE)) return true;
+  if (layout === 'sd16' || layout === 'sd32') {
+    // 两种旧布局都从 GAME 开始存 LittleFS；复制完相册后这里才会整段擦除。
+    return erased(first) && await isBlank(io,GAME,0x20000,md5);
+  }
   if (oldResourceBlock(first,GAME)) {
     return !oldResourceBlock(photoStart,PHOTOS) || !oldResourceBlock(photoEnd,lastAddress);
   }
@@ -46,8 +50,9 @@ export async function hasRelocationEvidence(io,md5) {
 
 export async function inspectMigrationState(io,md5,journal) {
   const chip = await io.identity();
-  if (chip.family !== 'ESP32-S3' || chip.flashSize !== 16 * 1024 * 1024) return {state:'normal'};
-  core.checkIdentity(chip);
+  const capacity = chip.flashSize / 1048576;
+  if (chip.family !== 'ESP32-S3' || ![16,32].includes(capacity)) return {state:'normal'};
+  validateChip(chip,capacity === 16 ? 'waveshare-v2' : 'sdgoods');
   const mac = chip.mac;
   const phase = await journal.phase(mac);
   const file = phase === undefined ? undefined : await journal.get(mac);
@@ -58,11 +63,14 @@ export async function inspectMigrationState(io,md5,journal) {
   const table = await read(io,core.TABLE_OFFSET,core.TABLE_SIZE);
   const layout = recognizeLayout(table,md5);
   let uncertain = false;
-  if (layout === 'old') {
-    uncertain = await hasRelocationEvidence(io,md5);
+  if (['old','sd16','sd32'].includes(layout)) {
+    uncertain = await hasRelocationEvidence(io,md5,layout);
   } else if (!layout && erased(table)) {
     // 只有玩家区域仍为空的无表设备，才可按空板安装。
-    for (const [at,size] of [[0x9000,0x6000],[GAME,0x20000+PHOTOS_SIZE],[0xa30000,0x5d0000]]) {
+    const playerAreas = [[0x9000,0x6000],[GAME,0x20000+PHOTOS_SIZE]];
+    if (capacity === 32) playerAreas.push([0xf20000,0xc0000],[0x1e20000,0x1c0000]);
+    else playerAreas.push([0xa30000,0x5d0000]);
+    for (const [at,size] of playerAreas) {
       if (!await isBlank(io,at,size,md5)) { uncertain = true; break; }
     }
   } else if (!layout) {

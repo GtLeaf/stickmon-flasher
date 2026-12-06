@@ -1,4 +1,5 @@
 // 调试包的 USB 烧录入口。下载与布局校验全部完成后才开始擦写已声明的地址。
+import {migrationProtocol} from './migration-protocol.mjs';
 import { ESPLoader, Transport } from '../vendor/esptool-0.7.0.js';
 import * as spark from '../vendor/spark-md5-3.0.2.js';
 import { validateManifest, resolveParts } from './package-v2.mjs';
@@ -165,21 +166,22 @@ export async function connect(log = () => {}, journal = openMigrationJournal()) 
     const status = await migrationStatus();
     const recoveryFile = await readRecoveryFile(selection.recoveryFile);
     const recovery = status.state === 'pending' || status.state === 'uncertain' || recoveryFile !== undefined;
-    if (recovery && (selection.project !== 'stickmon' || selection.device !== 'waveshare-v2')) {
-      throw Error('请为这台设备选择 StickMon 微雪 V2 Lite 迁移固件。');
+    if (recovery && (selection.project !== 'stickmon' || !migrationProtocol(selection.device))) {
+      throw Error('请为这台设备选择 StickMon 对应设备的迁移固件。');
     }
-    if (status.state === 'uncertain' && !recoveryFile) throw Error('迁移状态无法确认，请选择这台设备的迁移前原件。');
+    if (status.state === 'uncertain' && !recoveryFile && !selection.finishBlankInstall) throw Error('迁移状态无法确认，请选择这台设备的迁移前原件。');
     const pkg = await loadPackage(manifestUrl, progress, log);
     report('正在核对固件和存档分区');
-    if (recovery && pkg.manifest.saveMigration !== 'v2-lite-1') throw Error('请选择支持存档迁移的新版微雪 V2 Lite。');
+    if (recovery && pkg.manifest.saveMigration !== migrationProtocol(selection.device)) throw Error('请选择支持存档迁移的对应设备的新版固件。');
     // 准备期间可能先更新迁移记录。若在首次擦写之前失败，关闭时重新判断能否复位。
     safeToReset = undefined;
     const plan = await prepareFlash({
-      io:storage, device:selection.device, project:selection.project, images:pkg.images, md5, report, journal, recoveryFile,
+      io:storage, device:selection.device, project:selection.project, images:pkg.images, md5, report, journal, recoveryFile, finishBlankInstall:selection.finishBlankInstall,
       onBackup:blob => progress({stage:'backup-ready',blob}),
       async validateSource(nvs, photos) {
         const { validatePlayerSource } = await import('./preflight.mjs');
-        const {photoWarning} = await validatePlayerSource(nvs, photos, pkg.manifest.saveSchema, pkg.manifest.saveVersion);
+        const {photoWarning} = await validatePlayerSource(nvs, photos, pkg.manifest.saveSchema, pkg.manifest.saveVersion,
+          selection.device === 'sdgoods' ? 'sg_stickmon' : 'stickmon');
         if (photoWarning) progress({stage:'photo-warning', label:photoWarning});
       },
     });
@@ -209,9 +211,11 @@ export async function connect(log = () => {}, journal = openMigrationJournal()) 
       await plan.afterImage?.(image);
     }
     await plan.finish();
-    if (pkg.manifest.saveMigration === 'v2-lite-1') {
+    if (['v2-lite-1','sdgoods-lite-1'].includes(pkg.manifest.saveMigration)) {
       progress({stage:'boot-check',label:'等待设备确认存档'});
-      return {...await verifyFirstBoot(transport, reset), migrated:plan.migrated};
+      const result = await verifyFirstBoot(transport, reset, {querySdgoods:pkg.manifest.saveMigration === 'sdgoods-lite-1'});
+      if (result.bootVerified) await plan.confirmBoot?.();
+      return {...result, migrated:plan.migrated};
     }
     progress({ stage: 'reset' });
     try { await reset(); }
@@ -257,7 +261,7 @@ export async function connect(log = () => {}, journal = openMigrationJournal()) 
   };
   async function checkStandalone() {
     const status = await migrationStatus();
-    if (!safeToReset) throw Error('无法确认存档分区完整，请先用新版微雪 V2 Lite 完成迁移或恢复。');
+    if (!safeToReset) throw Error('无法确认存档分区完整，请先用对应设备的新版固件 完成迁移或恢复。');
     return status;
   }
   async function exclusive(operation) {

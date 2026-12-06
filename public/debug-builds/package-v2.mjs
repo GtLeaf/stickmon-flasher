@@ -1,4 +1,5 @@
 // USB 调试包共用规则。打包器与浏览器都从包内原始分区表解析写入地址。
+import {recognizeLayout} from './save-core.mjs';
 import * as usb from '../usb-partition-table.js';
 
 const tableParser = usb.default || globalThis.UsbPartitionTable;
@@ -9,11 +10,11 @@ const metaTargets = ['@bootloader', '@partitions'];
 
 export function validateManifest(manifest) {
   const recognized = manifest?.schema === 1 && manifest.saveMigration === undefined ||
-    manifest?.schema === 2 && ['layout-check-1', 'v2-lite-1'].includes(manifest.saveMigration);
+    manifest?.schema === 2 && ['layout-check-1', 'v2-lite-1', 'sdgoods-lite-1'].includes(manifest.saveMigration);
   if (!recognized || ![2, 4, 8, 16, 32, 64, 128].includes(manifest.flashMB)) {
     throw Error('调试包版本或 Flash 容量无效');
   }
-  if (manifest.saveMigration === 'v2-lite-1' &&
+  if (['v2-lite-1','sdgoods-lite-1'].includes(manifest.saveMigration) &&
       ![manifest.saveSchema, manifest.saveVersion].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw Error('调试包缺少目标固件的存档版本。');
   }
@@ -66,8 +67,13 @@ export function resolveParts(manifest, partitionBytes, md5) {
   if (!(partitionBytes instanceof Uint8Array) || partitionBytes.length !== tableFile.size) throw Error('分区表长度与清单不符');
   const entries = tableParser.parse(partitionBytes, flashMB, partitionsOffset, md5);
   const dedicatedSave = entries.some(entry => entry.label === 'gamesave');
-  if (dedicatedSave !== (manifest.saveMigration === 'v2-lite-1')) {
+  const protocol = manifest.flashMB === 32 ? 'sdgoods-lite-1' : 'v2-lite-1';
+  if (dedicatedSave !== ['v2-lite-1','sdgoods-lite-1'].includes(manifest.saveMigration) ||
+      (dedicatedSave && (manifest.saveMigration !== protocol || ![16,32].includes(flashMB)))) {
     throw Error('固件分区与存档迁移协议不匹配。');
+  }
+  if (manifest.saveMigration === 'sdgoods-lite-1' && recognizeLayout(partitionBytes,md5) !== 'sdAligned') {
+    throw Error('谷仓固件与对齐布局不匹配。');
   }
   const byLabel = new Map(entries.map(entry => [entry.label, entry]));
   if (entries.length !== byLabel.size) throw Error('分区表包含重复标签');

@@ -1,4 +1,5 @@
 // GitHub Pages 调试固件目录。所有文件链接均相对于本站当前页面。
+import {migrationProtocol} from './migration-protocol.mjs';
 import { openSavePanel } from './save-panel.mjs';
 import { createFlashLog } from './flash-log.mjs';
 
@@ -196,7 +197,7 @@ async function start() {
     let migrationState = 'normal';
     let recoveryFile;
     let liteTarget;
-    const supportsMigration = current.project === 'stickmon' && current.device === 'waveshare-v2';
+    const supportsMigration = current.project === 'stickmon' && Boolean(migrationProtocol(current.device));
     const install = element('section', null, 'install');
     const versionTitle = element('h2');
     const meta = element('span', null, 'build-meta');
@@ -212,7 +213,8 @@ async function start() {
     meter.hidden = true;
     meter.append(progress, percentLabel);
     const controls = element('div', null, 'actions');
-    const primary = button('', 'action primary', run);
+    const primary = button('', 'action primary', () => run());
+    const finishBlank = button('校验并完成空板安装', 'action', () => run(true));
     const disconnect = button('断开连接', 'action', releaseConnection);
     const supportsSave = current.project === 'stickmon' && ['sdgoods','waveshare-v2'].includes(current.device);
     const manage = button('存档管理','action',() => openSaves());
@@ -237,6 +239,7 @@ async function start() {
     });
     controls.append(primary);
     if (supportsMigration) controls.append(clearOriginal, recoveryInput);
+    if (current.device === 'sdgoods' && supportsMigration) controls.append(finishBlank);
     controls.append(manage, disconnect);
     function clearRecoveryFile() {
       recoveryFile = undefined;
@@ -249,7 +252,7 @@ async function start() {
         const response = await fetch(new URL(item.device.manifest, document.baseURI), {signal:AbortSignal.timeout(10000)});
         if (response.ok) {
           const manifest = await response.json();
-          compatible = manifest.schema === 2 && manifest.saveMigration === 'v2-lite-1';
+          compatible = manifest.schema === 2 && manifest.saveMigration === migrationProtocol(current.device);
         }
       } catch { /* 刷入时驱动会重新读取清单并强制校验实际目标。 */ }
       if (selected !== item || !install.isConnected) return;
@@ -307,7 +310,7 @@ async function start() {
     function showBackup(blob, createdAt = new Date().toISOString()) {
       if (backupUrl) URL.revokeObjectURL(backupUrl);
       backupLink.href = backupUrl = URL.createObjectURL(blob);
-      backupLink.download = 'waveshare-v2-migration-'+createdAt.replace(/[:.]/g,'-')+'.stickmon-backup';
+      backupLink.download = current.device+'-migration-'+createdAt.replace(/[:.]/g,'-')+'.stickmon-backup';
       backupLink.hidden = false;
     }
     install.append(versionTitle, meta, hint, statusRow, meter, detail, photoWarning, backupLink, controls);
@@ -355,6 +358,8 @@ async function start() {
       primary.textContent = nextAction || (recovering ? '继续上次迁移' : session ? flashLabel : '连接 USB');
       clearOriginal.hidden = !session || !uncertain || !recoveryFile || Boolean(nextAction);
       clearOriginal.disabled = busy;
+      finishBlank.hidden = !session || !uncertain || Boolean(recoveryFile || nextAction);
+      finishBlank.disabled = busy || incompatible;
       hint.hidden = busy || Boolean(nextAction);
       disconnect.hidden = !session || busy || Boolean(nextAction);
       manage.hidden = !supportsSave || Boolean(nextAction);
@@ -365,11 +370,13 @@ async function start() {
       versionTitle.textContent = selected.build.summary;
       meta.textContent = buildMeta(selected.build);
       if (recovering && liteTarget === false) {
-        hint.textContent = '请在版本历史中选择支持存档迁移的新版微雪 V2 Lite 固件。';
+        hint.textContent = '请在版本历史中选择支持本机存档迁移的新版固件。';
       } else if (session && recoveryFile) {
-        hint.textContent = '已选择「'+recoveryFile.name+'」。继续后将校验原机备份并刷入所选新版 Lite 固件。';
+        hint.textContent = '已选择「'+recoveryFile.name+'」。继续后将校验原机备份并刷入所选新版固件。';
       } else if (session && pending) {
-        hint.textContent = '检测到上次迁移中断。请核对所选新版 Lite 固件，继续后将自动核对本次迁移记录。';
+        hint.textContent = '检测到上次迁移中断。请核对所选新版固件，继续后将自动核对本次迁移记录。';
+      } else if (session && uncertain && current.device === 'sdgoods') {
+        hint.textContent = '旧机迁移请选择迁移前备份。如果是空板首次安装中断，请选择原固件版本，点击「校验并完成空板安装」。';
       } else if (session && uncertain) {
         hint.textContent = '无法确认上次迁移进度。点击「继续上次迁移」后请选择这台设备的迁移前备份。如果没有文件，请回到上次刷机的浏览器。';
       } else if (supported) {
@@ -401,7 +408,7 @@ async function start() {
         update();
       }
     }
-    async function run() {
+    async function run(finishBlankInstall = false) {
       if (busy || !driver?.isSupported()) return;
       photoWarning.hidden = true;
       if (nextAction === '完成') {
@@ -410,7 +417,7 @@ async function start() {
         update();
         return;
       }
-      if (session && migrationState === 'uncertain' && !recoveryFile) {
+      if (session && migrationState === 'uncertain' && !recoveryFile && !finishBlankInstall) {
         recoveryInput.click();
         return;
       }
@@ -501,7 +508,7 @@ async function start() {
               log.append('写入校验通过，正在重启设备。');
               showStatus('正在重启设备');
             }
-          }, {project:current.project,device:current.device,...(recoveryFile ? {recoveryFile} : {})});
+          }, {project:current.project,device:current.device,...(finishBlankInstall ? {finishBlankInstall:true} : {}),...(recoveryFile ? {recoveryFile} : {})});
           try { await closeSession(); } catch (err) { log.append('关闭 USB 连接失败。'+err.message,{error:true}); }
           if (result.bootVerified === true) {
             feedback(result.migrated ? '刷入完成，设备已确认存档迁移成功' : '刷入完成，设备已确认存档可读');
@@ -536,7 +543,7 @@ async function start() {
               : '写入中断';
             feedback(label+failure,true);
             detail.textContent = supportsMigration && liteTarget === true ?
-              '请重新连接 USB 检查迁移状态，按提示继续刷入所选新版 Lite 固件。' :
+              '请重新连接 USB 检查迁移状态，按提示继续刷入所选新版固件。' :
               '设备可能无法启动。请重新连接 USB，再完整刷入。';
           } else if (phase === 'connect' && error.name === 'NotFoundError') {
             feedback('未选择设备。');

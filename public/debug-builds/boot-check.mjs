@@ -34,21 +34,32 @@ function reconnectPort(original, event) {
       device.vendorId === old.vendorId && device.productId === old.productId))) return new CdcPort(device);
 }
 
-export async function verifyFirstBoot(transport, reset, {timeoutMs = 30000, pollMs = 50} = {}) {
+// 重枚举可能错过首条日志。只向重新打开的谷仓应用端口请求重发启动结果。
+function requestBootStatus(port) {
+  let writer;
+  try {
+    writer = port.writable.getWriter();
+    writer.write(new TextEncoder().encode('SMON-HELLO\n')).catch(() => {});
+  } catch { /* 接口不可写时仍可接收固件主动输出。 */ }
+  finally { writer?.releaseLock(); }
+}
+
+export async function verifyFirstBoot(transport, reset, {querySdgoods = false, timeoutMs = querySdgoods ? 120000 : 30000, pollMs = 50} = {}) {
   let result;
   const report = value => { result ??= value; };
   const feed = bootLog(report);
   let stopped = false;
   let opening = false;
+  let resetStarted = false;
   let consoleReader;
   const original = transport.device;
   const bus = original instanceof CdcPort ? globalThis.navigator?.usb : globalThis.navigator?.serial;
   async function connected(event) {
     const port = reconnectPort(original, event);
-    if (!port || opening || stopped) return;
+    if (!port || opening || stopped || !resetStarted) return;
     opening = true;
     try {
-      // 重枚举会终止旧的 esptool 读取循环，新连接只监听串口，不再次触发复位。
+      // 重枚举会终止旧的 esptool 读取循环，重新打开同一串口，不再次触发复位。
       try { await transport.disconnect(); } catch { /* 旧设备已断开 */ }
       if (stopped) return;
       await port.open({baudRate:115200, bufferSize:65536});
@@ -56,6 +67,7 @@ export async function verifyFirstBoot(transport, reset, {timeoutMs = 30000, poll
         if (stopped) return;
         consoleReader = port.readable.getReader();
         const readLog = bootLog(report);
+        if (querySdgoods) requestBootStatus(port);
         while (!stopped && !result) {
           const {done, value} = await consoleReader.read();
           if (done) break;
@@ -75,7 +87,7 @@ export async function verifyFirstBoot(transport, reset, {timeoutMs = 30000, poll
   const deadline = performance.now() + timeoutMs;
   let resetCompleted = false;
   try {
-    Promise.resolve().then(reset).then(() => { resetCompleted = true; }, () => {});
+    Promise.resolve().then(() => { resetStarted = true; return reset(); }).then(() => { resetCompleted = true; }, () => {});
     while (!result) {
       const chunk = transport.peek();
       if (chunk.length) {

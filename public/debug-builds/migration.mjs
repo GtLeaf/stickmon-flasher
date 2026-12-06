@@ -1,7 +1,7 @@
 // 验证实际分区、保存迁移原件，并在旧照片地址被资源覆盖前完成数据搬移。
 import * as shared from '../device-backup-core.js';
 import * as usb from '../usb-partition-table.js';
-import {recognizeLayout, decodeBackup} from './save-core.mjs';
+import {recognizeLayout, decodeBackup, validateChip} from './save-core.mjs';
 import {openMigrationJournal} from './migration-journal.mjs';
 import {hasRelocationEvidence} from './migration-state.mjs';
 import {isPhotoConfig} from './preflight-extract.mjs';
@@ -16,28 +16,35 @@ const erased = data => data.every(b => b === 255);
 const blank = size => new Uint8Array(size).fill(255);
 const checksum = body => core.sha256(new TextEncoder().encode(core.canonical(body)));
 const noop = async () => {};
+const alignedLayout = layout => layout === 'new' || layout === 'sdAligned';
+const legacyLayout = (layout,device) => device === V2 ? layout === 'old' : ['sd16','sd32'].includes(layout);
+function legacyPlayerArea(layout) {
+  if (layout === 'sd32') return {at:0x1e20000,size:0x1c0000,label:'userdata'};
+  if (layout === 'sd16') return {at:OLD_PHOTOS,size:0xc0000,label:'userdata'};
+  return {at:OLD_PHOTOS,size:PHOTO_SIZE,label:'photos'};
+}
 
 function model(layout) {
   if (['new','old','claw'].includes(layout)) return V2;
-  if (['sd16','sd32'].includes(layout)) return 'sdgoods';
+  if (['sd16','sd32','sdAligned'].includes(layout)) return 'sdgoods';
   return null;
 }
 
 function checkImages(images,target) {
   const wide = target === 'sd32';
   const sizes = new Map([[0,TABLE],[TABLE,0x1000],[0xf000,0x2000],[0x20000,0x300000]]);
-  const resourceAddress = target === 'new' ? RESOURCE : GAME;
-  const resourceSize = {new:0x8e0000,old:0x900000,claw:0x400000,sd16:0x900000,sd32:0x1800000}[target];
+  const resourceAddress = alignedLayout(target) ? RESOURCE : GAME;
+  const resourceSize = {new:0x8e0000,old:0x900000,claw:0x400000,sd16:0x900000,sd32:0x1800000,sdAligned:0x18e0000}[target];
   sizes.set(resourceAddress, resourceSize);
   if (model(target) === 'sdgoods') {
     sizes.set(0x320000,0x300000);
-    sizes.set(wide ? 0x1fe0000 : 0xfe0000,0x10000);
+    if (target !== 'sdAligned') sizes.set(wide ? 0x1fe0000 : 0xfe0000,0x10000);
   }
   for (const {address,data} of images) {
     if (!sizes.has(address) || !(data instanceof Uint8Array) || !data.length || data.length > sizes.get(address)) {
       throw Error('镜像地址、数量或长度与目标分区不符。');
     }
-    if (target === 'new' && address === RESOURCE && data.length !== resourceSize) throw Error('Lite 资源镜像长度不完整。');
+    if (alignedLayout(target) && address === RESOURCE && data.length !== resourceSize) throw Error('Lite 资源镜像长度不完整。');
     sizes.delete(address);
   }
   if (sizes.size) throw Error('缺少目标布局所需的固件镜像。');
@@ -63,30 +70,38 @@ function writePlan(images,commitTable,migrated=false) {
   return {images:payloads,finish:noop,migrated};
 }
 
-async function makeBackup(chip,table,nvs,photos) {
+async function makeBackup(device,chip,table,nvs,label,userData) {
   const body = {
-    format:core.FORMAT,version:2,game:'stickmon',device:V2,chip,createdAt:new Date().toISOString(),
-    table:core.toBase64(table),partitions:{nvs:core.toBase64(nvs),photos:core.toBase64(photos)},
+    format:core.FORMAT,version:2,game:'stickmon',device,chip,createdAt:new Date().toISOString(),
+    table:core.toBase64(table),partitions:{nvs:core.toBase64(nvs),[label]:core.toBase64(userData)},
   };
   return {...body,sha256:await checksum(body)};
 }
 
-async function decodeOriginal(file,chip,md5) {
+async function decodeOriginal(file,chip,device,md5) {
   if (file.chip?.mac !== chip.mac) throw Error('待完成迁移的原件与当前设备不符。');
   if (file.format === 'stickmon-blank-install') {
     const {sha256,...body} = file;
     if (body.version !== 1 || !Number.isFinite(Date.parse(body.createdAt)) ||
         body.chip.family !== chip.family || body.chip.flashSize !== chip.flashSize ||
         sha256 !== await checksum(body)) throw Error('空白板安装记录校验失败。');
-    return {nvs:blank(NVS_SIZE),photos:blank(PHOTO_SIZE)};
+    const photos = blank(PHOTO_SIZE);
+    return {nvs:blank(NVS_SIZE),photos,sourceAt:OLD_PHOTOS,sourceData:photos};
   }
   const blob = new Blob([JSON.stringify(file)],{type:'application/octet-stream'});
-  const decoded = await decodeBackup(blob,V2,md5);
-  if (file.version !== 2 || recognizeLayout(core.fromBase64(file.table,core.TABLE_SIZE),md5) !== 'old') {
-    throw Error('迁移原件不是旧版 Lite 布局。');
-  }
+  const decoded = await decodeBackup(blob,device,md5);
+  const table = core.fromBase64(file.table,core.TABLE_SIZE);
+  const layout = recognizeLayout(table,md5);
+  if (file.version !== 2 || !legacyLayout(layout,device)) throw Error('迁移原件不符合设备旧布局。');
   const part = label => decoded.data[decoded.areas.findIndex(area=>area.label === label)];
-  return {table:core.fromBase64(file.table,core.TABLE_SIZE),nvs:part('nvs'),photos:part('photos'),blob};
+  const {at,label} = legacyPlayerArea(layout);
+  const sourceData = part(label);
+  let photos = sourceData;
+  if (device === 'sdgoods') {
+    const {convertSdgoodsPhotos} = await import('./sdgoods-volume.mjs');
+    photos = await convertSdgoodsPhotos(sourceData);
+  }
+  return {table,nvs:part('nvs'),sourceAt:at,sourceData,photos,blob};
 }
 
 async function requireErased(io,regions,md5) {
@@ -100,7 +115,7 @@ async function requireErased(io,regions,md5) {
 function playerRegions(device) {
   // 旧 Lite 的 photos 在 Claw 的 brainfs 范围内；谷仓的两种 userdata 均要核对。
   return device === V2 ? [[NVS,NVS_SIZE],[GAME,GAME_SIZE+PHOTO_SIZE],[0xa30000,0x5d0000]] :
-    [[NVS,NVS_SIZE],[OLD_PHOTOS,0xc0000],[0x1e20000,0x1c0000]];
+    [[NVS,NVS_SIZE],[GAME,GAME_SIZE+PHOTO_SIZE],[OLD_PHOTOS,0xc0000],[0x1e20000,0x1c0000]];
 }
 
 function targetPrefix(table,target) {
@@ -152,12 +167,12 @@ async function resourcePrefixMatches(io,prefix,earlierImages,md5) {
 }
 
 // 即使新地址的副本正确，旧地址的变化也必须能用同一次资源写入解释。
-async function interruptedResource(io,image,photos,earlierImages,md5) {
-  const start = OLD_PHOTOS - RESOURCE;
+async function interruptedResource(io,image,oldAt,photos,earlierImages,md5) {
+  const start = oldAt - RESOURCE;
   if (!await resourcePrefixMatches(io,image.subarray(0,start),earlierImages,md5)) return false;
-  const tail = image.subarray(start,start+PHOTO_SIZE);
-  if (await matches(io,OLD_PHOTOS,tail,md5)) return true;
-  const actual = await readVerified(io,OLD_PHOTOS,PHOTO_SIZE,md5);
+  const tail = image.subarray(start,start+photos.length);
+  if (await matches(io,oldAt,tail,md5)) return true;
+  const actual = await readVerified(io,oldAt,photos.length,md5);
   let end = actual.length;
   while (end && actual[end-1] === photos[end-1]) end--;
   let i = 0;
@@ -178,7 +193,7 @@ async function validatePlayer(original,validateSource) {
 }
 
 export async function prepareFlash({io,device,project='stickmon',images,md5,report=()=>{},
-    journal=openMigrationJournal(),validateSource,onBackup=noop,recoveryFile}) {
+    journal=openMigrationJournal(),validateSource,onBackup=noop,recoveryFile,finishBlankInstall=false}) {
   const chip = await io.identity();
   const tableImage = images.find(image => image.address === TABLE);
   const target = recognizeLayout(tableImage?.data,md5);
@@ -186,8 +201,9 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   const isStickMon = project === 'stickmon' && [V2,'sdgoods'].includes(device);
   const v2Chip = chip.family === 'ESP32-S3' && chip.flashSize === 16 * MB;
   const genericPlan = {images,finish:noop,migrated:false};
-  if (recoveryFile !== undefined && (target !== 'new' || recoveryFile?.format !== core.FORMAT)) {
-    throw Error('请使用迁移前下载的原始备份，并选择新版微雪 V2 Lite。');
+  if (finishBlankInstall && target !== 'sdAligned') throw Error('请为空板选择谷仓对齐布局固件。');
+  if (recoveryFile !== undefined && (!alignedLayout(target) || recoveryFile?.format !== core.FORMAT)) {
+    throw Error('请使用迁移前下载的原始备份，并选择当前设备的新版固件。');
   }
   if (isStickMon || expectedDevice) {
     if (project !== 'stickmon' || !expectedDevice || expectedDevice !== device || chip.family !== 'ESP32-S3' ||
@@ -197,11 +213,27 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
     return genericPlan;
   }
 
-  if (v2Chip) core.checkIdentity(chip);
+  const sdChip = chip.family === 'ESP32-S3' && chip.flashSize === 32 * MB;
+  if (v2Chip || sdChip) validateChip(chip,v2Chip ? V2 : 'sdgoods');
   const table = await readVerified(io,TABLE,core.TABLE_SIZE,md5);
   const current = recognizeLayout(table,md5);
   const freshTable = erased(table);
-  let pending = v2Chip ? await journal.get(chip.mac) : undefined;
+  let pending = v2Chip || sdChip ? await journal.get(chip.mac) : undefined;
+  if (finishBlankInstall) {
+    if (current || pending || recoveryFile ||
+        (!freshTable && !targetPrefix(table,tableImage.data))) {
+      throw Error('设备状态不符合空板安装提交分区表的条件。');
+    }
+    report('校验空板存档区域和已写入的完整固件',0);
+    await requireErased(io,[[NVS,NVS_SIZE],[GAME,GAME_SIZE+PHOTO_SIZE]],md5);
+    // 完整资源摘要同时覆盖两种历史 userdata，任何原机数据差异都会停止操作。
+    if (!await imagesMatch(io,images.filter(image=>image.address !== TABLE),md5)) {
+      throw Error('设备上的固件与所选版本不完全相符，无法完成空板安装。');
+    }
+    return {images:[tableImage],migrated:false,async finish() {
+      if (!await matches(io,TABLE,tableImage.data,md5)) throw Error('空板分区表提交校验失败。');
+    }};
+  }
   let phase = pending && await journal.phase(chip.mac);
   // 只有持久记录还在首次写入之前，才可以释放这次采集，下次总是以实机当前存档为准。
   if (phase === 'backed-up') {
@@ -209,25 +241,25 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
     pending = phase = undefined;
   }
   if (pending && phase !== 'legacy' && !phases.includes(phase)) throw Error('本机迁移记录发生变化，请重新连接。');
-  if (pending && target !== 'new') throw Error('此设备有待完成的 Lite 迁移，请先重试新版 Lite。');
-  if (current === 'old' && !pending && !recoveryFile && await hasRelocationEvidence(io,md5)) {
-    throw Error('发现未完成的分区迁移，请回到原浏览器，或选择原机迁移前备份后继续刷新版 Lite。');
+  if (pending && !alignedLayout(target)) throw Error('此设备有待完成的 Lite 迁移，请先重试对应的迁移固件。');
+  if (legacyLayout(current,device) && !pending && !recoveryFile && await hasRelocationEvidence(io,md5,current)) {
+    throw Error('发现未完成的分区迁移，请回到原浏览器，或选择原机迁移前备份后继续刷入新版固件。');
   }
   if (!expectedDevice && !current) {
-    if (v2Chip) {
-      if (freshTable) await requireErased(io,playerRegions(V2),md5);
-      else usbTable.parse(table,16,TABLE,md5);
+    if (v2Chip || sdChip) {
+      if (freshTable) await requireErased(io,playerRegions(v2Chip ? V2 : 'sdgoods'),md5);
+      else usbTable.parse(table,v2Chip ? 16 : 32,TABLE,md5);
     }
     return genericPlan;
   }
   if (!expectedDevice || (current && model(current) !== device)) throw Error('设备现有分区与所选固件不匹配。');
-  if (current && current !== target && !(current === 'old' && target === 'new')) {
+  if (current && current !== target && !(legacyLayout(current,device) && alignedLayout(target))) {
     throw Error('固件布局会覆盖或丢失当前存档，已停止刷入。');
   }
   if (!current && !freshTable && (!(pending || recoveryFile) || !targetPrefix(table,tableImage.data))) {
     throw Error('设备分区表不符合目标写入前缀，需要核对原机迁移状态。');
   }
-  if (target !== 'new') {
+  if (!alignedLayout(target)) {
     if (!current) {
       await requireErased(io,playerRegions(device),md5);
       const plan = writePlan(images,false);
@@ -238,19 +270,21 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   }
 
   // 即使本机有记录，也先独立校验用户选择的文件，不能只比较其中自报的摘要。
-  const imported = recoveryFile && await decodeOriginal(recoveryFile,chip,md5);
+  const imported = recoveryFile && await decodeOriginal(recoveryFile,chip,device,md5);
   if (imported) {
     await validatePlayer(imported,validateSource);
     if (pending && pending.sha256 !== recoveryFile.sha256) throw Error('所选文件与本机待完成迁移原件不一致。');
   }
-  if (current === 'new') {
+  if (current === target) {
     if (imported && !pending) throw Error('设备已使用新版分区表，请移除迁移原件，直接更新以保留当前存档。');
     const plan = writePlan(images,false);
     if (pending) {
-      const original = imported || await decodeOriginal(pending,chip,md5);
+      const original = imported || await decodeOriginal(pending,chip,device,md5);
       if (original.blob) await onBackup(original.blob);
       plan.originalBackup = original.blob;
-      plan.finish = () => journal.finish(chip.mac,pending.sha256);
+      const complete = () => journal.finish(chip.mac,pending.sha256);
+      if (device === 'sdgoods') plan.confirmBoot = complete;
+      else plan.finish = complete;
     }
     return plan; // 新表提交后玩家可能已开机游玩，三个玩家区都必须原样保留。
   }
@@ -263,9 +297,10 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   let file = pending || recoveryFile;
   const collected = !file;
   if (collected) {
-    if (current === 'old') {
-      const photos = await readVerified(io,OLD_PHOTOS,PHOTO_SIZE,md5,stage('备份旧相册'));
-      file = await makeBackup(chip,table,nvs,photos);
+    if (legacyLayout(current,device)) {
+      const {at,size,label} = legacyPlayerArea(current);
+      const userData = await readVerified(io,at,size,md5,stage('备份旧相册'));
+      file = await makeBackup(device,chip,table,nvs,label,userData);
     } else {
       await requireErased(io,playerRegions(device),md5);
       const body = {format:'stickmon-blank-install',version:1,chip,createdAt:new Date().toISOString()};
@@ -289,14 +324,14 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   }
   let original;
   try {
-    original = imported || await decodeOriginal(file,chip,md5);
+    original = imported || await decodeOriginal(file,chip,device,md5);
     if (!collected && original.blob) await onBackup(original.blob);
     if (!imported) await validatePlayer(original,validateSource);
   } catch (error) {
     if (collected) await journal.finish(chip.mac,file.sha256,'backed-up');
     throw error;
   }
-  if (!core.equal(nvs,original.nvs) || (current === 'old' && (!original.table || !core.equal(table,original.table)))) {
+  if (!core.equal(nvs,original.nvs) || (legacyLayout(current,device) && (!original.table || !core.equal(table,original.table)))) {
     throw Error('原机 NVS 或分区表与迁移备份不符。');
   }
   const reached = name => phases.indexOf(phase) >= phases.indexOf(name);
@@ -308,11 +343,11 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   let resumeAt = 'copying-photos';
   let firmwareReady = false;
   if (!collected) {
-    const oldMatches = await matches(io,OLD_PHOTOS,original.photos,md5);
+    const oldMatches = await matches(io,original.sourceAt,original.sourceData,md5);
     const mayHaveWrittenFirmware = imported && !pending || phase === 'legacy' || reached('writing-firmware');
     if (!oldMatches && (!mayHaveWrittenFirmware || !relocated || !gameReady ||
-        (reached('firmware-verified') && !await matches(io,OLD_PHOTOS,resource.data.subarray(OLD_PHOTOS-RESOURCE),md5)) ||
-        !await interruptedResource(io,resource.data,original.photos,firmware.filter(image=>image !== resource),md5))) {
+        (reached('firmware-verified') && !await matches(io,original.sourceAt,resource.data.subarray(original.sourceAt-RESOURCE,original.sourceAt-RESOURCE+original.sourceData.length),md5)) ||
+        !await interruptedResource(io,resource.data,original.sourceAt,original.sourceData,firmware.filter(image=>image !== resource),md5))) {
       throw Error('旧相册与备份或已选资源镜像不符，已停止写入并保留现场。');
     }
     if ((!relocated && (reached('photos-verified') || !oldMatches)) || (!gameReady && reached('game-initialized'))) {
@@ -386,8 +421,10 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   plan.finish = async () => {
     const committed = await readVerified(io,TABLE,core.TABLE_SIZE,md5);
     if (!core.equal(committed.subarray(0,tableImage.data.length),tableImage.data) ||
-        recognizeLayout(committed,md5) !== 'new') throw Error('新分区表未提交，已保留迁移记录。');
-    await journal.finish(chip.mac,file.sha256);
+        recognizeLayout(committed,md5) !== target) throw Error('新分区表未提交，已保留迁移记录。');
+    if (device !== 'sdgoods') await journal.finish(chip.mac,file.sha256);
   };
+  // 新固件首次启动还要把旧扩容文件写入 gamesave。掉线时保留本次原件供重连。
+  if (device === 'sdgoods') plan.confirmBoot = () => journal.finish(chip.mac,file.sha256);
   return plan;
 }

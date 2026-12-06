@@ -111,10 +111,10 @@ class DebugBuildsMobilePage(unittest.TestCase):
         elif path == 'flash.mjs':
             route.fulfill(content_type='text/javascript', body=FAKE_DRIVER)
         elif path.endswith('.json'):
-            manifest = {'schema': 1} if path in self.old_targets else {'schema': 2, 'saveMigration': 'v2-lite-1'}
+            manifest = {'schema': 1} if path in self.old_targets else {'schema': 2, 'saveMigration': 'sdgoods-lite-1' if 'sdgoods' in path else 'v2-lite-1'}
             route.fulfill(content_type='application/json', body=json.dumps(manifest))
         else:
-            mime = {'': 'text/html', 'app.mjs': 'text/javascript', 'flash-log.mjs': 'text/javascript', 'firmware-download.mjs':'text/javascript', 'save-panel.mjs':'text/javascript', 'style.css': 'text/css'}
+            mime = {'': 'text/html', 'app.mjs': 'text/javascript', 'migration-protocol.mjs': 'text/javascript', 'flash-log.mjs': 'text/javascript', 'firmware-download.mjs':'text/javascript', 'save-panel.mjs':'text/javascript', 'style.css': 'text/css'}
             route.fulfill(content_type=mime[path], path=FILES / (path or 'index.html'))
 
     def test_migration_progress_backup_and_unconfirmed_boot(self):
@@ -345,7 +345,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
         page.get_by_role('button',name='完成',exact=True).click()
         page.get_by_role('button',name='存档管理').click()
         page.get_by_role('button',name='从备份恢复').click()
-        page.locator('input[type=file]').set_input_files(saved.value.path())
+        page.get_by_role('dialog').locator('input[type=file]').set_input_files(saved.value.path())
         expect(page.get_by_text('设备和分区布局已匹配')).to_be_visible()
         self.assertIsNone(page.evaluate('window.restored'))
         page.get_by_role('button',name='确认恢复').click()
@@ -468,7 +468,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
         page.get_by_role('button',name='存档管理').click()
         page.get_by_role('button',name='从备份恢复').click()
         page.evaluate('window.mismatch=true')
-        page.locator('input[type=file]').set_input_files({'name':'test.stickmon-backup','mimeType':'application/octet-stream','buffer':b'fake'})
+        page.get_by_role('dialog').locator('input[type=file]').set_input_files({'name':'test.stickmon-backup','mimeType':'application/octet-stream','buffer':b'fake'})
         expect(page.get_by_text('分区布局不匹配')).to_be_visible()
         expect(page.get_by_role('button',name='确认恢复')).to_have_count(0)
         self.assertIsNone(page.evaluate('window.restored'))

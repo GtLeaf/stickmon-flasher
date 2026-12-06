@@ -108,11 +108,16 @@ test('WebUSB 重枚举核对同一硬件序列号，匹配后才读取启动日�
   t.mock.getter(globalThis, 'navigator', () => ({usb}));
   const old = {vendorId:0x303a, productId:0x1001, serialNumber:'board-a'};
   const opened = [];
+  const commands = [];
+  let writable;
   t.mock.method(CdcPort.prototype, 'open', async function() {
     opened.push(this.device);
-    this.readable = new ReadableStream({start(controller) {
-      controller.enqueue(encoder.encode(marker+'\n'));
-      controller.close();
+    let input;
+    this.readable = new ReadableStream({start(controller) { input = controller; }});
+    this.writable = writable = new WritableStream({write(bytes) {
+      commands.push(new TextDecoder().decode(bytes));
+      input.enqueue(encoder.encode(marker+'\n'));
+      input.close();
     }});
   });
   const original = new CdcPort(old);
@@ -128,7 +133,31 @@ test('WebUSB 重枚举核对同一硬件序列号，匹配后才读取启动日�
     connected({...old, serialNumber:'board-b'});
     connected({...old, productId:0x1002});
     connected(board);
-  }, fast);
+  }, {...fast,querySdgoods:true});
   assert.deepEqual(opened, [board]);
+  assert.deepEqual(commands,['SMON-HELLO\n']);
+  assert.equal(writable.locked,false);
   assert.deepEqual(result, {bootVerified:true, manualResetRequired:false});
+});
+
+test('谷仓只向复位后重新打开的原机端口查询，并释放串口写锁', async t => {
+  const {transport, port, send, lose} = await connection(t);
+  const serial = new EventTarget();
+  t.mock.getter(globalThis, 'navigator', () => ({serial}));
+  const commands = [];
+  const writable = new WritableStream({write(bytes) {
+    commands.push(new TextDecoder().decode(bytes));
+    send('SMON STATUS slot=0 layout=1 ready=1\n'+marker+'\n');
+  }});
+  port.writable = writable;
+  const verify = await bootCheck();
+  const result = await verify(transport, async () => {
+    lose();
+    await new Promise(resolve => setImmediate(resolve));
+    serial.dispatchEvent(Object.assign(new Event('connect'), {port:{open:assert.fail}}));
+    serial.dispatchEvent(Object.assign(new Event('connect'), {port}));
+  }, {...fast,timeoutMs:500,querySdgoods:true});
+  assert.deepEqual(commands,['SMON-HELLO\n']);
+  assert.equal(writable.locked,false);
+  assert.equal(result.bootVerified,true);
 });
