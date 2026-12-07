@@ -91,6 +91,7 @@ scripts/par-dl.sh           分段并行下载（绕过 googleapis 单连接限�
 - 模拟器按组合加载：`window.StickMonSimulator.setTarget({src, gameSlug, deviceSlug, gameName, deviceName})`（public/simulator.js），切换时自动销毁旧 iframe；组合无模拟器时入口隐藏（开着则先 `close()`）
 - 玩家可见文案集中在 `public/flasher-i18n.js`（`window.FLASHER_I18N`）：`dialog.exact` 是 esp-web-tools 弹窗的英中精确对照表（**值为空串表示整块隐藏该入口**，如 Logs & Console、Erase User Data），`dialog.patterns` 是带动态内容的正则替换，`debug` 是页面自带串口调试面板（Web Serial，115200）文案。新增弹窗文案先补对照表。
 - 刷机永不全片擦除（保留 NVS 存档）；manifest 用 `new_install_improv_wait_time: 0` 跳过固件不支持的 Improv 探测；安装成功后点「ok」直接关闭弹窗。弹窗交互固定适配 esp-web-tools@10.4.0 的内部字段（`_startInstall` / `_state` / `_manifest` / `_client`），升级版本时需复查。
+- **esp-web-tools 已自托管**（`public/vendor/esp-web-tools/`，26 个 chunk 完整入库，Apache-2.0 许可随附）：原 unpkg CDN 加载在慢/不可达时按 module 文档顺序阻塞主脚本（boot()），导致首次访问固件列表加载不出（2026-11 用户反馈定位）。index.html 以 `<script type="module" async>` 引入本地 `install-button.js?v=1`——async 保证即使组件未就绪也不阻塞 boot()；弹窗 chunk 由组件按需动态 import（相对路径同源）。升级版本须重下全部 dist/web chunk 并复查上述内部字段适配，详见 `public/vendor/README.md`。
 - WebSerial 强制 HTTPS；仅支持桌面 Chrome / Edge / Brave / Opera（Safari、Firefox 不支持），页面有不支持提示横幅。
 - 管理端上传图片（轮播 / 固件封面）在 admin.html 浏览器端用 canvas 压缩为 WebP q0.82（轮播 ≤1600px、封面 ≤800px，仅当压缩后更小时才替换）后再提交，服务端无需图像依赖。
 - **X-Frame-Options 为 SAMEORIGIN**（模拟器 iframe 需要），禁止改回 DENY。
