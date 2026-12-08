@@ -37,6 +37,7 @@ for (const [blocks,scenario] of [[192,'archive'],[448,'archive'],[192,'nvs'],[44
     const {recognizeLayout,capture,decodeBackup,restore}=await import('../public/debug-builds/save-core.mjs');
     const {inspectMigrationState}=await import('../public/debug-builds/migration-state.mjs');
     const {validatePlayerSource}=await import('../public/debug-builds/preflight.mjs');
+    const loadModule = () => WebAssembly.compile(load('../public/debug-builds/preflight.wasm'));
     const {fatArchives}=await import('../public/debug-builds/preflight-extract.mjs');
     t.mock.method(globalThis,'fetch', async url => new Response(load('../public/debug-builds/'+path.basename(url.pathname))));
     const common=liteEntries('new').slice(0,5);
@@ -64,17 +65,18 @@ for (const [blocks,scenario] of [[192,'archive'],[448,'archive'],[192,'nvs'],[44
     };
     const journal={
       get:async()=>journal.file,phase:async()=>journal.step,
-      create:async(mac,file,phase)=>{assert.equal(journal.file,undefined);journal.file=file;journal.step=phase;},
+      target:async()=>journal.packageId,
+      create:async(mac,file,phase,packageId)=>{assert.equal(journal.file,undefined);journal.file=file;journal.step=phase;journal.packageId=packageId;},
       mark:async(mac,sha,phase)=>{assert.equal(sha,journal.file.sha256);journal.step=phase;},
-      finish:async()=>{delete journal.file;delete journal.step;},
+      finish:async()=>{delete journal.file;delete journal.step;delete journal.packageId;},
     };
     const images=[0,0x8000,0xf000,0x20000,0x320000,0x710000].map(address=>({address,
       data:address===0x8000 ? newTable.subarray(0,0xc00) :
         address===0x710000 ? Buffer.alloc(0x18e0000,65) : Uint8Array.of(33)}));
     let downloaded;
-    const prepare=()=>prepareFlash({device:'sdgoods',io,md5,journal,images,
+    const prepare=(packageId='test-release',schema=12,version=13)=>prepareFlash({device:'sdgoods',io,md5,journal,images,packageId,
       onBackup:async blob=>{downloaded=JSON.parse(await blob.text());},
-      validateSource:(nvs,photos)=>validatePlayerSource(nvs,photos,12,13,'sg_stickmon')});
+      validateSource:(nvs,photos)=>validatePlayerSource(nvs,photos,schema,version,'sg_stickmon',loadModule)});
     assert.equal((await inspectMigrationState(io,md5,journal)).state,'normal');
     if (invalid) {
       await assert.rejects(prepare(),/无法完整转换/);
@@ -82,6 +84,8 @@ for (const [blocks,scenario] of [[192,'archive'],[448,'archive'],[192,'nvs'],[44
       assert.deepEqual(Buffer.from(core.fromBase64(downloaded.partitions.userdata,user.length)),user);
       return;
     }
+    await assert.rejects(prepare('wrong-validator',13,14),/版本不一致/);
+    assert.deepEqual(writes,[]);
     let plan=await prepare();
     const rawBackup=journal.file;
     assert.deepEqual(Buffer.from(core.fromBase64(rawBackup.partitions.userdata,user.length)),user);
@@ -101,11 +105,14 @@ for (const [blocks,scenario] of [[192,'archive'],[448,'archive'],[192,'nvs'],[44
       await io.write(image.address,image.data);await plan.afterImage(image);
     }
     assert.equal((await inspectMigrationState(io,md5,journal)).state,'pending');
+    const beforeResume = writes.length;
+    await assert.rejects(prepare('other-release'),/同一个固件包/);
+    assert.equal(writes.length,beforeResume);
     // 第二种旧布局模拟清空浏览器后，通过用户下载的同一份备份恢复。
-    if (blocks===448) { delete journal.file; delete journal.step;
+    if (blocks===448) { delete journal.file; delete journal.step; delete journal.packageId;
       assert.equal((await inspectMigrationState(io,md5,journal)).state,'uncertain');
-      plan=await prepareFlash({device:'sdgoods',io,md5,journal,images,recoveryFile:rawBackup,
-        validateSource:(nvs,photos)=>validatePlayerSource(nvs,photos,12,13,'sg_stickmon')});
+      plan=await prepareFlash({device:'sdgoods',io,md5,journal,images,packageId:'test-release',recoveryFile:rawBackup,
+        validateSource:(nvs,photos)=>validatePlayerSource(nvs,photos,12,13,'sg_stickmon',loadModule)});
     } else plan=await prepare();
     for (const image of plan.images) {
       await plan.beforeImage(image);await io.write(image.address,image.data);await plan.afterImage(image);
@@ -113,6 +120,7 @@ for (const [blocks,scenario] of [[192,'archive'],[448,'archive'],[192,'nvs'],[44
     await plan.finish();
     assert.equal((await inspectMigrationState(io,md5,journal)).state,'pending');
     // 重连时新表已经生效；不能再次导入旧文件覆盖玩家区。
+    await assert.rejects(prepare('other-release'),/同一个固件包/);
     const retry = await prepare();
     assert.ok(retry.images.every(image=>![0x8000,0x620000,0x640000].includes(image.address)));
     await retry.confirmBoot();

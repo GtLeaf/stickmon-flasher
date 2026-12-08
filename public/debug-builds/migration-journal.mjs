@@ -4,13 +4,14 @@ const core = shared.default || globalThis.DeviceBackupCore;
 export function openMigrationJournal(indexedDB = globalThis.indexedDB) {
   const open = () => new Promise((resolve,reject) => {
     if (!indexedDB) { reject(Error('浏览器无法保存迁移备份，请在启用 IndexedDB 的浏览器重试。')); return; }
-    const request = indexedDB.open('stickmon-usb-migrations',3);
+    const request = indexedDB.open('stickmon-usb-migrations',4);
     request.onupgradeneeded = ({oldVersion}) => {
       if (oldVersion < 1) {
         request.result.createObjectStore('originals');
         request.result.createObjectStore('pending');
       }
-      request.result.createObjectStore('phases');
+      if (oldVersion < 3) request.result.createObjectStore('phases');
+      request.result.createObjectStore('targets');
       if (oldVersion < 2) request.transaction.objectStore('originals').createIndex('deviceDate',['chip.mac','format','createdAt','sha256']);
     };
     request.onsuccess = () => resolve(request.result);
@@ -21,7 +22,7 @@ export function openMigrationJournal(indexedDB = globalThis.indexedDB) {
     const db = await open();
     try {
       return await new Promise((resolve,reject) => {
-        const tx = db.transaction(['pending','originals','phases'],mode,{durability:'strict'});
+        const tx = db.transaction(['pending','originals','phases','targets'],mode,{durability:'strict'});
         const pending = tx.objectStore('pending'), originals = tx.objectStore('originals');
         let result, reason;
         tx.oncomplete = () => resolve(result);
@@ -29,7 +30,7 @@ export function openMigrationJournal(indexedDB = globalThis.indexedDB) {
         operation(pending, originals, value => { result = value; }, error => {
           reason = error;
           tx.abort();
-        },tx.objectStore('phases'));
+        },tx.objectStore('phases'),tx.objectStore('targets'));
       });
     } finally { db.close(); }
   }
@@ -93,6 +94,27 @@ export function openMigrationJournal(indexedDB = globalThis.indexedDB) {
         };
       });
     },
+    target(mac) {
+      return transaction('readonly',(_pending,_originals,set,_fail,_phases,targets) => {
+        const request = targets.get(mac);
+        request.onsuccess = () => set(request.result);
+      });
+    },
+    bindTarget(mac,sha256,packageId) {
+      return transaction('readwrite',(pending,_originals,_set,fail,_phases,targets) => {
+        const pointer = pending.get(mac);
+        pointer.onsuccess = () => {
+          if (pointer.result !== sha256) { fail(Error('迁移记录已变化，请重新连接。')); return; }
+          const request = targets.get(mac);
+          request.onsuccess = () => {
+            if (request.result && request.result !== packageId) {
+              fail(Error('请选回上次迁移的同一个固件包。')); return;
+            }
+            targets.put(packageId,mac);
+          };
+        };
+      });
+    },
     mark(mac,sha256,phase) {
       return transaction('readwrite',(pending,_originals,_set,fail,phases) => {
         const pointer = pending.get(mac);
@@ -102,18 +124,19 @@ export function openMigrationJournal(indexedDB = globalThis.indexedDB) {
         };
       });
     },
-    async create(mac,backup,phase='backed-up') {
+    async create(mac,backup,phase='backed-up',packageId) {
       // Chromium 可能保留此来源的存储；用户下载的原件也可独立保存。
       try { await globalThis.navigator?.storage?.persist?.(); } catch { /* 以严格事务及回读结果为准 */ }
-      return transaction('readwrite',(pending,originals,_set,_fail,phases) => {
+      return transaction('readwrite',(pending,originals,_set,_fail,phases,targets) => {
         const existing = originals.getKey(backup.sha256);
         existing.onsuccess = () => { if (existing.result === undefined) originals.add(backup,backup.sha256); };
         phases.put(phase,mac);
+        if (packageId) targets.add(packageId,mac);
         pending.add(backup.sha256,mac);
       });
     },
     finish(mac,sha256,expectedPhase) {
-      return transaction('readwrite',(pending,_originals,_set,fail,phases) => {
+      return transaction('readwrite',(pending,_originals,_set,fail,phases,targets) => {
         const pointer = pending.get(mac);
         pointer.onsuccess = () => {
           if (pointer.result !== sha256) { fail(Error('待完成迁移已变化，原始备份保留。')); return; }
@@ -122,6 +145,7 @@ export function openMigrationJournal(indexedDB = globalThis.indexedDB) {
             if (expectedPhase !== undefined && expectedPhase !== (phase.result ?? 'legacy')) {
               fail(Error('迁移阶段已变化，请重新连接。')); return;
             }
+            targets.delete(mac);
             phases.delete(mac);
             pending.delete(mac); // 保留不可变原件。
           };

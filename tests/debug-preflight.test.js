@@ -59,18 +59,26 @@ test('新玩家不需要已有游戏档案，损坏的照片记录会阻止迁�
 });
 
 test('分区不足时停止；完整空白分区只获取同源预检程序', async t => {
-  const { validatePlayerSource } = await import('../public/debug-builds/preflight.mjs');
+  const { validatePlayerSource, loadPackagePreflight } = await import('../public/debug-builds/preflight.mjs');
   const wasmBytes = await readFile(path.join(__dirname, '../public/debug-builds/preflight.wasm'));
   const nvs = new Uint8Array(0x6000).fill(255);
   const photos = new Uint8Array(0xd0000).fill(255);
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
-    assert.equal(url.pathname.split('/').pop(), 'preflight.wasm');
+    assert.equal(url.pathname, '/packages/chansey/sdgoods/preflight.wasm');
     assert.equal(init?.body, undefined);
     return new Response(wasmBytes);
   });
   await assert.rejects(validatePlayerSource(nvs.subarray(4096), photos), /长度/);
   await assert.rejects(validatePlayerSource(nvs, photos.subarray(4096)), /长度/);
   assert.equal(fetch.mock.callCount(), 0);
-  await validatePlayerSource(nvs, photos);
+  const sha256 = require('node:crypto').createHash('sha256').update(wasmBytes).digest('hex');
+  const manifest = {preflight:{name:'preflight.wasm',size:wasmBytes.length,sha256}};
+  const url = 'https://example.test/packages/chansey/sdgoods/manifest.json';
+  const load = () => loadPackagePreflight(manifest,url,()=>{},()=>{});
+  await validatePlayerSource(nvs, photos,12,13,'stickmon',load);
+  await assert.rejects(validatePlayerSource(nvs, photos,13,14,'sg_stickmon',load),/版本不一致/);
+  await assert.rejects(loadPackagePreflight({},url,()=>{},()=>{}),/缺少配套/);
   assert.equal(fetch.mock.callCount(), 1);
+  await assert.rejects(loadPackagePreflight({preflight:{...manifest.preflight,sha256:'0'.repeat(64)}},
+    url,()=>{},()=>{}),/SHA-256/);
 });

@@ -159,21 +159,21 @@ test('按 NVS 标记选择存档来源，独立报告旧相册状态', async t =
   const { readFile } = require('node:fs/promises');
   const { validatePlayerSource } = await import('../public/debug-builds/preflight.mjs');
   const wasm = await readFile(require.resolve('../public/debug-builds/preflight.wasm'));
-  t.mock.method(globalThis, 'fetch', async () => new Response(wasm));
+  const validate = (nvs,photos) => validatePlayerSource(nvs,photos,12,13,'stickmon',() => WebAssembly.compile(wasm));
   const state = await readFile(require.resolve('./fixtures/preflight/computer-expansion-raw12-wallpaper.bin'));
   const nvs = Buffer.alloc(0x6000, 0xff);
   const photos = Buffer.alloc(0xd0000, 0xff);
   nvs.set(nvsFixture({state, marker:false}));
-  assert.equal((await validatePlayerSource(nvs, photos)).photoWarning, undefined);
+  assert.equal((await validate(nvs, photos)).photoWarning, undefined);
   photos[0] = 0;
-  assert.match((await validatePlayerSource(nvs, photos)).photoWarning, /旧相册/);
+  assert.match((await validate(nvs, photos)).photoWarning, /旧相册/);
 
   nvs.set(nvsFixture({state:Buffer.from('bad'), marker:false}));
-  await assert.rejects(validatePlayerSource(nvs, photos), /固件无法迁移/);
+  await assert.rejects(validate(nvs, photos), /固件无法迁移/);
   nvs.set(nvsFixture({state, marker:true}));
-  await assert.rejects(validatePlayerSource(nvs, photos), /磨损均衡/);
+  await assert.rejects(validate(nvs, photos), /磨损均衡/);
   photos.fill(0xff);
-  await assert.rejects(validatePlayerSource(nvs, photos), /固件无法迁移/);
+  await assert.rejects(validate(nvs, photos), /固件无法迁移/);
 });
 
 test('完整 NVS 没有可用页时停止', async () => {

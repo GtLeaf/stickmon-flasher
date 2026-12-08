@@ -3,9 +3,15 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolveParts } from '../public/debug-builds/package-v2.mjs';
 
+import { validateRecords } from '../public/debug-builds/preflight-firmware.mjs';
+
 try {
-  const { manifest, table } = JSON.parse(readFileSync(0, 'utf8'));
+  const { manifest, table, wasm } = JSON.parse(readFileSync(0, 'utf8'));
   resolveParts(manifest, Buffer.from(table, 'base64'), bytes => createHash('md5').update(bytes).digest('hex'));
+  if (wasm) {
+    const module = await WebAssembly.compile(Buffer.from(wasm,'base64'));
+    await validateRecords(module,new Map(),new Map(),manifest.saveSchema,manifest.saveVersion);
+  }
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

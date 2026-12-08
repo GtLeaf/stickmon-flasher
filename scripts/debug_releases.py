@@ -77,8 +77,8 @@ def managed_metadata(release):
     return meta
 
 
-def unpack(archive_path, directory=None):
-    """只解出清单声明的平面 bin 文件；上传前与部署前调用同一套校验。"""
+def unpack(archive_path, directory=None, require_preflight=False):
+    """只解出清单声明的镜像和浏览器预检程序；上传前与部署前调用同一套校验。"""
     if archive_path.stat().st_size > MAX_ARCHIVE:
         raise ValueError(f'{archive_path.name} 超过单个设备包的大小限制')
     with zipfile.ZipFile(archive_path) as archive:
@@ -108,11 +108,28 @@ def unpack(archive_path, directory=None):
                 table = data
             if directory is not None:
                 (directory / name).write_bytes(data)
+        wasm = b''
+        if 'preflight' in manifest:
+            check = manifest['preflight']
+            name = 'preflight.wasm'
+            if (not isinstance(check, dict) or check.get('name') != name or name not in names
+                    or not 8 <= archive.getinfo(name).file_size <= 2 * 1024 * 1024
+                    or archive.getinfo(name).file_size != check.get('size')):
+                raise ValueError('固件包的存档预检程序缺失或长度不符')
+            wasm = archive.read(name)
+            if hashlib.sha256(wasm).hexdigest() != check.get('sha256'):
+                raise ValueError('固件包的存档预检程序 SHA256 不符')
+            names.remove(name)
+            if directory is not None:
+                (directory / name).write_bytes(wasm)
+        elif require_preflight and manifest.get('saveMigration') in ('sdgoods-lite-1', 'v2-lite-1'):
+            raise ValueError('新上传的迁移固件包必须包含配套预检程序')
         if names:
             raise ValueError(f'设备包包含清单之外的文件：{sorted(names)}')
-        payload = json.dumps({'manifest': manifest, 'table': base64.b64encode(table).decode()})
+        payload = json.dumps({'manifest': manifest, 'table': base64.b64encode(table).decode(),
+                              'wasm': base64.b64encode(wasm).decode()})
         validation = subprocess.run(['node', Path(__file__).with_name('validate-debug-layout.mjs')],
-                                    input=payload, text=True, capture_output=True)
+                                    input=payload, text=True, capture_output=True, timeout=30)
         if validation.returncode:
             raise ValueError(f'{archive_path.name} 的烧录布局无效：{validation.stderr.strip()}')
         if directory is not None:

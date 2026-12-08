@@ -193,7 +193,7 @@ async function validatePlayer(original,validateSource) {
 }
 
 export async function prepareFlash({io,device,project='stickmon',images,md5,report=()=>{},
-    journal=openMigrationJournal(),validateSource,onBackup=noop,recoveryFile,finishBlankInstall=false}) {
+    journal=openMigrationJournal(),packageId,validateSource,onBackup=noop,recoveryFile,finishBlankInstall=false}) {
   const chip = await io.identity();
   const tableImage = images.find(image => image.address === TABLE);
   const target = recognizeLayout(tableImage?.data,md5);
@@ -240,6 +240,8 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
     await journal.finish(chip.mac,pending.sha256,'backed-up');
     pending = phase = undefined;
   }
+  const previousTarget = pending && await journal.target?.(chip.mac);
+  if (previousTarget && previousTarget !== packageId) throw Error('请选回上次迁移的同一个固件包，再继续迁移。');
   if (pending && phase !== 'legacy' && !phases.includes(phase)) throw Error('本机迁移记录发生变化，请重新连接。');
   if (pending && !alignedLayout(target)) throw Error('此设备有待完成的 Lite 迁移，请先重试对应的迁移固件。');
   if (legacyLayout(current,device) && !pending && !recoveryFile && await hasRelocationEvidence(io,md5,current)) {
@@ -279,8 +281,13 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
     if (imported && !pending) throw Error('设备已使用新版分区表，请移除迁移原件，直接更新以保留当前存档。');
     const plan = writePlan(images,false);
     if (pending) {
+      // 首启后 otadata 可能已经更新；用不可变的引导、应用、资源确认旧记录的目标。
+      if (!previousTarget && packageId && !await imagesMatch(io,images.filter(image => image.address !== TABLE && image.address !== 0xf000),md5)) {
+        throw Error('所选固件与上次已写入的镜像不符，请选回上次迁移的固件包。');
+      }
       const original = imported || await decodeOriginal(pending,chip,device,md5);
       if (original.blob) await onBackup(original.blob);
+      if (packageId && !previousTarget) await journal.bindTarget(chip.mac,pending.sha256,packageId);
       plan.originalBackup = original.blob;
       const complete = () => journal.finish(chip.mac,pending.sha256);
       if (device === 'sdgoods') plan.confirmBoot = complete;
@@ -309,7 +316,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   }
   async function persist(initialPhase) {
     stage('保存本机迁移备份');
-    await journal.create(chip.mac,file,initialPhase);
+    await journal.create(chip.mac,file,initialPhase,packageId);
     const stored = await journal.get(chip.mac);
     if (!stored || stored.sha256 !== file.sha256) throw Error('迁移备份回读失败。');
     const {sha256,...body} = stored;
@@ -377,6 +384,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
       firmwareReady = await imagesMatch(io,firmware,md5);
     }
     if (!pending) await persist(resumeAt);
+    else if (packageId && !previousTarget) await journal.bindTarget(chip.mac,file.sha256,packageId);
     if (phase === 'legacy') {
       // 旧记录没有阶段；先记下物理证据揭示的最高阶段，再进行下一次写入。
       await journal.mark(chip.mac,file.sha256,resumeAt);

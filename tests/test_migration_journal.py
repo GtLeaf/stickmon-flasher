@@ -106,11 +106,14 @@ class MigrationJournalTest(unittest.TestCase):
                 page.evaluate('b => j.create(mac,b)', second)
                 page.evaluate('sha => j.finish(mac,sha)', second['sha256'])
                 # 换浏览器导入，或同一份原件重新成为待处理指针时，复用已有记录。
-                page.evaluate("b => j.create(mac,b,'copying-photos')", first)
+                page.evaluate("b => j.create(mac,b,'copying-photos','chansey')", first)
+                self.assertEqual(page.evaluate('j.target(mac)'), 'chansey')
+                self.assertFalse(page.evaluate("sha => j.bindTarget(mac,sha,'other').then(()=>true,()=>false)", first['sha256']))
                 self.assertEqual(page.evaluate('async () => (await j.latest(mac,(await j.get(mac)).sha256)).sha256'), first['sha256'])
                 self.assertEqual(page.evaluate('latest()'), second['sha256'])
                 page.evaluate("sha => j.finish(mac,sha,'copying-photos')", first['sha256'])
                 self.assertIsNone(page.evaluate('j.phase(mac)'))
+                self.assertIsNone(page.evaluate('j.target(mac)'))
                 for other in [backup(MAC[:-1] + '1', 9), {**backup(MAC, 8), 'sha256': '0' * 64},
                               {**backup(MAC, 7), 'format': 'stickmon-blank-install'}]:
                     page.evaluate('async b => { await j.create(b.chip.mac,b); await j.finish(b.chip.mac,b.sha256); }', other)

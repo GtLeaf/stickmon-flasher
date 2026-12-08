@@ -1,0 +1,42 @@
+{
+  "1422d22f3a20eca59abc9131cfbf5db0577980af188f61b3be9caaf0a2ff2adb": {
+    "device": "waveshare-v2",
+    "revision": "c9d2b78e52d62aacfd9206cac1bd9de7f90e5b1f",
+    "sha256": "a24987cb2a4bcac814950724ff9d460d5faf3f9ce4fd49987785de3defeb0945"
+  },
+  "15034967ebbfd57b8d153e2e469086d80825c2d96958d47a8a6b6b2e1bbaf516": {
+    "device": "waveshare-v2",
+    "revision": "1e34e568c33f1c6af5146b36f30aa195c4abe926",
+    "sha256": "a24987cb2a4bcac814950724ff9d460d5faf3f9ce4fd49987785de3defeb0945"
+  },
+  "22454ee4007ef015ede407829a9c32624bcf6595979724fab155ab479628d06f": {
+    "device": "waveshare-v2",
+    "revision": "ed431a1ba69a6589bedf59eab7b15b3bd3439e57",
+    "sha256": "3c93f09aa457ccad93ed7e4fb196654c3bffa5b1b91eec481acf660ce1c72108"
+  },
+  "81acb2fa6248842356395fa8403743b5cb9802b15bcae67279e2ab09196c37f9": {
+    "device": "waveshare-v2",
+    "revision": "0cb555b89f8b8ce512b7312ff276d30392b742b3",
+    "sha256": "a24987cb2a4bcac814950724ff9d460d5faf3f9ce4fd49987785de3defeb0945"
+  },
+  "adcce5231c3d6dd6cacc03480c46ba3dd907d17f3ccaefee9c4484b08fd9e264": {
+    "device": "sdgoods",
+    "revision": "45ae462808ac4ccc6226fea59f952aef9ab2f8ec",
+    "sha256": "f26fc02daedbec04785354e77b4e026ca12742eedbf52dec8129e52a83780546"
+  },
+  "b51f9445455cf8c0810487c4cb8be5d4ee7a1d9e223b0720c3e33a9b72b0628a": {
+    "device": "sdgoods",
+    "revision": "c3501a065a58fa87e80c7c20d89af47844da912b",
+    "sha256": "0b380dade692d2f656918fb77363e1b003c3b5debad9f6e52cf7cbed34aebc99"
+  },
+  "be76a814c239ef9e3a276aa95e0b0d9c5f1e6ca0b44f8d3130cf6f405796b002": {
+    "device": "waveshare-v2",
+    "revision": "bfdbb9b21c641ce7f3ca284227c3c4809aab0388",
+    "sha256": "d24119d231f1a128709dec3ed2976752428c855232607be9aab660e2b5888678"
+  },
+  "f3f53de536402a294310dec6444fc9e516fd5e8fbf7833da3501e85265160bc5": {
+    "device": "waveshare-v2",
+    "revision": "9b730c860241774a3d9e78f5b98e02a2dda81a47",
+    "sha256": "d24119d231f1a128709dec3ed2976752428c855232607be9aab660e2b5888678"
+  }
+}

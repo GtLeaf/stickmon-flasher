@@ -18,6 +18,15 @@ export function validateManifest(manifest) {
       ![manifest.saveSchema, manifest.saveVersion].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw Error('调试包缺少目标固件的存档版本。');
   }
+  if (manifest.preflight !== undefined) {
+    const check = manifest.preflight;
+    if (!['v2-lite-1','sdgoods-lite-1'].includes(manifest.saveMigration) ||
+        check?.name !== 'preflight.wasm' || !Number.isSafeInteger(check.size) ||
+        check.size < 8 || check.size > 2 * 1024 * 1024 || typeof check.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(check.sha256) ||
+        check.saveSchema !== manifest.saveSchema || check.saveVersion !== manifest.saveVersion) {
+      throw Error('固件包的存档预检清单无效。');
+    }
+  }
   const flashSize = manifest.flashMB * 1048576;
   const { bootloaderOffset, partitionsOffset, files } = manifest;
   if (![bootloaderOffset, partitionsOffset].every(n => Number.isSafeInteger(n) && n >= 0 && n % sector === 0) ||

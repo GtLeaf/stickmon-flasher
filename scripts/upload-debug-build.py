@@ -15,7 +15,7 @@ from debug_releases import (download_asset, gh, notes_for, releases, require_rep
 def describe(project, project_name, commit, summary, devices):
     packages = []
     for slug, name, path in devices:
-        unpack(path)
+        unpack(path, require_preflight=True)
         packages.append({'id': slug, 'name': name, 'sha256': sha256(path)})
     meta = {'project': project, 'projectName': project_name, 'commit': commit,
             'summary': summary, 'devices': sorted(packages, key=lambda d: d['id'])}

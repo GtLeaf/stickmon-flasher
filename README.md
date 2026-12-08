@@ -23,6 +23,10 @@ ADMIN_PASSWORD=你的口令 pnpm run dev
 在固件工程完成本次构建后，从刷机站仓库执行以下命令。打包机需有 Node.js、Python 3、`zip` 和 `gh`。示例中的两个设备应来自同一版游戏源码。只调试一台时，只打它的包，并只传一组 `--device`。
 
 ```bash
+# 支持存档迁移的固件需要 WASI SDK 27.0。使用构建该固件的同一份源码打包。
+export WASI_SDK_PATH=/path/to/wasi-sdk-27.0
+export STICKMON_FIRMWARE_SOURCE=/path/to/StickMon
+
 # 微雪 V2 Lite 使用 ESP-IDF 构建目录
 node scripts/package-debug-build.mjs waveshare-v2 ../StickMon/firmware/amoled_1_8_v2/build-lite-debug /tmp/waveshare-v2.zip
 
@@ -36,6 +40,8 @@ python3 scripts/upload-debug-build.py --repo GtLeaf/stickmon-flasher \
   --device waveshare-v2 '微雪 V2 Lite' /tmp/waveshare-v2.zip \
   --device sdgoods '谷仓' /tmp/sdgoods.zip
 ```
+
+迁移固件 ZIP 还包含该版的浏览器存档预检程序。上传时会校验程序摘要和编译时的存档版本。刷机时，网站用它在浏览器内试读迁移前的存档。
 
 打包保留二进制分区表。浏览器先校验镜像，再按表中各目标分区的地址写入。引导程序与分区表自身的地址来自构建参数或对应设备的发布格式。用户自行选择对应机型。调试包若改变了原设备的分区布局，升级前应备份重要存档和照片。
 

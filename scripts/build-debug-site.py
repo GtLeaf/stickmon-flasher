@@ -4,12 +4,35 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 from debug_releases import download_asset, gh, managed_metadata, releases, require_repo, sha256, unpack
 
 PUBLIC = Path(__file__).resolve().parents[1] / 'public'
 KEEP = 10
+
+
+def attach_historical_preflight(manifest, archive_hash, slug, destination):
+    # 历史 ZIP 保持发布时的摘要。在站点包目录中补齐已核对来源的预检。
+    registry = Path(__file__).with_name('historical-preflight')
+    entry = json.loads((registry / 'index.json').read_text()).get(archive_hash)
+    if not entry:
+        return
+    if entry['device'] != slug:
+        raise ValueError('历史固件包与预检机型不符')
+    digest = entry['sha256']
+    source = registry / (digest + '.wasm')
+    if not source.exists():
+        source = PUBLIC / 'debug-builds' / 'preflight.wasm'
+    if sha256(source) != digest:
+        raise ValueError('历史预检程序的 SHA256 不符')
+    name = 'preflight.wasm'
+    manifest['preflight'] = dict(name=name, size=source.stat().st_size, sha256=digest,
+                                 saveSchema=manifest['saveSchema'], saveVersion=manifest['saveVersion'])
+    subprocess.run(['node', Path(__file__).with_name('check-preflight.mjs'), source,
+                    str(manifest['saveSchema']), str(manifest['saveVersion'])], check=True)
+    shutil.copyfile(source, destination / name)
 
 
 def assemble(snapshot, download, public, output):
@@ -59,7 +82,9 @@ def assemble(snapshot, download, public, output):
             manifest = json.loads(manifest_path.read_text())
             if manifest['schema'] == 1:
                 manifest.update(schema=2, saveMigration='layout-check-1')
-                manifest_path.write_text(json.dumps(manifest, ensure_ascii=False) + '\n')
+            elif manifest.get('saveMigration') in ('sdgoods-lite-1', 'v2-lite-1') and 'preflight' not in manifest:
+                attach_historical_preflight(manifest, device['sha256'], slug, dest)
+            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False) + '\n')
             build['devices'].append({'id': slug, 'name': device['name'],
                                      'manifest': (dest / 'manifest.json').relative_to(page).as_posix(),
                                      'download': archive.relative_to(page).as_posix()})

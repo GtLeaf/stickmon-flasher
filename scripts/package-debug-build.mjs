@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto';
 import { chmod, utimes, mkdtemp, readFile, rename, rm, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import usb from '../public/usb-partition-table.js';
 import { resolveParts } from '../public/debug-builds/package-v2.mjs';
+import { validateRecords } from '../public/debug-builds/preflight-firmware.mjs';
 
 const hash = (algorithm, bytes) => createHash(algorithm).update(bytes).digest('hex');
 const sha = bytes => hash('sha256', bytes);
@@ -95,7 +96,7 @@ async function sdgoods(dir) {
       'otadata.bin': 0x2000, 'resmeta.bin': 0x10000 } };
 }
 
-export async function packageBuild(target, source, destination) {
+export async function packageBuild(target, source, destination, firmwareSource = process.env.STICKMON_FIRMWARE_SOURCE) {
   if (!['sdgoods', 'waveshare-v2'].includes(target)) throw Error('目标必须为 waveshare-v2 或 sdgoods');
   if (path.extname(destination) !== '.zip') throw Error('输出文件须为 .zip');
   const dir = path.resolve(source);
@@ -146,6 +147,18 @@ export async function packageBuild(target, source, destination) {
   await mkdir(parent, { recursive: true });
   const staging = await mkdtemp(path.join(parent, '.debug-build-'));
   try {
+    if (manifest.saveSchema !== undefined) {
+      // 原生发布目录有时在仓库外；此时由调用者传入构建固件时的源码。
+      const root = firmwareSource || execFileSync('git',['-C',dir,'rev-parse','--show-toplevel'],{encoding:'utf8'}).trim();
+      const name = 'preflight.wasm';
+      const file = path.join(staging,name);
+      execFileSync('bash',[fileURLToPath(new URL('./build-preflight.sh',import.meta.url)),root,file],{stdio:'inherit'});
+      const bytes = await readFile(file);
+      const {saveSchema,saveVersion} = manifest;
+      await validateRecords(await WebAssembly.compile(bytes),new Map(),new Map(),saveSchema,saveVersion);
+      manifest.preflight = {name,size:bytes.length,sha256:sha(bytes),saveSchema,saveVersion};
+      images.set(name,bytes);
+    }
     const archive = path.join(staging, 'package.zip');
     await writeFile(path.join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
     for (const [name, bytes] of images) await writeFile(path.join(staging, name), bytes);

@@ -91,7 +91,7 @@ async function loadPackage(manifestUrl, progress, log) {
   progress({stage:'layout',file:table.name,label:'分区布局'});
   const parts = resolveParts(manifest,files.get(table.name),md5);
   log('分区表校验通过，准备写入 '+parts.length+' 个镜像');
-  return {manifest, images:parts.map(({file,address}) => ({file,address,data:files.get(file),label:labels.get(file)}))};
+  return {manifest, url, images:parts.map(({file,address}) => ({file,address,data:files.get(file),label:labels.get(file)}))};
 }
 
 async function readRecoveryFile(blob) {
@@ -177,11 +177,13 @@ export async function connect(log = () => {}, journal = openMigrationJournal()) 
     safeToReset = undefined;
     const plan = await prepareFlash({
       io:storage, device:selection.device, project:selection.project, images:pkg.images, md5, report, journal, recoveryFile, finishBlankInstall:selection.finishBlankInstall,
+      packageId:[pkg.url.pathname,...pkg.manifest.files.map(file => file.sha256)].join('/'),
       onBackup:blob => progress({stage:'backup-ready',blob}),
       async validateSource(nvs, photos) {
-        const { validatePlayerSource } = await import('./preflight.mjs');
+        const { validatePlayerSource, loadPackagePreflight } = await import('./preflight.mjs');
         const {photoWarning} = await validatePlayerSource(nvs, photos, pkg.manifest.saveSchema, pkg.manifest.saveVersion,
-          selection.device === 'sdgoods' ? 'sg_stickmon' : 'stickmon');
+          selection.device === 'sdgoods' ? 'sg_stickmon' : 'stickmon',
+          () => loadPackagePreflight(pkg.manifest,pkg.url,progress,log));
         if (photoWarning) progress({stage:'photo-warning', label:photoWarning});
       },
     });
