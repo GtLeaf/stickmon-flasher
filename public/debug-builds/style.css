@@ -135,3 +135,8 @@ dialog.save-panel { height: auto; max-height: 90dvh; overflow-y: auto; padding: 
 .feedback.checking::before { content: ''; display: inline-block; width: .72em; height: .72em; margin-right: 8px; border: 2px solid var(--line); border-top-color: var(--amber); border-radius: 50%; animation: flash-check .8s linear infinite; }
 @keyframes flash-check { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .feedback.checking::before { animation: none; } }
+
+.monitor { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.monitor header { display: flex; align-items: center; justify-content: space-between; }
+.monitor-close { font-size: 1.5rem; }
+.monitor pre { height: clamp(10rem, 32dvh, 24rem); overflow: auto; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: .875rem/1.5 ui-monospace, monospace; }

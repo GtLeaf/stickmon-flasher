@@ -14,10 +14,21 @@ PAGE = 'https://pages.test/repo/debug-builds/'
 FILES = Path(__file__).resolve().parents[1] / 'public' / 'debug-builds'
 FAKE_DRIVER = """
 export function isSupported() { return window.usbSupported; }
+export async function selectPort() {
+  window.selections = (window.selections || 0) + 1;
+  return window.port = {
+    async open() {
+      window.monitorOpened = (window.monitorOpened || 0) + 1;
+      this.readable = new ReadableStream({start(c) { window.serialStream = c; }});
+    },
+    async close() { window.monitorClosed = true; this.readable = null; }
+  };
+}
 export async function decodeBackup(file, device) {
   return {device,createdAt:'2026-11-30T05:00:00Z'};
 }
-export async function connect(log = () => {}) {
+export async function connect(log, journal, port) {
+  if (!port || port !== window.port || port.readable) throw Error('串口未释放或选择不一致');
   window.connections = (window.connections || 0) + 1;
   window.emitLog = log;
   log('Stub running...');
@@ -114,7 +125,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
             manifest = {'schema': 1} if path in self.old_targets else {'schema': 2, 'saveMigration': 'sdgoods-lite-1' if 'sdgoods' in path else 'v2-lite-1'}
             route.fulfill(content_type='application/json', body=json.dumps(manifest))
         else:
-            mime = {'': 'text/html', 'app.mjs': 'text/javascript', 'migration-protocol.mjs': 'text/javascript', 'flash-log.mjs': 'text/javascript', 'firmware-download.mjs':'text/javascript', 'save-panel.mjs':'text/javascript', 'style.css': 'text/css'}
+            mime = {'': 'text/html', 'app.mjs': 'text/javascript', 'serial-monitor.mjs':'text/javascript', 'migration-protocol.mjs': 'text/javascript', 'flash-log.mjs': 'text/javascript', 'firmware-download.mjs':'text/javascript', 'save-panel.mjs':'text/javascript', 'style.css': 'text/css'}
             route.fulfill(content_type=mime[path], path=FILES / (path or 'index.html'))
 
     def test_migration_progress_backup_and_unconfirmed_boot(self):
@@ -321,6 +332,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
         page = self.page
         page.goto(PAGE)
         page.get_by_role('button', name='连接 USB').click()
+        page.get_by_role('button',name='刷入方屏 · 12345678').click()
         page.evaluate("for (let i = 0; i < 80; ++i) window.emitLog('USB ' + i)")
         page.get_by_role('button', name='查看刷机日志').click()
         page.locator('#log-lines').evaluate('lines => { lines.scrollTop = 0 }')
@@ -369,6 +381,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
         page.goto(PAGE)
         page.evaluate("window.migrationState = 'pending'; window.pendingHash = 'original-hash'")
         page.get_by_role('button', name='连接 USB').click()
+        page.get_by_role('button',name='刷入waveshare-v2 · 12345678').click()
         expect(page.get_by_role('status')).to_contain_text('迁移待完成')
         with page.expect_download() as saved:
             page.get_by_role('link', name='下载迁移前备份').click()
@@ -389,6 +402,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
         page.goto(PAGE)
         page.evaluate("window.migrationState = 'uncertain'")
         page.get_by_role('button', name='连接 USB').click()
+        page.get_by_role('button',name='刷入waveshare-v2 · 12345678').click()
         expect(page.locator('.hint')).to_contain_text('版本历史')
         resume = page.get_by_role('button', name='继续上次迁移')
         choose = page.get_by_role('button', name='用迁移前备份继续')
@@ -428,6 +442,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
         page.goto(PAGE)
         page.evaluate("window.migrationState = 'pending'; window.pendingHash = 'different-hash'")
         page.get_by_role('button', name='连接 USB').click()
+        page.get_by_role('button',name='刷入waveshare-v2 · 12345678').click()
         expect(page.get_by_role('link', name='下载迁移前备份')).to_be_hidden()
         resume = page.get_by_role('button', name='继续上次迁移')
         for cancel in (True, False):
@@ -459,6 +474,47 @@ class DebugBuildsMobilePage(unittest.TestCase):
                 expect(page.get_by_role('dialog')).to_have_count(0)
                 page.evaluate('window.finishWrite()')
                 expect(page.get_by_role('status')).to_have_text('刷入完成')
+
+    def test_monitor_handoff_and_reconnect(self):
+        page = self.page
+        page.goto(PAGE)
+        page.get_by_role('button', name='连接 USB').click()
+        self.assertIsNone(page.evaluate('window.connections'))
+        self.assertIsNone(page.evaluate('window.monitorOpened'))
+        terminal = page.get_by_role('button', name='终端', exact=True)
+        terminal.click()
+        panel = page.get_by_role('region', name='串口监视器')
+        expect(panel).to_contain_text('已连接，等待设备日志')
+        page.evaluate("""() => { const bytes = new TextEncoder().encode('日志一');
+          serialStream.enqueue(bytes.slice(0, 2)); serialStream.enqueue(bytes.slice(2)); }""")
+        expect(panel.locator('pre')).to_have_text('日志一')
+        panel.get_by_role('button', name='暂停滚动').click()
+        page.evaluate("serialStream.enqueue(new TextEncoder().encode('日志二'))")
+        expect(panel.locator('pre')).to_contain_text('日志二')
+        panel.get_by_role('button', name='恢复滚动').click()
+        page.evaluate("serialStream.close()")
+        expect(panel).to_contain_text('设备已断开')
+        expect(panel.locator('pre')).to_contain_text('日志一')
+        panel.get_by_role('button', name='重新连接').click()
+        expect(panel).to_contain_text('已连接，等待设备日志')
+        panel.get_by_role('button', name='关闭终端').click()
+        expect(panel).to_be_hidden()
+        terminal.click()
+        expect(panel).to_contain_text('已连接，等待设备日志')
+        self.assertEqual(page.evaluate('window.selections'), 2)
+        page.get_by_role('button', name='刷入方屏 · 12345678').click()
+        expect(page.get_by_role('status')).to_contain_text('正在写入')
+        self.assertEqual(page.evaluate('window.connections'), 1)
+        self.assertEqual(page.evaluate('window.selections'), 2)
+        page.evaluate('window.finishWrite()')
+        expect(page.get_by_role('status')).to_contain_text('刷入完成')
+        terminal.click()
+        expect(panel.locator('pre')).to_contain_text('日志二')
+        page.evaluate("Object.defineProperty(navigator, 'clipboard', {value:{writeText: async s => window.monitorCopy = s}})")
+        panel.get_by_role('button', name='复制日志').click()
+        self.assertEqual(page.evaluate('window.monitorCopy'), '日志一日志二')
+        panel.get_by_role('button', name='清空').click()
+        expect(panel.locator('pre')).to_be_empty()
 
     def test_backup_mismatch(self):
         self.builds = [build('测试', 'stickmon', ['sdgoods'])]

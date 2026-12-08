@@ -33,6 +33,19 @@
       </div>
     </div>
   </dialog>
+  <template id="monitor-template">
+    <section class="monitor" aria-label="串口监视器" hidden>
+      <header><h2>串口监视器</h2><button type="button" class="icon-button monitor-close" aria-label="关闭终端">×</button></header>
+      <p class="monitor-status build-meta" aria-live="polite"></p>
+      <pre tabindex="0" aria-label="设备运行日志"></pre>
+      <div class="actions">
+        <button type="button" class="action monitor-reconnect" hidden>重新连接</button>
+        <button type="button" class="action monitor-pause" aria-pressed="false">暂停滚动</button>
+        <button type="button" class="action monitor-copy">复制日志</button>
+        <button type="button" class="action monitor-clear">清空</button>
+      </div>
+    </section>
+  </template>
   <template id="log-entry">
     <button type="button" class="icon-button log-entry" aria-label="查看刷机日志" title="查看刷机日志" aria-haspopup="dialog" aria-controls="flash-log">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m7 0h5"/></svg>

@@ -106,12 +106,16 @@ async function readRecoveryFile(blob) {
   return file;
 }
 
-export async function connect(log = () => {}, journal = openMigrationJournal()) {
+export async function selectPort() {
   if (!isSupported()) throw Error('请在 HTTPS 页面使用支持 USB 串口的浏览器。');
   // 必须直接在点击事件中打开授权框；Android 即使提供蓝牙 Web Serial 也使用 USB 选择器。
-  const port = useWebUSB()
+  return useWebUSB()
     ? new CdcPort(await navigator.usb.requestDevice({ filters: [{ classCode: 2, subclassCode: 2 }] }))
     : await navigator.serial.requestPort();
+}
+
+export async function connect(log = () => {}, journal = openMigrationJournal(), selectedPort) {
+  const port = selectedPort || await selectPort();
   const transport = new FlashTransport(port, false);
   let partial = '';
   let onFlashLine;

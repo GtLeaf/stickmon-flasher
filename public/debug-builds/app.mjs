@@ -1,6 +1,7 @@
 // GitHub Pages 调试固件目录。所有文件链接均相对于本站当前页面。
 import {migrationProtocol} from './migration-protocol.mjs';
 import { openSavePanel } from './save-panel.mjs';
+import { createMonitorPanel } from './serial-monitor.mjs';
 import { createFlashLog } from './flash-log.mjs';
 
 export function indexCatalog(catalog) {
@@ -57,8 +58,8 @@ async function start() {
   let projects;
   let driver;
   let driverFailed = false;
-  let updateDriverControls;
-  let session;
+  let updateDriverControls, deviceLost;
+  let session, port, monitor;
   let busy = false;
   const picker = document.querySelector('#picker');
   const projectsPanel = document.querySelector('#projects-panel');
@@ -147,11 +148,13 @@ async function start() {
 
   async function openPicker() {
     if (busy) return;
-    if (session) {
+    if (port || session || monitor?.visible) {
       busy = true;
       updateDriverControls();
       try {
+        await monitor?.stop();
         await closeSession();
+        port = undefined;
       } catch (error) {
         const status = view.querySelector('[role="status"]');
         status.classList.add('error');
@@ -170,7 +173,7 @@ async function start() {
     if (backupUrl) URL.revokeObjectURL(backupUrl);
     backupUrl = undefined;
     view.replaceChildren();
-    updateDriverControls = undefined;
+    updateDriverControls = deviceLost = undefined;
     selector = undefined;
     if (!current) {
       const empty = element('section', null, 'notice');
@@ -215,6 +218,35 @@ async function start() {
     const controls = element('div', null, 'actions');
     const primary = button('', 'action primary', () => run());
     const finishBlank = button('校验并完成空板安装', 'action', () => run(true));
+    const panel = document.querySelector('#monitor-template').content.firstElementChild.cloneNode(true);
+    monitor = createMonitorPanel(panel, () => toggleTerminal(true), () => { port = undefined; deviceLost(); });
+    const terminal = button('终端', 'action', () => toggleTerminal());
+    terminal.setAttribute('aria-expanded', 'false');
+    panel.querySelector('.monitor-close').onclick = () => toggleTerminal();
+    async function toggleTerminal(reconnect = false) {
+      if (busy || session) return;
+      busy = true;
+      update();
+      try {
+        if (monitor.visible && !reconnect) {
+          await monitor.stop();
+          terminal.focus();
+        } else {
+          if (reconnect) {
+            port = await driver.selectPort();
+            nextAction = '';
+            showStatus('已选择 USB 设备。');
+          }
+          monitor.show(port);
+          panel.querySelector('.monitor-close').focus();
+        }
+      } catch (error) {
+        showStatus(error.name === 'NotFoundError' ? '未选择设备。' : error.message, true);
+      } finally {
+        busy = false;
+        update();
+      }
+    }
     const disconnect = button('断开连接', 'action', releaseConnection);
     const supportsSave = current.project === 'stickmon' && ['sdgoods','waveshare-v2'].includes(current.device);
     const manage = button('存档管理','action',() => openSaves());
@@ -240,7 +272,7 @@ async function start() {
     controls.append(primary);
     if (supportsMigration) controls.append(clearOriginal, recoveryInput);
     if (current.device === 'sdgoods' && supportsMigration) controls.append(finishBlank);
-    controls.append(manage, disconnect);
+    controls.append(terminal, manage, disconnect);
     function clearRecoveryFile() {
       recoveryFile = undefined;
       recoveryInput.value = '';
@@ -264,7 +296,10 @@ async function start() {
       clearRecoveryFile();
       backupLink.hidden = true;
       migrationState = 'normal';
-      session = await driver.connect(log.append);
+      const selectedPort = port || await driver.selectPort();
+      await monitor.stop();
+      port = selectedPort;
+      session = await driver.connect(log.append, undefined, selectedPort);
       if (supportsMigration) {
         inspectTarget(selected);
         try {
@@ -293,9 +328,9 @@ async function start() {
       if (busy || !supportsSave || !driver?.isSupported()) return;
       openSavePanel({
         device:current.device, name:selected.device.name,
-        connected:()=>Boolean(session), decode:driver.decodeBackup,
+        connected:()=>Boolean(port || session), decode:driver.decodeBackup,
         getSession:connectSelected,
-        release:closeSession, setBusy(value) { busy = value; update(); },
+        release:async () => { port = undefined; await closeSession(); }, setBusy(value) { busy = value; update(); },
       });
     }
     const logButton = document.querySelector('#log-entry').content.firstElementChild.cloneNode(true);
@@ -313,7 +348,7 @@ async function start() {
       backupLink.download = current.device+'-migration-'+createdAt.replace(/[:.]/g,'-')+'.stickmon-backup';
       backupLink.hidden = false;
     }
-    install.append(versionTitle, meta, hint, statusRow, meter, detail, photoWarning, backupLink, controls);
+    install.append(versionTitle, meta, hint, statusRow, meter, detail, photoWarning, backupLink, controls, panel);
     view.append(install, sectionTitle('版本历史', releases.length + ' 个版本'), list);
     for (const item of releases) {
       const label = element('label', null, 'release');
@@ -355,13 +390,16 @@ async function start() {
       logButton.hidden = !log.started;
       primary.disabled = busy || !supported || Boolean(recovering && incompatible);
       const flashLabel = '刷入' + selected.device.name + ' · ' + selected.build.commit.slice(0, 8);
-      primary.textContent = nextAction || (recovering ? '继续上次迁移' : session ? flashLabel : '连接 USB');
+      primary.textContent = nextAction || (recovering ? '继续上次迁移' : port || session ? flashLabel : '连接 USB');
       clearOriginal.hidden = !session || !uncertain || !recoveryFile || Boolean(nextAction);
       clearOriginal.disabled = busy;
       finishBlank.hidden = !session || !uncertain || Boolean(recoveryFile || nextAction);
       finishBlank.disabled = busy || incompatible;
       hint.hidden = busy || Boolean(nextAction);
-      disconnect.hidden = !session || busy || Boolean(nextAction);
+      terminal.hidden = !port && !monitor.visible && !monitor.hasLog;
+      terminal.disabled = busy || Boolean(session);
+      terminal.setAttribute('aria-expanded', String(monitor.visible));
+      disconnect.hidden = (!port && !session) || busy || Boolean(nextAction);
       manage.hidden = !supportsSave || Boolean(nextAction);
       controls.classList.toggle('single-action', Boolean(nextAction));
       manage.disabled = busy || !supported;
@@ -380,7 +418,7 @@ async function start() {
       } else if (session && uncertain) {
         hint.textContent = '无法确认上次迁移进度。点击「继续上次迁移」后请选择这台设备的迁移前备份。如果没有文件，请回到上次刷机的浏览器。';
       } else if (supported) {
-        hint.textContent = session ? '已连接 USB。请核对设备型号和所选版本，再开始刷入。'
+        hint.textContent = port || session ? '已选择设备。可打开终端查看日志，或刷入所选版本。'
           : '用 OTG 数据线连接手机与设备。安卓 USB 模式支持标准 CDC-ACM 串口。';
       } else if (driverFailed) {
         hint.textContent = 'USB 组件加载失败。请刷新页面重试。';
@@ -398,7 +436,9 @@ async function start() {
       busy = true;
       update();
       try {
+        await monitor.stop();
         await closeSession();
+        port = undefined;
         nextAction = '';
         feedback('已断开连接。');
       } catch (error) {
@@ -429,17 +469,27 @@ async function start() {
       progress.hidden = true;
       update();
       try {
-        if (!session) {
+        if (!port && !session) {
           log.begin(selected.device.name, selected.build.commit);
           logButton.hidden = false;
           feedback('请选择要连接的 USB 设备。');
-          await connectSelected();
+          port = await driver.selectPort();
           nextAction = '';
-          feedback(['pending','uncertain'].includes(migrationState) ? '已连接 USB，迁移待完成。' : '连接成功，可以刷入所选版本。');
+          feedback('已选择 USB 设备。');
+          if (monitor.visible) monitor.show(port);
         } else {
           if (!log.started) log.begin(selected.device.name, selected.build.commit);
           log.setTarget(selected.device.name, selected.build.commit);
           logButton.hidden = false;
+          if (!session) {
+            showStatus('正在连接刷机程序…');
+            await connectSelected();
+            if (['pending','uncertain'].includes(migrationState)) {
+              nextAction = '';
+              feedback('已连接 USB，迁移待完成。');
+              return;
+            }
+          }
           if (retryDownload) await session.checkConnection();
           phase = 'preflight';
           nextAction = '';
@@ -519,6 +569,7 @@ async function start() {
             feedback(result.manualResetRequired ? '刷入完成，请手动重启' : '刷入完成');
             detail.textContent = result.manualResetRequired ? '请按设备的 RESET 键。' : '设备已执行重启。';
           }
+          port = undefined;
           nextAction = '完成';
         }
       } catch (error) {
@@ -533,6 +584,7 @@ async function start() {
           nextAction = verifying ? '重新下载' : '重试下载';
         } else {
           try { await closeSession(); } catch (err) { log.append('关闭 USB 连接失败。'+err.message,{error:true}); }
+          port = undefined;
           nextAction = '重新连接 USB';
           if (['preflight','migration','backup-ready','device-verified','boot-check'].includes(phase)) {
             feedback('刷入已停止',true);
@@ -561,6 +613,7 @@ async function start() {
         update();
       }
     }
+    deviceLost = () => { nextAction = ''; showStatus('设备已断开'); update(); };
     updateDriverControls = update;
     update();
   }
@@ -621,7 +674,22 @@ async function start() {
   addEventListener('beforeunload', event => {
     if (busy) { event.preventDefault(); event.returnValue = ''; }
   });
-  addEventListener('pagehide', () => { if (!busy) closeSession().catch(() => {}); });
+  async function disconnected(event) {
+    const device = event.port || event.device || event.target;
+    if (!port || session || busy || (device !== port && device !== port.device)) return;
+    port = undefined;
+    busy = true;
+    updateDriverControls?.();
+    try { await monitor?.unplug(); }
+    catch { /* 拔线时浏览器可能已释放端口。 */ }
+    finally { busy = false; deviceLost?.(); }
+  }
+  navigator.serial?.addEventListener('disconnect', disconnected);
+  navigator.usb?.addEventListener('disconnect', disconnected);
+  addEventListener('pagehide', () => {
+    monitor?.stop().catch(() => {});
+    if (!busy) { port = undefined; closeSession().catch(() => {}); }
+  });
   addEventListener('pageshow', event => { if (event.persisted && projects) { render(); renderPicker(); } });
   await loadCatalog();
 }
