@@ -55,6 +55,10 @@ function buildMeta(build) {
 async function start() {
   const view = document.querySelector('#view');
   const log = createFlashLog();
+  const logButton = document.querySelector('#log-entry');
+  const logDialog = document.querySelector('#flash-log');
+  const switchLog = document.querySelector('#switch-log');
+  logButton.addEventListener('click', log.open);
   let projects;
   let driver;
   let driverFailed = false;
@@ -220,9 +224,14 @@ async function start() {
     const finishBlank = button('校验并完成空板安装', 'action', () => run(true));
     const panel = document.querySelector('#monitor-template').content.firstElementChild.cloneNode(true);
     monitor = createMonitorPanel(panel, () => toggleTerminal(true), () => { port = undefined; deviceLost(); });
-    const terminal = button('终端', 'action', () => toggleTerminal());
-    terminal.setAttribute('aria-expanded', 'false');
-    panel.querySelector('.monitor-close').onclick = () => toggleTerminal();
+    document.querySelector('#monitor-host').replaceChildren(panel);
+    switchLog.onclick = () => toggleTerminal();
+    logDialog.onclose = async () => {
+      if (monitor.visible) {
+        await monitor.stop();
+        update();
+      }
+    };
     async function toggleTerminal(reconnect = false) {
       if (busy || session) return;
       busy = true;
@@ -230,15 +239,13 @@ async function start() {
       try {
         if (monitor.visible && !reconnect) {
           await monitor.stop();
-          terminal.focus();
         } else {
           if (reconnect) {
             port = await driver.selectPort();
             nextAction = '';
             showStatus('已选择 USB 设备。');
           }
-          monitor.show(port);
-          panel.querySelector('.monitor-close').focus();
+          if (logDialog.open) monitor.show(port);
         }
       } catch (error) {
         showStatus(error.name === 'NotFoundError' ? '未选择设备。' : error.message, true);
@@ -272,7 +279,7 @@ async function start() {
     controls.append(primary);
     if (supportsMigration) controls.append(clearOriginal, recoveryInput);
     if (current.device === 'sdgoods' && supportsMigration) controls.append(finishBlank);
-    controls.append(terminal, manage, disconnect);
+    controls.append(manage, disconnect);
     function clearRecoveryFile() {
       recoveryFile = undefined;
       recoveryInput.value = '';
@@ -333,10 +340,8 @@ async function start() {
         release:async () => { port = undefined; await closeSession(); }, setBusy(value) { busy = value; update(); },
       });
     }
-    const logButton = document.querySelector('#log-entry').content.firstElementChild.cloneNode(true);
-    logButton.addEventListener('click', log.open);
     const statusRow = element('div', null, 'flash-status');
-    statusRow.append(status, logButton);
+    statusRow.append(status);
     const detail = element('p', '', 'flash-detail build-meta');
     const photoWarning = element('p', '', 'build-meta');
     photoWarning.hidden = true;
@@ -348,7 +353,7 @@ async function start() {
       backupLink.download = current.device+'-migration-'+createdAt.replace(/[:.]/g,'-')+'.stickmon-backup';
       backupLink.hidden = false;
     }
-    install.append(versionTitle, meta, hint, statusRow, meter, detail, photoWarning, backupLink, controls, panel);
+    install.append(versionTitle, meta, hint, statusRow, meter, detail, photoWarning, backupLink, controls);
     view.append(install, sectionTitle('版本历史', releases.length + ' 个版本'), list);
     for (const item of releases) {
       const label = element('label', null, 'release');
@@ -396,9 +401,10 @@ async function start() {
       finishBlank.hidden = !session || !uncertain || Boolean(recoveryFile || nextAction);
       finishBlank.disabled = busy || incompatible;
       hint.hidden = busy || Boolean(nextAction);
-      terminal.hidden = !port && !monitor.visible && !monitor.hasLog;
-      terminal.disabled = busy || Boolean(session);
-      terminal.setAttribute('aria-expanded', String(monitor.visible));
+      switchLog.hidden = !port && !monitor.visible && !monitor.hasLog;
+      switchLog.disabled = busy || Boolean(session);
+      switchLog.textContent = monitor.visible ? '刷机日志' : '设备日志';
+      logDialog.querySelector('#log-title').textContent = monitor.visible ? '设备日志' : '刷机日志';
       disconnect.hidden = (!port && !session) || busy || Boolean(nextAction);
       manage.hidden = !supportsSave || Boolean(nextAction);
       controls.classList.toggle('single-action', Boolean(nextAction));
@@ -418,7 +424,7 @@ async function start() {
       } else if (session && uncertain) {
         hint.textContent = '无法确认上次迁移进度。点击「继续上次迁移」后请选择这台设备的迁移前备份。如果没有文件，请回到上次刷机的浏览器。';
       } else if (supported) {
-        hint.textContent = port || session ? '已选择设备。可打开终端查看日志，或刷入所选版本。'
+        hint.textContent = port || session ? '已选择设备。可点右上角终端图标查看日志，或刷入所选版本。'
           : '用 OTG 数据线连接手机与设备。安卓 USB 模式支持标准 CDC-ACM 串口。';
       } else if (driverFailed) {
         hint.textContent = 'USB 组件加载失败。请刷新页面重试。';
