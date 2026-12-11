@@ -58,13 +58,21 @@ async function start() {
   const logButton = document.querySelector('#log-entry');
   const logDialog = document.querySelector('#flash-log');
   const switchLog = document.querySelector('#switch-log');
-  logButton.addEventListener('click', log.open);
   let projects;
   let driver;
   let driverFailed = false;
   let updateDriverControls, deviceLost;
   let session, port, monitor;
   let busy = false;
+  let monitorClosing = Promise.resolve();
+  logButton.addEventListener('click', async () => {
+    log.open();
+    await monitorClosing;
+    if (logDialog.open && port && !busy && !session && !monitor.visible) {
+      monitor.show(port);
+      updateDriverControls();
+    }
+  });
   const picker = document.querySelector('#picker');
   const projectsPanel = document.querySelector('#projects-panel');
   const devicesPanel = document.querySelector('#devices-panel');
@@ -227,8 +235,9 @@ async function start() {
     document.querySelector('#monitor-host').replaceChildren(panel);
     switchLog.onclick = () => toggleTerminal();
     logDialog.onclose = async () => {
-      if (monitor.visible) {
-        await monitor.stop();
+      if (!logDialog.open && monitor.visible) {
+        monitorClosing = monitor.stop().catch(error => showStatus('关闭串口失败。' + error.message, true));
+        await monitorClosing;
         update();
       }
     };
@@ -396,7 +405,6 @@ async function start() {
       const uncertain = migrationState === 'uncertain';
       const recovering = supportsMigration && session && (pending || uncertain);
       const incompatible = liteTarget === 'checking' || liteTarget === false;
-      logButton.hidden = !log.started;
       primary.disabled = busy || !supported || Boolean(recovering && incompatible);
       const flashLabel = '刷入' + selected.device.name + ' · ' + selected.build.commit.slice(0, 8);
       primary.textContent = nextAction || (recovering ? '继续上次迁移' : port || session ? flashLabel : '连接 USB');
@@ -481,7 +489,6 @@ async function start() {
       try {
         if (!port && !session) {
           log.begin(selected.device.name, selected.build.commit);
-          logButton.hidden = false;
           feedback('请选择要连接的 USB 设备。');
           port = await driver.selectPort();
           nextAction = '';
@@ -490,7 +497,6 @@ async function start() {
         } else {
           if (!log.started) log.begin(selected.device.name, selected.build.commit);
           log.setTarget(selected.device.name, selected.build.commit);
-          logButton.hidden = false;
           if (!session) {
             showStatus('正在连接刷机程序…');
             await connectSelected(true);

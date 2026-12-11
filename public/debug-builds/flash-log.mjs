@@ -2,6 +2,7 @@
 export function createFlashLog() {
   const dialog = document.querySelector('#flash-log');
   const lines = dialog.querySelector('#log-lines');
+  const empty = dialog.querySelector('#log-empty');
   const target = dialog.querySelector('#log-target');
   const latest = dialog.querySelector('#log-latest');
   const copy = dialog.querySelector('#copy-log');
@@ -22,6 +23,8 @@ export function createFlashLog() {
       const time = document.createElement('time');
       row.append(time, document.createElement('span'));
       lines.append(row);
+      empty.hidden = true;
+      copy.disabled = false;
     }
     row.firstElementChild.textContent = clock.format(new Date());
     lastKey = key;
@@ -38,7 +41,7 @@ export function createFlashLog() {
   }
 
   function syncDialog() {
-    if (history.state?.flashLog && attempt) {
+    if (history.state?.flashLog) {
       if (!dialog.open) {
         dialog.showModal();
         scrollToEnd();
@@ -104,7 +107,7 @@ export function createFlashLog() {
     setTarget,
     get started() { return attempt > 0; },
     open() {
-      if (attempt && !dialog.open) {
+      if (!dialog.open) {
         history.pushState({ flashLog: true }, '');
         syncDialog();
       }
