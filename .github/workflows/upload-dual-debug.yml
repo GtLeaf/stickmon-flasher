@@ -1,0 +1,25 @@
+name: Upload verified StickMon device packages
+on:
+  push:
+    branches: [publish/dual-57d9fad-9981a10e]
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify both packages and upload to the build draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cd .debug-upload
+          echo 'cadcb7842dc68ecef76747f499c0a4fe82d93673fdf9de0d16d6ab201932236d  sdgoods.zip' | sha256sum -c -
+          echo 'fbc446902a315d889bcb0eca4bb003bf5d43970c5817d460efa523a15520e981  waveshare-v2.zip' | sha256sum -c -
+          tag=debug-build-stickmon-57d9faded8c7-9981a10eaf2699ca66fbe86d
+          test "$(gh api repos/GtLeaf/stickmon-flasher/releases/478491721 --jq '.draft and .prerelease')" = true
+          test "$(gh api repos/GtLeaf/stickmon-flasher/releases/478491721 --jq .tag_name)" = "$tag"
+          gh release upload "$tag" sdgoods.zip waveshare-v2.zip --repo GtLeaf/stickmon-flasher
