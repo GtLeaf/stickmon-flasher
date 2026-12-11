@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import usb from '../public/usb-partition-table.js';
 import { resolveParts } from '../public/debug-builds/package-v2.mjs';
+import { signedResourceIdentity } from '../public/debug-builds/sdgoods-resources.mjs';
 import { validateRecords } from '../public/debug-builds/preflight-firmware.mjs';
 
 const hash = (algorithm, bytes) => createHash(algorithm).update(bytes).digest('hex');
@@ -90,7 +91,9 @@ async function sdgoods(dir) {
     ['partition-table.bin', 'partition_table_sha256'], ['resources.bin', 'resource_sha256']]) {
     if (release[field] !== bundle.files[file]) throw Error(`SDGOODS release.json 的 ${field} 不符`);
   }
-  return { flashMB: 32, project: 'stickmon_sdgoods', bootloaderOffset: 0, partitionsOffset: 0x8000, plan,
+  const envelope = await json(dir, 'envelope.json');
+  const proof = aligned && release.resource_manifest_sha256 && envelope.signature && !envelope.development;
+  return { resourceEnvelope: proof ? envelope : undefined, flashMB: 32, project: 'stickmon_sdgoods', bootloaderOffset: 0, partitionsOffset: 0x8000, plan,
     migration: aligned ? {schema:2,saveMigration:'sdgoods-lite-1',saveSchema:release.save_schema,saveVersion:release.save_version} : {},
     hashes: bundle.files, sizes: { 'app.bin': release.app_size, 'resources.bin': release.resource_size,
       'otadata.bin': 0x2000, 'resmeta.bin': 0x10000 } };
@@ -132,6 +135,10 @@ export async function packageBuild(target, source, destination, firmwareSource =
     manifest.saveVersion = metadata.saveVersion;
     manifest.schema = 2;
     manifest.saveMigration = 'v2-lite-1';
+  }
+  if (spec.resourceEnvelope) {
+    manifest.resourceEnvelope = spec.resourceEnvelope;
+    if (!await signedResourceIdentity(manifest)) throw Error('谷仓签名资源摘要与目标镜像不符。');
   }
   const parts = resolveParts(manifest, table, md5);
   if (spec.addresses) {

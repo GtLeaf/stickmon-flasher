@@ -193,7 +193,7 @@ async function validatePlayer(original,validateSource) {
 }
 
 export async function prepareFlash({io,device,project='stickmon',images,md5,report=()=>{},
-    journal=openMigrationJournal(),packageId,validateSource,onBackup=noop,recoveryFile,finishBlankInstall=false}) {
+    journal=openMigrationJournal(),packageId,runningResources,targetResources,validateSource,onBackup=noop,recoveryFile,finishBlankInstall=false}) {
   const chip = await io.identity();
   const tableImage = images.find(image => image.address === TABLE);
   const target = recognizeLayout(tableImage?.data,md5);
@@ -234,6 +234,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
       if (!await matches(io,TABLE,tableImage.data,md5)) throw Error('空板分区表提交校验失败。');
     }};
   }
+  const continuing = Boolean(pending || recoveryFile);
   let phase = pending && await journal.phase(chip.mac);
   // 只有持久记录还在首次写入之前，才可以释放这次采集，下次总是以实机当前存档为准。
   if (phase === 'backed-up') {
@@ -280,6 +281,23 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   if (current === target) {
     if (imported && !pending) throw Error('设备已使用新版分区表，请移除迁移原件，直接更新以保留当前存档。');
     const plan = writePlan(images,false);
+    // 只有同一布局的正常更新可跳过资源。迁移、恢复和空板继续走完整写入计划。
+    if (target === 'sdAligned' && !continuing && io.digest &&
+        table.every((byte,i)=>byte === (tableImage.data[i] ?? 255))) {
+      const resource = plan.images.find(image=>image.address === RESOURCE);
+      let same = targetResources && runningResources?.mac === chip.mac &&
+        runningResources.manifest === targetResources.manifest && runningResources.index === targetResources.index;
+      if (!same) {
+        report('正在核对设备上完整资源包的摘要');
+        const actual = await io.digest(RESOURCE,resource.data.length);
+        if (typeof actual !== 'string' || !/^[0-9a-f]{32}$/i.test(actual)) throw Error('设备返回的资源摘要无效，请重新连接。');
+        same = actual.toLowerCase() === md5(resource.data);
+      }
+      if (same) {
+        plan.images = plan.images.filter(image=>image !== resource);
+        report('资源包一致，跳过资源写入');
+      }
+    }
     if (pending) {
       // 首启后 otadata 可能已经更新；用不可变的引导、应用、资源确认旧记录的目标。
       if (!previousTarget && packageId && !await imagesMatch(io,images.filter(image => image.address !== TABLE && image.address !== 0xf000),md5)) {

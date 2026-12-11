@@ -286,19 +286,20 @@ async function start() {
     }
     async function inspectTarget(item) {
       liteTarget = 'checking';
-      let compatible;
+      let compatible, manifest;
       try {
         const response = await fetch(new URL(item.device.manifest, document.baseURI), {signal:AbortSignal.timeout(10000)});
         if (response.ok) {
-          const manifest = await response.json();
+          manifest = await response.json();
           compatible = manifest.schema === 2 && manifest.saveMigration === migrationProtocol(current.device);
         }
       } catch { /* 刷入时驱动会重新读取清单并强制校验实际目标。 */ }
       if (selected !== item || !install.isConnected) return;
       liteTarget = compatible;
       update();
+      return compatible ? manifest : undefined;
     }
-    async function connectSelected() {
+    async function connectSelected(forFlash = false) {
       if (session) return session;
       clearRecoveryFile();
       backupLink.hidden = true;
@@ -306,9 +307,12 @@ async function start() {
       const selectedPort = port || await driver.selectPort();
       await monitor.stop();
       port = selectedPort;
-      session = await driver.connect(log.append, undefined, selectedPort);
+      const checkBeforeRom = forFlash === true && supportsMigration && current.device === 'sdgoods';
+      const probeSdgoods = checkBeforeRom && Boolean((await inspectTarget(selected))?.resourceEnvelope);
+      if (probeSdgoods) showStatus('正在查询谷仓资源版本…');
+      session = await driver.connect(log.append, undefined, selectedPort, probeSdgoods);
       if (supportsMigration) {
-        inspectTarget(selected);
+        if (!checkBeforeRom) inspectTarget(selected);
         try {
           const status = await session.migrationStatus();
           migrationState = status.state;
@@ -489,7 +493,7 @@ async function start() {
           logButton.hidden = false;
           if (!session) {
             showStatus('正在连接刷机程序…');
-            await connectSelected();
+            await connectSelected(true);
             if (['pending','uncertain'].includes(migrationState)) {
               nextAction = '';
               feedback('已连接 USB，迁移待完成。');
