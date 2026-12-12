@@ -79,15 +79,15 @@ async function resourceMatches(io,address,bytes,md5) {
   return actual.toLowerCase() === md5(bytes);
 }
 
-async function changedResourceRanges(io,data,md5,report) {
+async function changedResourceRanges(io,data,md5,report,verifyOnBoot) {
   const ranges = [];
   const label = '正在逐块核对资源包';
   report(label,0);
   for (let start = 0; start < data.length; start += RESOURCE_BLOCK) {
     const end = Math.min(start + RESOURCE_BLOCK,data.length);
     const same = await resourceMatches(io,RESOURCE+start,data.subarray(start,end),md5);
-    // 首块含资源清单。相同只表示值得试一次整包核对，成功则省去余下的串口往返。
-    if (start === 0 && same) {
+    // 微雪仍做整包核对。谷仓在启动时检查每个文件，刷机时只逐块扫描一遍。
+    if (!verifyOnBoot && start === 0 && same) {
       report('正在核对完整资源包');
       if (await resourceMatches(io,RESOURCE,data,md5)) return [];
     }
@@ -99,21 +99,21 @@ async function changedResourceRanges(io,data,md5,report) {
     }
     report(label,Math.floor(end*100/data.length));
   }
-  if (!ranges.length) throw Error('整包与分块核对的资源摘要不一致，请重新连接后重试。');
+  if (!verifyOnBoot && !ranges.length) throw Error('整包与分块核对的资源摘要不一致，请重新连接后重试。');
   return ranges;
 }
 
 // 仅用于同表普通更新。以实机内容为准，断线重试时也会重新检查上次写到一半的块。
-async function planResourceUpdate(plan,io,md5,report,proven) {
+async function planResourceUpdate(plan,io,md5,report,{proven,verifyOnBoot}) {
   const resource = plan.images.find(image=>image.address === RESOURCE);
   const {data} = resource;
-  const ranges = proven ? [] : await changedResourceRanges(io,data,md5,report);
+  const ranges = proven ? [] : await changedResourceRanges(io,data,md5,report,verifyOnBoot);
   // 全部变化时保留原镜像，esptool 自带整包写后校验。
   const changed = ranges.reduce((sum,{start,end})=>sum+end-start,0);
   if (changed === data.length) return plan;
   plan.images = plan.images.filter(image=>image !== resource);
   if (!changed) {
-    report('资源包一致，跳过资源写入');
+    report(proven ? '谷仓资源版本一致，跳过闪存扫描和资源写入' : '资源包一致，跳过资源写入');
     return plan;
   }
   report(`仅更新资源包中的 ${changed/1024} KiB，共 ${ranges.length} 段`);
@@ -121,7 +121,10 @@ async function planResourceUpdate(plan,io,md5,report,proven) {
     plan.images.push({...resource,address:RESOURCE+start,data:data.subarray(start,end),
       label:`资源包（${i+1}/${ranges.length}）`});
   }
-  // esptool 只校验实际写入的段。重启前再核对整个分区，包含所有跳过的字节。
+  // 谷仓已对跳过的块逐一比对，写入段由 esptool 强制校验。启动时固件还会按
+  // SHA-256 核对清单、索引和所有文件，通过后才会确认存档。无需再次扫描整片闪存。
+  if (verifyOnBoot) return plan;
+  // 微雪仍在重启前核对整个分区，包含所有跳过的字节。
   plan.finish = async () => {
     report('正在校验更新后的完整资源包');
     if (!await resourceMatches(io,RESOURCE,data,md5)) throw Error('完整资源包校验失败，请重新连接后重试。');
@@ -345,7 +348,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
         table.every((byte,i)=>byte === (tableImage.data[i] ?? 255))) {
       const proven = target === 'sdAligned' && targetResources && runningResources?.mac === chip.mac &&
         runningResources.manifest === targetResources.manifest && runningResources.index === targetResources.index;
-      return planResourceUpdate(plan,io,md5,report,proven);
+      return planResourceUpdate(plan,io,md5,report,{proven,verifyOnBoot:target === 'sdAligned'});
     }
     if (pending) {
       // 首启后 otadata 可能已经更新；用不可变的引导、应用、资源确认旧记录的目标。

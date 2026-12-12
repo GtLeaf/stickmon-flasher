@@ -9,7 +9,7 @@ import { openMigrationJournal } from './migration-journal.mjs';
 import { inspectMigrationState } from './migration-state.mjs';
 import { prepareFlash } from './migration.mjs';
 import { verifyFirstBoot } from './boot-check.mjs';
-import { queryResourceIdentity, signedResourceIdentity } from './sdgoods-resources.mjs';
+import { queryResourceIdentity, targetResourceIdentity } from './sdgoods-resources.mjs';
 import { CdcPort } from './cdc.mjs';
 
 // 每条读命令只请求一个 stub 数据包，等摘要核对完才请求下一包。
@@ -117,6 +117,7 @@ export async function selectPort() {
 export async function connect(log = () => {}, journal = openMigrationJournal(), selectedPort, probeSdgoods = false) {
   const port = selectedPort || await selectPort();
   const runningResources = probeSdgoods ? await queryResourceIdentity(port) : undefined;
+  if (probeSdgoods) log(runningResources ? '已收到谷仓资源版本，待核对固件包。' : '设备未提供资源版本，将从闪存核对。');
   const transport = new FlashTransport(port, false);
   let partial = '';
   let onFlashLine;
@@ -185,7 +186,7 @@ export async function connect(log = () => {}, journal = openMigrationJournal(), 
     safeToReset = undefined;
     const plan = await prepareFlash({
       io:storage, device:selection.device, project:selection.project, images:pkg.images, md5, report, journal, recoveryFile, finishBlankInstall:selection.finishBlankInstall,
-      runningResources, targetResources:runningResources && await signedResourceIdentity(pkg.manifest),
+      runningResources, targetResources:runningResources && await targetResourceIdentity(pkg),
       packageId:[pkg.url.pathname,...pkg.manifest.files.map(file => file.sha256)].join('/'),
       onBackup:blob => progress({stage:'backup-ready',blob}),
       async validateSource(nvs, photos) {

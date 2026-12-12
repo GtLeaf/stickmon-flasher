@@ -45,6 +45,16 @@ export async function signedResourceIdentity(manifest, publicKey = releaseKey) {
   } catch { /* 无法证明资源包身份，改用设备上的闪存摘要。 */ }
 }
 
+// 调用前已验证所有文件的 SHA-256 并从真实分区表解析地址。带签名的包不降级。
+export async function targetResourceIdentity({manifest,images}) {
+  if (manifest.schema !== 2 || manifest.saveMigration !== 'sdgoods-lite-1' || manifest.flashMB !== 32) return;
+  if (Object.hasOwn(manifest,'resourceEnvelope')) return signedResourceIdentity(manifest);
+  try {
+    const {debugResourceIdentity} = await import('./sdgoods-debug-identity.mjs');
+    return await debugResourceIdentity(images);
+  } catch { /* 旧包或未知格式仍可按设备闪存摘要核对。 */ }
+}
+
 // 仅在用户选择刷机后、复位进入下载模式之前查询。应答只在本次连接中使用。
 export async function queryResourceIdentity(port, timeoutMs = 2000, startupMs = 30000) {
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), b=>b.toString(16).padStart(2,'0')).join('');

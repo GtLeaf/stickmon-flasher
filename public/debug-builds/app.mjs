@@ -317,7 +317,7 @@ async function start() {
       await monitor.stop();
       port = selectedPort;
       const checkBeforeRom = forFlash === true && supportsMigration && current.device === 'sdgoods';
-      const probeSdgoods = checkBeforeRom && Boolean((await inspectTarget(selected))?.resourceEnvelope);
+      const probeSdgoods = checkBeforeRom && Boolean(await inspectTarget(selected));
       if (probeSdgoods) showStatus('正在查询谷仓资源版本…');
       session = await driver.connect(log.append, undefined, selectedPort, probeSdgoods);
       if (supportsMigration) {

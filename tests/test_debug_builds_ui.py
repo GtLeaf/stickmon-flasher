@@ -27,7 +27,8 @@ export async function selectPort() {
 export async function decodeBackup(file, device) {
   return {device,createdAt:'2026-11-30T05:00:00Z'};
 }
-export async function connect(log, journal, port) {
+export async function connect(log, journal, port, probeSdgoods) {
+  window.probedResources = probeSdgoods;
   if (!port || port !== window.port || port.readable) throw Error('串口未释放或选择不一致');
   window.connections = (window.connections || 0) + 1;
   window.emitLog = log;
@@ -474,6 +475,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
                 expect(page.get_by_role('link', name='下载迁移前备份')).to_be_hidden()
                 page.get_by_role('button',name='刷入'+device+' · 12345678').click()
                 expect(page.get_by_role('status')).to_contain_text('正在写入')
+                self.assertEqual(page.evaluate('window.probedResources'), device=='sdgoods')
                 expect(page.get_by_role('dialog')).to_have_count(0)
                 page.evaluate('window.finishWrite()')
                 expect(page.get_by_role('status')).to_have_text('刷入完成')
@@ -542,6 +544,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
         page.evaluate('window.mismatch=true')
         page.get_by_role('dialog').locator('input[type=file]').set_input_files({'name':'test.stickmon-backup','mimeType':'application/octet-stream','buffer':b'fake'})
         expect(page.get_by_text('分区布局不匹配')).to_be_visible()
+        self.assertFalse(page.evaluate('window.probedResources'))
         expect(page.get_by_role('button',name='确认恢复')).to_have_count(0)
         self.assertIsNone(page.evaluate('window.restored'))
 
