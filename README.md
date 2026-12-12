@@ -45,6 +45,8 @@ python3 scripts/upload-debug-build.py --repo GtLeaf/stickmon-flasher \
 
 打包保留二进制分区表。浏览器先校验镜像，再按表中各目标分区的地址写入。引导程序与分区表自身的地址来自构建参数或对应设备的发布格式。用户自行选择对应机型。调试包若改变了原设备的分区布局，升级前应备份重要存档和照片。
 
+微雪 V2 Lite 和谷仓使用独立存档分区且设备分区表与固件完全一致时，普通 USB 更新会跳过相同资源。谷仓可先用已签名的资源信息确认，无法确认时，两种设备都通过闪存摘要核对资源。资源有差异时，网页按 256 KiB 比较，合并相邻的变化块写入，重启前校验整个资源分区。中途拔线后，重新连接并选择同一固件即可重新核对。首次安装、分区迁移和迁移恢复保留完整写入流程。下载包和主程序仍为完整镜像。
+
 新游戏可以用自己的 `--project` 标识上传，设备选择面板会自动出现对应入口。内置打包器支持 StickMon 的微雪 V2 和谷仓。其他游戏的导出器可以生成相同格式的 ZIP，在根目录放置 `manifest.json` 和各个 `.bin`。清单含 `schema: 1`、`flashMB`、`bootloaderOffset`、`partitionsOffset` 和 `files`。每个文件记录 `name`、字节数 `size`、十六进制 `sha256` 和 `targets` 数组。引导程序与分区表分别使用 `@bootloader` 和 `@partitions`，其他目标填写包内分区表的实际标签。允许写入的分区类型见 [package.mjs](public/debug-builds/package.mjs)。
 
 ### GitHub Pages 配置

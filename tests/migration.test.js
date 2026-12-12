@@ -90,6 +90,91 @@ test('已迁移设备更新时保留 gamesave、photos 与 NVS',async()=>{
   assert.equal(f.flash[PHOTOS],30);
   assert.deepEqual(f.flash.slice(NVS,NVS+0x6000),nvs());
 });
+test('微雪只有同表、可核对设备摘要的普通更新才能跳过相同资源',async()=>{
+  for (const mode of ['same','table-tail','no-digest','migration','blank']) {
+    const source = {migration:'old',blank:'blank'}[mode] || 'new';
+    const f = fixture(source);
+    const resource = f.args.images.at(-1).data;
+    if (mode === 'blank') resource.fill(255);
+    f.flash.set(resource,RESOURCE);
+    if (mode === 'table-tail') f.flash[TABLE+4095] = 0;
+    if (mode === 'no-digest') delete f.io.digest;
+    const plan = await f.prepare();
+    const writes = plan.images.filter(image=>image.address >= RESOURCE);
+    assert.deepEqual(writes.map(image=>[image.address,image.data.length]),
+      mode === 'same' ? [] : [[RESOURCE,resource.length]],mode);
+    if (source !== 'new') assert.equal(plan.images.at(-1).address,TABLE);
+  }
+});
+test('微雪合并连续变化块，分开写入远处的尾块，中断后重新比对实际闪存',async()=>{
+  const f = fixture('new');
+  const block = 0x40000;
+  const resource = f.args.images.at(-1);
+  const tail = resource.data.length - block/2;
+  for (let pos=0; pos<resource.data.length; pos+=block) {
+    resource.data.fill(pos/block+1,pos,Math.min(pos+block,resource.data.length));
+  }
+  f.flash.set(resource.data,RESOURCE);
+  f.flash[RESOURCE+block] ^= 1;
+  f.flash[RESOURCE+3*block-1] ^= 1;
+  f.flash[RESOURCE+resource.data.length-1] ^= 1;
+  const parts = plan => plan.images.filter(image=>image.address >= RESOURCE);
+  const ranges = plan => parts(plan).map(image=>[image.address-RESOURCE,image.data.length]);
+  const first = await f.prepare();
+  assert.deepEqual(ranges(first),[[block,2*block],[tail,block/2]]);
+  const [merged] = parts(first);
+  assert.equal(md5(merged.data),md5(resource.data.subarray(block,3*block)));
+  // 第一段写到第二块中途拔线。第二块最后一字节仍有差异。
+  f.flash.set(merged.data.subarray(0,block+4096),merged.address);
+  const retry = await f.install();
+  assert.deepEqual(ranges(retry),[[2*block,block],[tail,block/2]]);
+  assert.equal(md5(f.flash.subarray(RESOURCE,RESOURCE+resource.data.length)),md5(resource.data));
+  assert.deepEqual(ranges(await f.prepare()),[]);
+});
+test('微雪整包不一致但逐块都报匹配时，禁止开始写入',async()=>{
+  const f = fixture('new');
+  const resource = f.args.images.at(-1).data;
+  f.flash.set(resource,RESOURCE);
+  f.flash[RESOURCE] ^= 1;
+  const digest = f.io.digest;
+  f.io.digest = async(at,size)=>at === RESOURCE && size === 0x40000
+    ? md5(resource.subarray(0,size)) : digest(at,size);
+  await assert.rejects(f.install,/资源摘要不一致/);
+  assert.deepEqual(f.writes,[]);
+});
+test('微雪单块摘要误报相同时，增量写入后的整区校验必须拦截',async()=>{
+  const f = fixture('new');
+  const resource = f.args.images.at(-1).data;
+  const block = 0x40000;
+  f.flash.set(resource,RESOURCE);
+  f.flash[RESOURCE] ^= 1;
+  f.flash[RESOURCE+2*block] ^= 1;
+  const digest = f.io.digest;
+  const reads = [];
+  f.io.digest = async(at,size)=>{
+    reads.push([at,size]);
+    if (at === RESOURCE && size === block) return md5(resource.subarray(0,block));
+    return digest(at,size);
+  };
+  const plan = await f.prepare();
+  assert.deepEqual(plan.images.filter(img=>img.address >= RESOURCE).map(img=>img.address),[RESOURCE+2*block]);
+  for (const image of plan.images) await f.io.write(image.address,image.data);
+  await assert.rejects(plan.finish(),/资源包校验失败/);
+  assert.deepEqual(reads.at(-1),[RESOURCE,resource.length]);
+});
+test('微雪分块读取无效摘要或 USB 中断时停止，不能提前擦写主程序',async()=>{
+  for (const mode of ['malformed','disconnect']) {
+    const f = fixture('new');
+    const digest = f.io.digest;
+    f.io.digest = async(at,size)=>{
+      if (at !== RESOURCE+0x40000) return digest(at,size);
+      if (mode === 'disconnect') throw Error('USB 断开');
+      return 'z'.repeat(32);
+    };
+    await assert.rejects(f.install,mode === 'disconnect' ? /USB 断开/ : /摘要/);
+    assert.deepEqual(f.writes,[]);
+  }
+});
 test('新布局降级、未知或不匹配设备、残留存档的空白表一律在擦写前拦截',async()=>{
   for(const [source,target,adjust] of [
     ['new','old'],['unknown','new'],['old','new',f=>{f.args.device='sdgoods';}],

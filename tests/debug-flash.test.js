@@ -435,7 +435,7 @@ async function migrationBoard(t) {
     board.writes.push(address);
     board.memory.set(data,address);
   });
-  board.connect = () => connect(()=>{},board.journal);
+  board.connect = (log=()=>{}) => connect(log,board.journal);
   return board;
 }
 
@@ -527,10 +527,8 @@ test('旧表仅备份未写入时允许普通恢复，首个写入前核对并�
   assert.equal(board.resets,1);
 });
 
-test('整包写入等待持久阶段和每个镜像的校验，提交表中断后重连不复位', async t => {
+function serveLitePackage(t) {
   const {liteEntries} = require('./helpers/device-backup-fixtures');
-  const {ESPLoader} = await import('../public/vendor/esptool-0.7.0.js');
-  const board = await migrationBoard(t);
   const files = [
     ['loader.bin','@bootloader',Uint8Array.of(1,2,3,4)],
     ['table.bin','@partitions',table(liteEntries('new')).slice(0,0xc00)],
@@ -546,6 +544,36 @@ test('整包写入等待持久阶段和每个镜像的校验，提交表中断�
     const name = url.pathname.split('/').pop();
     return name === 'manifest.json' ? Response.json(manifest) : new Response(files.find(f=>f[0] === name)[2]);
   });
+  return {partitions:files[1][2],resource:files.at(-1)[2]};
+}
+
+test('微雪增量刷入后核对完整资源，已跳过的区域损坏时禁止复位', async t => {
+  const board = await migrationBoard(t);
+  const {partitions,resource} = serveLitePackage(t);
+  board.memory.set(partitions,0x8000);
+  board.memory.set(resource,0x710000);
+  board.memory[0x750000] ^= 1;
+  const logs = [];
+  const session = await board.connect(line=>logs.push(line));
+  const progress = event => {
+    if (event.stage === 'boot-check') assert.fail('完整校验通过前不应启动');
+    if (event.stage === 'write-prepare' && event.address === 0x750000) {
+      assert.equal(event.size,0x40000);
+      board.memory[0x710000] ^= 1;
+    }
+  };
+  await assert.rejects(session.flash('manifest.json',progress,
+    {device:'waveshare-v2',project:'stickmon'}),/资源包校验失败/);
+  await session.close();
+  assert.deepEqual(board.writes,[0,0xf000,0x20000,0x750000]);
+  assert.ok(logs.includes('分区表校验通过，准备写入 4 个镜像'));
+  assert.equal(board.resets,0);
+});
+
+test('整包写入等待持久阶段和每个镜像的校验，提交表中断后重连不复位', async t => {
+  const {ESPLoader} = await import('../public/vendor/esptool-0.7.0.js');
+  const board = await migrationBoard(t);
+  serveLitePackage(t);
   const {journal} = board;
   journal.create = async(mac,file,phase)=>{
     assert.equal(mac,board.mac);

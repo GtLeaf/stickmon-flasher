@@ -42,7 +42,7 @@ export async function signedResourceIdentity(manifest, publicKey = releaseKey) {
         digest.test(p.resource_manifest_sha256) && digest.test(p.index_sha256)) {
       return {manifest:p.resource_manifest_sha256,index:p.index_sha256};
     }
-  } catch { /* 无法证明资源包身份，改用设备上的完整摘要。 */ }
+  } catch { /* 无法证明资源包身份，改用设备上的闪存摘要。 */ }
 }
 
 // 仅在用户选择刷机后、复位进入下载模式之前查询。应答只在本次连接中使用。

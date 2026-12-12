@@ -91,7 +91,6 @@ async function loadPackage(manifestUrl, progress, log) {
   const table = manifest.files.find(file => file.targets.includes('@partitions'));
   progress({stage:'layout',file:table.name,label:'分区布局'});
   const parts = resolveParts(manifest,files.get(table.name),md5);
-  log('分区表校验通过，准备写入 '+parts.length+' 个镜像');
   return {manifest, url, images:parts.map(({file,address}) => ({file,address,data:files.get(file),label:labels.get(file)}))};
 }
 
@@ -167,7 +166,10 @@ export async function connect(log = () => {}, journal = openMigrationJournal(), 
   let active;
   let closing;
   async function flash(manifestUrl, progress, selection) {
-    const report = (label, percent) => progress({stage:'migration',label,percent});
+    const report = (label, percent) => {
+      if (percent === undefined || percent === 0) log(label);
+      progress({stage:'migration',label,percent});
+    };
     report('正在检查设备分区');
     const status = await migrationStatus();
     const recoveryFile = await readRecoveryFile(selection.recoveryFile);
@@ -194,6 +196,7 @@ export async function connect(log = () => {}, journal = openMigrationJournal(), 
         if (photoWarning) progress({stage:'photo-warning', label:photoWarning});
       },
     });
+    log('分区表校验通过，准备写入 '+plan.images.length+' 个镜像');
     for (const image of plan.images) {
       const {file,label,address,data} = image;
       const part = {file,label,address,size:data.length};

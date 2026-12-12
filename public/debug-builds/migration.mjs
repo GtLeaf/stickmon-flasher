@@ -11,6 +11,7 @@ const usbTable = usb.default || globalThis.UsbPartitionTable;
 const TABLE = 0x8000, NVS = 0x9000, NVS_SIZE = 0x6000;
 const GAME = 0x620000, GAME_SIZE = 0x20000, PHOTOS = 0x640000, PHOTO_SIZE = 0xd0000;
 const RESOURCE = 0x710000, OLD_PHOTOS = 0xf20000;
+const RESOURCE_BLOCK = 256 * 1024;
 const V2 = 'waveshare-v2', MB = 1024 * 1024;
 const erased = data => data.every(b => b === 255);
 const blank = size => new Uint8Array(size).fill(255);
@@ -68,6 +69,64 @@ function writePlan(images,commitTable,migrated=false) {
   const payloads = images.filter(image=>image.address !== TABLE).sort((a,b)=>a.address-b.address);
   if (commitTable) payloads.push(images.find(image=>image.address === TABLE));
   return {images:payloads,finish:noop,migrated};
+}
+
+async function resourceMatches(io,address,bytes,md5) {
+  const actual = await io.digest(address,bytes.length);
+  if (typeof actual !== 'string' || !/^[0-9a-f]{32}$/i.test(actual)) {
+    throw Error('设备返回的资源摘要无效，请重新连接。');
+  }
+  return actual.toLowerCase() === md5(bytes);
+}
+
+async function changedResourceRanges(io,data,md5,report) {
+  const ranges = [];
+  const label = '正在逐块核对资源包';
+  report(label,0);
+  for (let start = 0; start < data.length; start += RESOURCE_BLOCK) {
+    const end = Math.min(start + RESOURCE_BLOCK,data.length);
+    const same = await resourceMatches(io,RESOURCE+start,data.subarray(start,end),md5);
+    // 首块含资源清单。相同只表示值得试一次整包核对，成功则省去余下的串口往返。
+    if (start === 0 && same) {
+      report('正在核对完整资源包');
+      if (await resourceMatches(io,RESOURCE,data,md5)) return [];
+    }
+    if (!same) {
+      // 连续变化的块只启动一次压缩写入。
+      const previous = ranges.at(-1);
+      if (previous?.end === start) previous.end = end;
+      else ranges.push({start,end});
+    }
+    report(label,Math.floor(end*100/data.length));
+  }
+  if (!ranges.length) throw Error('整包与分块核对的资源摘要不一致，请重新连接后重试。');
+  return ranges;
+}
+
+// 仅用于同表普通更新。以实机内容为准，断线重试时也会重新检查上次写到一半的块。
+async function planResourceUpdate(plan,io,md5,report,proven) {
+  const resource = plan.images.find(image=>image.address === RESOURCE);
+  const {data} = resource;
+  const ranges = proven ? [] : await changedResourceRanges(io,data,md5,report);
+  // 全部变化时保留原镜像，esptool 自带整包写后校验。
+  const changed = ranges.reduce((sum,{start,end})=>sum+end-start,0);
+  if (changed === data.length) return plan;
+  plan.images = plan.images.filter(image=>image !== resource);
+  if (!changed) {
+    report('资源包一致，跳过资源写入');
+    return plan;
+  }
+  report(`仅更新资源包中的 ${changed/1024} KiB，共 ${ranges.length} 段`);
+  for (const [i,{start,end}] of ranges.entries()) {
+    plan.images.push({...resource,address:RESOURCE+start,data:data.subarray(start,end),
+      label:`资源包（${i+1}/${ranges.length}）`});
+  }
+  // esptool 只校验实际写入的段。重启前再核对整个分区，包含所有跳过的字节。
+  plan.finish = async () => {
+    report('正在校验更新后的完整资源包');
+    if (!await resourceMatches(io,RESOURCE,data,md5)) throw Error('完整资源包校验失败，请重新连接后重试。');
+  };
+  return plan;
 }
 
 async function makeBackup(device,chip,table,nvs,label,userData) {
@@ -282,21 +341,11 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
     if (imported && !pending) throw Error('设备已使用新版分区表，请移除迁移原件，直接更新以保留当前存档。');
     const plan = writePlan(images,false);
     // 只有同一布局的正常更新可跳过资源。迁移、恢复和空板继续走完整写入计划。
-    if (target === 'sdAligned' && !continuing && io.digest &&
+    if (!continuing && io.digest &&
         table.every((byte,i)=>byte === (tableImage.data[i] ?? 255))) {
-      const resource = plan.images.find(image=>image.address === RESOURCE);
-      let same = targetResources && runningResources?.mac === chip.mac &&
+      const proven = target === 'sdAligned' && targetResources && runningResources?.mac === chip.mac &&
         runningResources.manifest === targetResources.manifest && runningResources.index === targetResources.index;
-      if (!same) {
-        report('正在核对设备上完整资源包的摘要');
-        const actual = await io.digest(RESOURCE,resource.data.length);
-        if (typeof actual !== 'string' || !/^[0-9a-f]{32}$/i.test(actual)) throw Error('设备返回的资源摘要无效，请重新连接。');
-        same = actual.toLowerCase() === md5(resource.data);
-      }
-      if (same) {
-        plan.images = plan.images.filter(image=>image !== resource);
-        report('资源包一致，跳过资源写入');
-      }
+      return planResourceUpdate(plan,io,md5,report,proven);
     }
     if (pending) {
       // 首启后 otadata 可能已经更新；用不可变的引导、应用、资源确认旧记录的目标。

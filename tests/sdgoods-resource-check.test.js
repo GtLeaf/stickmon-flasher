@@ -55,15 +55,15 @@ test('资源证明必须使用发布签名，并绑定选中的资源、分区�
   }
 });
 
-test('谷仓同布局刷入只跳过相同资源，旧固件或不匹配应答回到 ROM 完整摘要', async () => {
+test('谷仓同布局签名匹配时跳过资源，旧固件或不匹配应答逐块核对，迁移和异表全写', async () => {
   const {prepareFlash} = await import('../public/debug-builds/migration.mjs');
   const part = table(liteEntries('new').map(e => e.label === 'resources' ? {...e,size:e.size+0x1000000} :
     e.label === 'coredump' ? {...e,offset:e.offset+0x1000000} : e));
   const resource = Buffer.alloc(0x18e0000,42);
   const images=[{address:0x8000,data:part.subarray(0,0xc00)},...[0,0xf000,0x20000,0x320000,0x710000].map(address=>({
     address,data:address===0x710000 ? resource : Buffer.alloc(32)}))];
-  const expected=md5(resource);
-  for (const mode of ['matching','old','unsigned','wrong-mac','wrong-index','changed','invalid-digest','other-table','pending']) {
+  const block = 0x40000;
+  for (const mode of ['matching','old','unsigned','wrong-mac','wrong-index','changed','partial','invalid-digest','other-table','pending']) {
     const reads=[];
     const installed=Buffer.from(part);
     if (mode==='other-table') installed[4095]=0;
@@ -71,19 +71,35 @@ test('谷仓同布局刷入只跳过相同资源，旧固件或不匹配应答�
       read:async(at,size)=>{assert.equal(at,0x8000);assert.equal(size,4096);return installed;},
       digest:async(at,size)=>{
         if (at===0x8000) return md5(installed);
-        assert.equal(at,0x710000);assert.equal(size,resource.length);reads.push(at);
+        const offset = at - 0x710000;
+        assert.ok(offset >= 0 && offset + size <= resource.length);
+        reads.push([offset,size]);
         if (mode==='invalid-digest') return '';
-        return mode==='changed' ? '0'.repeat(32) : expected;
+        if (mode==='changed' || (mode==='partial' && offset <= block && offset+size > block)) return '0'.repeat(32);
+        return md5(resource.subarray(offset,offset+size));
       }};
     const journal={get:async()=> mode==='pending' ? {} : undefined,phase:async()=>'backed-up',finish:async()=>{}};
-    const report=['old','invalid-digest'].includes(mode) ? undefined : {mac:mode==='wrong-mac'?'11:22:33:44:55:66':mac,
+    const report=['old','partial','invalid-digest'].includes(mode) ? undefined : {mac:mode==='wrong-mac'?'11:22:33:44:55:66':mac,
       index:['wrong-index','changed'].includes(mode)?manifest:index,manifest};
     const prepare=()=>prepareFlash({device:'sdgoods',images,io,md5,journal,runningResources:report,
       targetResources:mode==='unsigned'?undefined:{manifest,index}});
     if (mode==='invalid-digest') { await assert.rejects(prepare,/摘要无效/); continue; }
     const plan=await prepare();
-    assert.deepEqual(plan.images.map(i=>i.address),[0,0xf000,0x20000,0x320000,
-      ...(['changed','other-table','pending'].includes(mode)?[0x710000]:[])],mode);
-    assert.equal(reads.length,['matching','other-table','pending'].includes(mode)?0:1,mode);
+    const full = ['changed','other-table','pending'].includes(mode);
+    assert.deepEqual(plan.images.slice(0,4).map(i=>i.address),[0,0xf000,0x20000,0x320000],mode);
+    const writes = plan.images.slice(4).map(i=>[i.address,i.data.length]);
+    if (mode==='partial') assert.deepEqual(writes,[[0x710000+block,block]]);
+    else assert.deepEqual(writes,full ? [[0x710000,resource.length]] : [],mode);
+    const expectedReads = [];
+    if (!['matching','other-table','pending'].includes(mode)) {
+      expectedReads.push([0,block]);
+      if (mode!=='changed') expectedReads.push([0,resource.length]);
+      if (full || mode==='partial') {
+        for (let pos=block; pos<resource.length; pos+=block) {
+          expectedReads.push([pos,Math.min(block,resource.length-pos)]);
+        }
+      }
+    }
+    assert.deepEqual(reads,expectedReads,mode);
   }
 });
