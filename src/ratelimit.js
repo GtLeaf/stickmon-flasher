@@ -53,8 +53,10 @@ function consumeBytes(req, size) {
   return used <= DAILY_BYTE_CAP;
 }
 
+// 每 IP 每分钟 API+页面请求上限。可用 API_REQ_PER_MIN 环境变量调整；非法值/0 回退默认 120，至少为 1。
 const apiLimiter = slidingWindow({
-  windowMs: 60 * 1000, max: 120, message: '请求过于频繁，请稍后再试',
+  windowMs: 60 * 1000, max: Math.max(1, Number(process.env.API_REQ_PER_MIN) || 120),
+  message: '请求过于频繁，请稍后再试',
 });
 
 // 一次详情加载会请求多份静态模块，不能耗尽刷机 API 的每分钟配额。

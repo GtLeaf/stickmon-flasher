@@ -32,6 +32,7 @@ pnpm start            # 生产启动（NODE_ENV=production，数据目录默认 
 | `DATA_DIR` | dev `./data`，prod `/tmp/web-flasher-data` | 数据目录（SQLite + firmware/tmp/images/slides 子目录） |
 | `ADMIN_PASSWORD` | — | 首次启动的管理员口令；未设置则生成随机口令，仅在控制台打印一次 |
 | `TRUST_PROXY` | `1`（dev/start 脚本默认注入） | 反代后取真实 IP（频控依赖）。平台部署必经反代，scripts 已默认置 1——曾因此缺失导致全站共享网关 IP 的 120/min 配额、频繁 429；`.env.local` 或环境变量可覆盖（裸机直暴露公网时应设 0 防 XFF 伪造） |
+| `API_REQ_PER_MIN` | 120 | 每 IP 每分钟 API+页面请求上限（apiLimiter）；非法值/0 回退默认，最小 1 |
 | `DAILY_DOWNLOAD_MB` | 200 | 每 IP 每日本地下载流量配额（仅本地模式链路） |
 | `GLOBAL_REQ_PER_MIN` | 1200 | 全局请求速率熔断闸 |
 | `GLOBAL_DAILY_EGRESS_MB` | 2048 | 全局日出口字节熔断闸（仅源站出站） |
