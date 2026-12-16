@@ -57,6 +57,9 @@ const apiLimiter = slidingWindow({
   windowMs: 60 * 1000, max: 120, message: '请求过于频繁，请稍后再试',
 });
 
+// 一次详情加载会请求多份静态模块，不能耗尽刷机 API 的每分钟配额。
+const assetLimiter = slidingWindow({ windowMs: 60 * 1000, max: 480, message: '静态文件请求过于频繁' });
+
 const loginLimiter = slidingWindow({
   windowMs: 10 * 60 * 1000, max: 10, message: '登录尝试过多，请 10 分钟后再试',
 });
@@ -65,4 +68,4 @@ const downloadLimiter = slidingWindow({
   windowMs: 10 * 60 * 1000, max: 30, message: '下载次数超限（每 10 分钟最多 30 个文件），请稍后再刷',
 });
 
-module.exports = { apiLimiter, loginLimiter, downloadLimiter, consumeBytes, DAILY_BYTE_CAP };
+module.exports = { apiLimiter, assetLimiter, loginLimiter, downloadLimiter, consumeBytes, DAILY_BYTE_CAP };

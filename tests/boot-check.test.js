@@ -25,7 +25,7 @@ async function connection(t) {
   return {transport, port, send: line => input.enqueue(encoder.encode(line)), lose: () => input.error(Error('unplugged'))};
 }
 
-async function bootCheck() { return (await import('../public/debug-builds/boot-check.mjs')).verifyFirstBoot; }
+async function bootCheck() { return (await import('../public/flash-core/boot-check.mjs')).verifyFirstBoot; }
 
 test('从 esptool 已占用的输入流识别复位期间分段到达的带色固件日志', async t => {
   const {transport, send} = await connection(t);
@@ -102,7 +102,7 @@ test('复位挂起或报错都在期限内结束，并提示手动复位', async
 });
 
 test('WebUSB 重枚举核对同一硬件序列号，匹配后才读取启动日志', async t => {
-  const {CdcPort} = await import('../public/debug-builds/cdc.mjs');
+  const {CdcPort} = await import('../public/flash-core/cdc.mjs');
   const verify = await bootCheck();
   const usb = new EventTarget();
   t.mock.getter(globalThis, 'navigator', () => ({usb}));

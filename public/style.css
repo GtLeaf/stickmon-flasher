@@ -553,3 +553,17 @@ body.ad-preview-on { overflow: hidden; }
 .detect-table-wrap { overflow:auto; max-height:36vh; }
 .detect-table-wrap table { width:100%; font-size:.875rem; }
 .detect-table-wrap th, .detect-table-wrap td { text-align:left; padding:4px; }
+
+/* 共享 USB 刷机和存档弹窗沿用主站配色。 */
+.save-panel { margin:auto; width:min(540px,calc(100% - 32px)); padding:24px; color:var(--text); background:var(--panel); border:1px solid var(--line); font:inherit; }
+.save-panel::backdrop { background:rgba(0,0,0,.75); }
+.save-panel header, .save-panel footer, .usb-panel footer { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.save-panel h2, .usb-panel h2 { font-size:18px; }
+.save-panel p, .save-panel small, .usb-panel .hint { color:var(--dim); }
+.save-panel p, .save-detail, .usb-panel p, .usb-panel a:not([hidden]) { display:block; margin-top:12px; overflow-wrap:anywhere; }
+.save-panel small { display:block; margin-top:6px; }
+.save-panel footer, .usb-panel footer:not(:empty), .save-body:not(:empty) { margin-top:20px; }
+.save-panel progress, .usb-panel progress { width:100%; margin-top:16px; accent-color:var(--accent); }
+.save-panel button { font:inherit; padding:8px 14px; cursor:pointer; background:var(--panel-2); color:var(--text); border:1px solid var(--line); }
+.save-panel button.primary { background:var(--accent); color:var(--bg); font-weight:bold; }
+.usb-panel .warning, .usb-panel a { color:var(--accent); font-size:14px; }

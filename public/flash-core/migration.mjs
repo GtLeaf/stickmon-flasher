@@ -18,8 +18,9 @@ const blank = size => new Uint8Array(size).fill(255);
 const checksum = body => core.sha256(new TextEncoder().encode(core.canonical(body)));
 const noop = async () => {};
 const alignedLayout = layout => layout === 'new' || layout === 'sdAligned';
-const legacyLayout = (layout,device) => device === V2 ? layout === 'old' : ['sd16','sd32'].includes(layout);
+const legacyLayout = (layout,device) => device === V2 ? ['old','claw'].includes(layout) : ['sd16','sd32'].includes(layout);
 function legacyPlayerArea(layout) {
+  if (layout === 'claw') return {at:0xa30000,size:0x5d0000,label:'brainfs'};
   if (layout === 'sd32') return {at:0x1e20000,size:0x1c0000,label:'userdata'};
   if (layout === 'sd16') return {at:OLD_PHOTOS,size:0xc0000,label:'userdata'};
   return {at:OLD_PHOTOS,size:PHOTO_SIZE,label:'photos'};
@@ -31,7 +32,7 @@ function model(layout) {
   return null;
 }
 
-function checkImages(images,target) {
+export function checkImageSizes(images,target) {
   const wide = target === 'sd32';
   const sizes = new Map([[0,TABLE],[TABLE,0x1000],[0xf000,0x2000],[0x20000,0x300000]]);
   const resourceAddress = alignedLayout(target) ? RESOURCE : GAME;
@@ -41,11 +42,11 @@ function checkImages(images,target) {
     sizes.set(0x320000,0x300000);
     if (target !== 'sdAligned') sizes.set(wide ? 0x1fe0000 : 0xfe0000,0x10000);
   }
-  for (const {address,data} of images) {
-    if (!sizes.has(address) || !(data instanceof Uint8Array) || !data.length || data.length > sizes.get(address)) {
+  for (const {address,size} of images) {
+    if (!sizes.has(address) || !Number.isSafeInteger(size) || size <= 0 || size > sizes.get(address)) {
       throw Error('镜像地址、数量或长度与目标分区不符。');
     }
-    if (alignedLayout(target) && address === RESOURCE && data.length !== resourceSize) throw Error('Lite 资源镜像长度不完整。');
+    if (alignedLayout(target) && address === RESOURCE && size !== resourceSize) throw Error('Lite 资源镜像长度不完整。');
     sizes.delete(address);
   }
   if (sizes.size) throw Error('缺少目标布局所需的固件镜像。');
@@ -162,8 +163,12 @@ async function decodeOriginal(file,chip,device,md5) {
   if (device === 'sdgoods') {
     const {convertSdgoodsPhotos} = await import('./sdgoods-volume.mjs');
     photos = await convertSdgoodsPhotos(sourceData);
+  } else if (layout === 'claw') {
+    const {convertBrainPhotos} = await import('./sdgoods-volume.mjs');
+    photos = await convertBrainPhotos(sourceData);
   }
-  return {table,nvs:part('nvs'),sourceAt:at,sourceData,photos,blob};
+  const backupOnly = layout === 'claw' && !erased(sourceData);
+  return {table,nvs:part('nvs'),sourceAt:at,sourceData,photos,blob,backupOnly};
 }
 
 async function requireErased(io,regions,md5) {
@@ -251,7 +256,7 @@ async function interruptedResource(io,image,oldAt,photos,earlierImages,md5) {
 async function validatePlayer(original,validateSource) {
   if (!original.blob) return;
   if (typeof validateSource !== 'function') throw Error('缺少固件存档解码器，已停止迁移。');
-  await validateSource(original.nvs,original.photos);
+  await validateSource(original.nvs,original.photos,original.backupOnly);
 }
 
 export async function prepareFlash({io,device,project='stickmon',images,md5,report=()=>{},
@@ -270,7 +275,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   if (isStickMon || expectedDevice) {
     if (project !== 'stickmon' || !expectedDevice || expectedDevice !== device || chip.family !== 'ESP32-S3' ||
         chip.flashSize !== (device === V2 ? 16 : 32) * MB) throw Error('设备型号、Flash 容量或目标布局不符。');
-    checkImages(images,target);
+    checkImageSizes(images.map(({address,data}) => ({address,size:data instanceof Uint8Array ? data.length : 0})),target);
   } else if (!v2Chip && chip.flashSize !== 32 * MB) {
     return genericPlan;
   }
@@ -376,7 +381,11 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   if (collected) {
     if (legacyLayout(current,device)) {
       const {at,size,label} = legacyPlayerArea(current);
-      const userData = await readVerified(io,at,size,md5,stage('备份旧相册'));
+      const progress = stage(label === 'brainfs' ? '备份旧用户区' : '备份旧相册');
+      // 未启用助手的老机常有整块空白 brainfs。设备摘要匹配才可省下约 6 MB 的串口读取。
+      const empty = label === 'brainfs' && io.digest ? blank(size) : null;
+      const userData = empty && await matches(io,at,empty,md5) ? empty : await readVerified(io,at,size,md5,progress);
+      progress(100);
       file = await makeBackup(device,chip,table,nvs,label,userData);
     } else {
       await requireErased(io,playerRegions(device),md5);
@@ -420,11 +429,17 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   let resumeAt = 'copying-photos';
   let firmwareReady = false;
   if (!collected) {
-    const oldMatches = await matches(io,original.sourceAt,original.sourceData,md5);
+    const overlap = RESOURCE + resource.data.length - original.sourceAt;
+    const covered = original.sourceData.subarray(0,overlap);
+    const remainder = original.sourceData.subarray(overlap);
+    if (remainder.length && !await matches(io,original.sourceAt+overlap,remainder,md5)) {
+      throw Error('旧用户区尾部与原始备份不符，已停止写入。');
+    }
+    const oldMatches = await matches(io,original.sourceAt,covered,md5);
     const mayHaveWrittenFirmware = imported && !pending || phase === 'legacy' || reached('writing-firmware');
     if (!oldMatches && (!mayHaveWrittenFirmware || !relocated || !gameReady ||
-        (reached('firmware-verified') && !await matches(io,original.sourceAt,resource.data.subarray(original.sourceAt-RESOURCE,original.sourceAt-RESOURCE+original.sourceData.length),md5)) ||
-        !await interruptedResource(io,resource.data,original.sourceAt,original.sourceData,firmware.filter(image=>image !== resource),md5))) {
+        (reached('firmware-verified') && !await matches(io,original.sourceAt,resource.data.subarray(original.sourceAt-RESOURCE,original.sourceAt-RESOURCE+covered.length),md5)) ||
+        !await interruptedResource(io,resource.data,original.sourceAt,covered,firmware.filter(image=>image !== resource),md5))) {
       throw Error('旧相册与备份或已选资源镜像不符，已停止写入并保留现场。');
     }
     if ((!relocated && (reached('photos-verified') || !oldMatches)) || (!gameReady && reached('game-initialized'))) {

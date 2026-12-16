@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { crc32 } = require('node:zlib');
 
-const extractor = () => import('../public/debug-builds/preflight-extract.mjs');
+const extractor = () => import('../public/flash-core/preflight-extract.mjs');
 const sector = 4096;
 
 function checksum(data) {
@@ -157,7 +157,7 @@ test('旧版 NVS 页可读，未知格式的已写入页不能视为空存档', 
 
 test('按 NVS 标记选择存档来源，独立报告旧相册状态', async t => {
   const { readFile } = require('node:fs/promises');
-  const { validatePlayerSource } = await import('../public/debug-builds/preflight.mjs');
+  const { validatePlayerSource } = await import('../public/flash-core/preflight.mjs');
   const wasm = await readFile(require.resolve('../public/debug-builds/preflight.wasm'));
   const validate = (nvs,photos) => validatePlayerSource(nvs,photos,12,13,'stickmon',() => WebAssembly.compile(wasm));
   const state = await readFile(require.resolve('./fixtures/preflight/computer-expansion-raw12-wallpaper.bin'));

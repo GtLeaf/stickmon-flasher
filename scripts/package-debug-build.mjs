@@ -5,9 +5,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import usb from '../public/usb-partition-table.js';
-import { resolveParts } from '../public/debug-builds/package-v2.mjs';
-import { signedResourceIdentity } from '../public/debug-builds/sdgoods-resources.mjs';
-import { validateRecords } from '../public/debug-builds/preflight-firmware.mjs';
+import { resolveParts } from '../public/flash-core/package-v2.mjs';
+import { signedResourceIdentity } from '../public/flash-core/sdgoods-resources.mjs';
+import { validateRecords } from '../public/flash-core/preflight-firmware.mjs';
 
 const hash = (algorithm, bytes) => createHash(algorithm).update(bytes).digest('hex');
 const sha = bytes => hash('sha256', bytes);
@@ -17,7 +17,7 @@ async function json(dir, name) {
   return JSON.parse(await readFile(path.join(dir, name), 'utf8'));
 }
 
-function checkImage(bytes, project, flashMB) {
+export function checkImage(bytes, project, flashMB) {
   // ESP32-S3 的镜像头含芯片号和容量，app_desc 的 project_name 位于偏移 80。
   if (bytes.length < 112 || bytes[0] !== 0xe9 || bytes.readUInt16LE(12) !== 9 ||
       2 ** (bytes[3] >> 4) !== flashMB) throw Error('镜像的 ESP32-S3 头或 Flash 容量不符');

@@ -7,7 +7,7 @@
 #define FF_LFN_BUF 64
 #define FF_SFN_BUF 12
 #define FF_CODE_PAGE 437
-#define FF_VOLUMES 1
+#define FF_VOLUMES 2
 #define FF_MIN_SS 4096
 #define FF_MAX_SS 4096
 #define FF_FS_NORTC 1

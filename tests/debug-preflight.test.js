@@ -7,7 +7,7 @@ const path = require('node:path');
 
 let run;
 before(async () => {
-  const { validateRecords } = await import('../public/debug-builds/preflight-firmware.mjs');
+  const { validateRecords } = await import('../public/flash-core/preflight-firmware.mjs');
   const bytes = await readFile(path.join(__dirname, '../public/debug-builds/preflight.wasm'));
   const module = await WebAssembly.compile(bytes);
   run = (blobs, archives = {}, schema = 12, stateVersion = 13) =>
@@ -59,7 +59,7 @@ test('新玩家不需要已有游戏档案，损坏的照片记录会阻止迁�
 });
 
 test('分区不足时停止；完整空白分区只获取同源预检程序', async t => {
-  const { validatePlayerSource, loadPackagePreflight } = await import('../public/debug-builds/preflight.mjs');
+  const { validatePlayerSource, loadPackagePreflight } = await import('../public/flash-core/preflight.mjs');
   const wasmBytes = await readFile(path.join(__dirname, '../public/debug-builds/preflight.wasm'));
   const nvs = new Uint8Array(0x6000).fill(255);
   const photos = new Uint8Array(0xd0000).fill(255);

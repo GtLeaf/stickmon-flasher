@@ -4,8 +4,10 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const installs = require('./installs');
 const multer = require('multer');
 const store = require('./db');
+const { usbDevice, checkDevice, unpackUsbPackage, usbManifest } = require('./usb-package');
 const online = require('./online');
 const analytics = require('./analytics');
 const { inspectSimulator, registerBundledSimulators } = require('./simulators');
@@ -149,7 +151,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       destination: path.join(dataDir, 'tmp'),
       filename: (req, file, cb) => cb(null, `${crypto.randomUUID()}.part`),
     }),
-    limits: { fileSize: MAX_BIN_SIZE, files: 8 },
+    limits: { fileSize: 34 * 1024 * 1024, files: 8 },
   });
 
   // ---------- 公开接口 ----------
@@ -169,7 +171,8 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     return {
       slug: g.slug, name: g.name, tagline: g.tagline, description: g.description,
       coverUrl: g.cover ? `/api/games/${g.id}/cover` : null,
-      sort: g.sort,
+      sort: g.sort, installCount: g.installCount, legacyDownloads: g.legacyDownloads,
+      totalInstalls: g.installCount + g.legacyDownloads,
     };
   }
 
@@ -194,12 +197,17 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     const result = {
       id: fw.id, name: fw.name, version: fw.version, notes: fw.notes,
       chip: fw.chip, downloads: fw.downloads, createdAt: fw.createdAt,
+      publishedAt: fw.publishedAt, installCount: fw.installCount,
       updatedAt: fw.updatedAt, totalSize: fw.totalSize,
       gameId: fw.gameId, deviceId: fw.deviceId, releaseStatus: fw.releaseStatus,
       image: fw.image ? `/api/firmwares/${fw.id}/image${query}` : null,
       manifestUrl: `/api/firmwares/${fw.id}/manifest.json${query}`,
     };
-    if (offersPhotoRepair(fw)) result.photoStorageRepair = true;
+    const target = usbDevice(fw.gameId && store.getGame(db,fw.gameId), fw.deviceId && store.getDevice(db,fw.deviceId));
+    if (target) {
+      result.usbManifestUrl = `/files/${fw.id}/manifest.json${query || (fw.releaseStatus === 'published' ? '' : '?private=1')}`;
+      result.migration = fw.files.find(f=>f.key==='partitions')?.usbManifest?.saveMigration;
+    } else if (offersPhotoRepair(fw)) result.photoStorageRepair = true;
     if (admin) Object.assign(result, { files: fw.files, testResult: fw.testResult,
       testNotes: fw.testNotes, testLinks: store.listFirmwareTestLinks(db, fw.id) });
     return result;
@@ -236,7 +244,12 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
             })(),
           }))
           .filter((c) => c.firmwareCount > 0 || c.hasSimulator);
-        return { ...presentGame(g), combos };
+        const latest = db.prepare(`SELECT f.id FROM firmwares f
+          JOIN combos c ON c.game_id=f.game_id AND c.device_id=f.device_id AND c.enabled=1
+          JOIN devices d ON d.id=f.device_id AND d.enabled=1
+          WHERE f.game_id=? AND f.release_status='published' AND f.image IS NOT NULL
+          ORDER BY f.published_at DESC, f.created_at DESC LIMIT 1`).get(g.id);
+        return { ...presentGame(g), combos, fallbackCover: latest ? '/api/firmwares/' + latest.id + '/image' : null };
       })
       .filter((g) => g.combos.length > 0);
     res.json({ games });
@@ -258,7 +271,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     res.json({
       game: presentGame(game),
       device: presentDevice(device),
-      capabilities: { deviceBackup: supportsCombo({ game, device }, process.env.OTA_DEVICE_SLUG) },
+      capabilities: { deviceBackup: Boolean(usbDevice(game, device)), usbDevice: usbDevice(game, device) },
       simulator: simulator.available
         ? { available: true, entry: simulator.entry }
         : { available: false },
@@ -304,7 +317,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     const game = store.getGame(db, fw.gameId), device = store.getDevice(db, fw.deviceId);
     if (!game || !device) return res.status(404).json({ error: '固件所属游戏或设备不存在' });
     res.json({ game: presentGame(game), device: presentDevice(device),
-      capabilities: { deviceBackup: supportsCombo({ game, device }, process.env.OTA_DEVICE_SLUG) },
+      capabilities: { deviceBackup: Boolean(usbDevice(game, device)), usbDevice: usbDevice(game, device) },
       firmware: presentFirmware(fw, { admin: isAdmin(db, req), query: localAccessQuery(req) }), testAccess: fw.releaseStatus !== 'published' });
   });
 
@@ -329,8 +342,15 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     res.sendFile(p);
   });
 
-  /** esp-web-tools manifest（浏览器刷机入口，一次刷机拉取一次 → 记一次下载量） */
-  app.get('/api/firmwares/:id/manifest.json', heavyGuard, downloadLimiter, async (req, res, next) => {
+  app.post('/api/firmwares/:id/installed', apiLimiter, (req, res) => {
+    const result = installs.record(db, req.params.id, req.body?.receipt);
+    if (!result) return res.status(400).json({error:'无效或已过期的刷入回执'});
+    if (result.added) maybeBackup(ctx);
+    res.json(result);
+  });
+
+  /** 两种浏览器清单共用访问控制和下载计数，受保护设备只开放共享驱动清单。 */
+  app.get(['/api/firmwares/:id/manifest.json','/files/:id/manifest.json'], heavyGuard, downloadLimiter, async (req, res, next) => {
     try {
       const fw = store.getFirmware(db, req.params.id);
       if (!mayReadFirmware(db, req, fw)) return res.status(404).json({ error: 'not found' });
@@ -338,18 +358,26 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       if (ctx.releaseWriting) return res.status(503).json({ error: '固件发布正在保存，请稍后重试' });
       const fwDevice = fw.deviceId ? store.getDevice(db, fw.deviceId) : null;
       const fwGame = fw.gameId ? store.getGame(db, fw.gameId) : null;
-      let files = fw.files;
-      if (supportsCombo({ game: fwGame, device: fwDevice }, process.env.OTA_DEVICE_SLUG)) {
-        if (fwDevice.chipFamily !== 'ESP32-S3' || fwDevice.flashMb !== 16) {
-          return res.status(409).json({ error: '微雪 V2 必须配置为 ESP32-S3、16 MB' });
+      const shared = req.path.startsWith('/files/');
+      const target = usbDevice(fwGame,fwDevice);
+      const packaged = fw.files.some(f=>f.usbManifest);
+      if (shared && !target) return res.status(404).json({error:'当前组合未启用存档迁移。'});
+      if (target) {
+        try { checkDevice(target,fwDevice); }
+        catch (error) { return res.status(409).json({error:error.message}); }
+      }
+      let files = fw.files, bytes;
+      if (fw.files.some(file => file.key === 'partitions')) {
+        bytes = await readFirmwarePartition(ctx, fw);
+        if (!packaged) {
+          const offsets = defaultOffsetsFor(ctx, fwDevice || { chipFamily: fw.chip });
+          const entries = parseUsbTable(bytes, fwDevice?.flashMb, offsets.partitions);
+          files = resolveUsbFiles(fw.files, entries, offsets);
+          if (target && entries.some(e=>e.label==='gamesave')) {
+            return res.status(409).json({error:'新分区固件缺少迁移信息，请重新上传完整 ZIP。'});
+          }
         }
       }
-      if (fw.files.some(file => file.key === 'partitions')) {
-        const offsets = defaultOffsetsFor(ctx, fwDevice || { chipFamily: fw.chip });
-        const bytes = await readFirmwarePartition(ctx, fw);
-        files = resolveUsbFiles(fw.files, parseUsbTable(bytes, fwDevice?.flashMb, offsets.partitions), offsets);
-      }
-      // 未上传表的版本保留上传时按默认模板保存的地址，不受后续设备模板修改影响。
       // 文件读取及签名 URL 生成都有异步等待，完成后重新检查撤回、令牌及发布事务。
       function stillReadable() {
         if (ctx.releaseWriting) { res.status(503).json({ error: '固件发布正在保存，请稍后重试' }); return false; }
@@ -364,8 +392,16 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       if (!stillReadable()) return;
       const flashFiles = files.filter(f => f.offset !== null);
 
-      let parts;
-      if (storage && fw.releaseStatus === 'published') {
+      let parts, manifest;
+      if (shared) {
+        if (!bytes) return res.status(409).json({error:'该历史版本缺少原始分区表，请选择完整固件包。'});
+        try { manifest = await usbManifest(files,bytes,target); }
+        catch (error) { return res.status(409).json({error:'无法安全刷入此版本：'+error.message}); }
+        parts = flashFiles;
+      } else if (target || packaged) {
+        // 旧标签页不检查实机布局。即使目标是历史固件，也可能覆盖已经迁移的存档。
+        return res.status(409).json({error:'请刷新刷机页面，使用支持存档保护的新版刷机工具。'});
+      } else if (storage && fw.releaseStatus === 'published') {
         // 对象存储模式：生成预签名 URL
         const partPromises = flashFiles.map(async (f) => {
           const url = await storage.getFirmwareBinUrl(f.storageKey || `firmwares/${fw.id}/${f.file}`);
@@ -390,6 +426,9 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
 
       const requestId = crypto.randomUUID();
       res.setHeader('X-Analytics-Request-Id', requestId);
+      if (fw.releaseStatus === 'published' && !req.query.token && !req.query.private) {
+        res.setHeader('X-Install-Receipt', installs.ticket(db,fw.id,requestId));
+      }
       analytics.recordServerEvent('manifest_requested', {
         firmware_id: fw.id,
         firmware_version: fw.version,
@@ -405,6 +444,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
         parts.length,
         parts.map((p) => p.offset).join(','),
         storage ? 'presigned' : 'local');
+      if (shared) return res.json(manifest);
       res.json({
         name: fw.name,
         version: fw.version,
@@ -423,7 +463,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     }
   });
 
-  /** bin 文件下载（频控 + 每日流量配额）—— 仅本地模式使用，对象存储模式走预签名 URL */
+  /** 镜像和预检程序逐文件鉴权，对象存储模式只重定向到短期签名地址。 */
   app.get('/files/:id/:filename', heavyGuard, downloadLimiter, async (req, res, next) => {
     const fw = store.getFirmware(db, req.params.id);
     if (!mayReadFirmware(db, req, fw)) return res.status(404).json({ error: 'not found' });
@@ -432,7 +472,12 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     if (storage) {
       try {
         res.set('Cache-Control', 'no-store');
-        return res.redirect(302, await storage.getFirmwareBinUrl(entry.storageKey || `firmwares/${fw.id}/${entry.file}`));
+        const url = await storage.getFirmwareBinUrl(entry.storageKey || `firmwares/${fw.id}/${entry.file}`);
+        if (ctx.releaseWriting) return res.status(503).json({error:'正在保存发布状态。'});
+        const current = store.getFirmware(db,fw.id);
+        if (!mayReadFirmware(db,req,current) || current.updatedAt !== fw.updatedAt ||
+            current.releaseStatus !== fw.releaseStatus) return res.status(404).json({error:'not found'});
+        return res.redirect(302,url);
       } catch (err) { return next(err); }
     }
     const requestId = crypto.randomUUID();
@@ -1178,9 +1223,12 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
 
   app.post('/api/admin/firmwares', requireAdmin, upload.fields([
     ...BIN_KEYS.map((k) => ({ name: k, maxCount: 1 })),
+    { name: 'package', maxCount: 1 },
     { name: 'image', maxCount: 1 },
-  ]), async (req, res) => {
+  ]), async (req, res, next) => {
     const allFiles = Object.values(req.files || {}).flat();
+    const id = crypto.randomUUID(), files = [];
+    let imageName = null, staging, saved = false;
     const cleanup = () => {
       for (const f of allFiles) {
         try { if (fs.existsSync(f.path)) fs.rmSync(f.path, { force: true }); } catch {}
@@ -1203,7 +1251,11 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       if (!store.getCombo(db, gameId, deviceId)) {
         return res.status(400).json({ error: '该游戏未适配此设备，请先在「游戏」页建立组合' });
       }
-      if (!req.files || !req.files.firmware) {
+      const archive = req.files?.package?.[0];
+      const target = usbDevice(game,device);
+      if (archive && BIN_KEYS.some(k=>req.files[k])) return res.status(400).json({error:'完整 ZIP 与散装 BIN 不能混传。'});
+      if (BIN_KEYS.some(k=>req.files?.[k]?.[0].size > MAX_BIN_SIZE)) return res.status(400).json({error:'单个 BIN 文件不能超过 20 MB。'});
+      if (!archive && !req.files?.firmware) {
         return res.status(400).json({ error: 'firmware.bin 必须上传' });
       }
       const v2 = supportsCombo({ game, device }, process.env.OTA_DEVICE_SLUG);
@@ -1211,7 +1263,16 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
         return res.status(400).json({ error: '微雪 V2 必须配置为 ESP32-S3、16 MB。' });
       }
 
-      const id = crypto.randomUUID();
+      let bundled;
+      if (archive) {
+        staging = fs.mkdtempSync(path.join(dataDir,'tmp','usb-'));
+        try {
+          checkDevice(target,device);
+          bundled = await unpackUsbPackage(archive.path,staging,target);
+        } catch (error) { return res.status(400).json({error:'USB 固件包无效：'+error.message}); }
+      } else if (target === 'sdgoods') {
+        return res.status(400).json({error:'谷仓请上传完整 USB 固件 ZIP。'});
+      }
       // 上传包的真实分区表优先；缺少时沿用设备模板，避免被其他设备的全局 CSV 覆盖。
       const effectiveOffsets = defaultOffsetsFor(ctx, device);
       let currentV2Layout = false;
@@ -1220,6 +1281,9 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
         try {
           const bytes = fs.readFileSync(partArr[0].path);
           const entries = parseUsbTable(bytes, device.flashMb, effectiveOffsets.partitions);
+          if (target && entries.some(e=>e.label==='gamesave')) {
+            return res.status(400).json({error:'新分区必须上传含存档预检程序的完整 ZIP。'});
+          }
           const resolved = resolveUsbFiles(BIN_KEYS.filter(key => req.files[key]?.length)
             .map(key => ({ key, size: req.files[key][0].size })), entries, effectiveOffsets);
           for (const file of resolved) effectiveOffsets[file.key] = file.offset;
@@ -1232,33 +1296,22 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
           return res.status(400).json({ error: `上传分区表或镜像无效：${error.message}` });
         }
       }
-      const files = [];
-      for (const key of BIN_KEYS) {
-        const arr = req.files[key];
-        if (!arr || !arr.length) continue;
-        const f = arr[0];
-        const entry = {
-          key, offset: effectiveOffsets[key],
-          file: `${key}.bin`,
-          size: f.size,
-          sha256: sha256File(f.path),
-        };
+      const incoming = bundled || BIN_KEYS.filter(key=>req.files[key]).map(key=>{
+        const f = req.files[key][0];
+        return {key,offset:effectiveOffsets[key],file:`${key}.bin`,size:f.size,sha256:sha256File(f.path)};
+      });
+      for (const entry of incoming) {
+        const source = bundled ? path.join(staging,entry.file) : req.files[entry.key][0].path;
         if (storage) {
-          // 上传到对象存储，保存 storageKey
-          const skey = await storage.uploadFirmwareBin(id, `${key}.bin`, f.path);
-          entry.storageKey = skey;
-          fs.rmSync(f.path, { force: true });
+          entry.storageKey = await storage.uploadFirmwareBin(id,entry.file,source);
         } else {
-          // 本地文件
-          const dir = path.join(fwRoot, id);
-          fs.mkdirSync(dir, { recursive: true });
-          fs.renameSync(f.path, path.join(dir, `${key}.bin`));
+          const dir = path.join(fwRoot,id);
+          fs.mkdirSync(dir,{recursive:true});
+          fs.renameSync(source,path.join(dir,entry.file));
         }
         files.push(entry);
       }
 
-      // 封面图：MIME + 魔数双重校验
-      let imageName = null;
       const imgArr = req.files.image;
       if (imgArr && imgArr.length) {
         const img = imgArr[0];
@@ -1277,12 +1330,6 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
 
       // 上传对象存储有异步等待；发布可能在上传中开始，落库前必须再次检查。
       if (ctx.releaseWriting) {
-        if (storage) {
-          await storage.deleteFirmwareFiles?.(files.map(f => f.storageKey || `firmwares/${id}/${f.file}`), imageName).catch(() => {});
-        } else {
-          fs.rmSync(path.join(fwRoot, id), { recursive: true, force: true });
-          if (imageName) fs.rmSync(path.join(imgRoot, imageName), { force: true });
-        }
         return res.status(409).json({ error: '固件发布正在保存，请稍后重试上传' });
       }
       const now = Date.now();
@@ -1303,10 +1350,23 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
         db.exec('ROLLBACK');
         throw error;
       }
+      saved = true;
       maybeBackup(ctx);
       res.json({ ok: true, id });
+    } catch (error) {
+      next(error);
     } finally {
       cleanup();
+      if (staging) fs.rmSync(staging,{recursive:true,force:true});
+      if (!saved && (files.length || imageName)) {
+        if (storage) {
+          try { await storage.deleteFirmwareFiles?.(files.map(f=>f.storageKey || `firmwares/${id}/${f.file}`),imageName); }
+          catch { console.warn('[upload] 清理未完成上传失败，固件编号 %s',id); }
+        } else {
+          fs.rmSync(path.join(fwRoot,id),{recursive:true,force:true});
+          if (imageName) fs.rmSync(path.join(imgRoot,imageName),{force:true});
+        }
+      }
     }
   });
 

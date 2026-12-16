@@ -23,7 +23,7 @@ test('关闭或刷机等待尚在打开的监视器释放串口', async () => {
 
 test('CDC 监视器无输入时也能释放 bulk IN，不发送控制线信号或数据', async () => {
   const {createSerialReader} = await import('../public/debug-builds/serial-monitor.mjs');
-  const {CdcPort} = await import('../public/debug-builds/cdc.mjs');
+  const {CdcPort} = await import('../public/flash-core/cdc.mjs');
   let interrupt, closed = 0;
   const iface = (n, cls, sub, endpoints=[]) => {
     const alternate = {interfaceClass:cls, interfaceSubclass:sub, alternateSetting:0, endpoints};

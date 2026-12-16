@@ -52,7 +52,7 @@ function fixture(source='old', target='new') {
     [0x20000,Uint8Array.of(3)], [target==='old'?SAVE:RESOURCE,new Uint8Array(target==='old'?0x900000:0x8e0000).fill(21)],
   ].map(([address,data])=>({address,data,file:address.toString(16)+'.bin',label:'镜像'}));
   const args = {device:'waveshare-v2',io,journal,images,md5,validateSource:async()=>{}};
-  async function prepare() {const {prepareFlash}=await import('../public/debug-builds/migration.mjs');return prepareFlash(args);}
+  async function prepare() {const {prepareFlash}=await import('../public/flash-core/migration.mjs');return prepareFlash(args);}
   async function install(){
     const plan=await prepare();
     for(const img of plan.images){

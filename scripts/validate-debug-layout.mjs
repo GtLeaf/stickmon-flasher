@@ -1,9 +1,9 @@
 // 上传与发布时使用浏览器同一套 USB 地址解析，输入为已核对 SHA256 的原始分区表。
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { resolveParts } from '../public/debug-builds/package-v2.mjs';
+import { resolveParts } from '../public/flash-core/package-v2.mjs';
 
-import { validateRecords } from '../public/debug-builds/preflight-firmware.mjs';
+import { validateRecords } from '../public/flash-core/preflight-firmware.mjs';
 
 try {
   const { manifest, table, wasm } = JSON.parse(readFileSync(0, 'utf8'));

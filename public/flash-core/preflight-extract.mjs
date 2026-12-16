@@ -122,11 +122,12 @@ export function isPhotoConfig(config, size) {
     uint32(config, 20) === 16;
 }
 
-// 本设备的照片分区不超过 208 个扇区，两个状态副本各占一个扇区。
+// 按 ESP-IDF WL_Flash 计算每份状态区的长度。旧 brainfs 每份占 6 个扇区，相册仅 1 个。
 function unwrapPhotos(raw) {
-  const stateAt = raw.length - 3 * sector;
-  const state = raw.subarray(stateAt, stateAt + sector);
-  const copy = raw.subarray(stateAt + sector, stateAt + 2 * sector);
+  const stateSize = Math.ceil((64 + raw.length / sector * 16) / sector) * sector;
+  const stateAt = raw.length - sector - 2 * stateSize;
+  const state = raw.subarray(stateAt, stateAt + stateSize);
+  const copy = raw.subarray(stateAt + stateSize, stateAt + 2 * stateSize);
   const config = raw.subarray(-sector);
   const physicalSectors = stateAt / sector;
   const moves = uint32(state, 8);
@@ -167,10 +168,7 @@ function* directoryEntries(bytes) {
   }
 }
 
-export function fatArchives(raw) {
-  requireSectors(raw, 0xd0000, '照片');
-  const archives = new Map();
-  if (erased(raw)) return archives;
+function openPhotoFat(raw) {
   if (raw.length < 8 * sector) throw new PhotoVolumeError('旧照片分区过小');
   const volume = unwrapPhotos(raw);
   const reserved = uint16(volume, 14);
@@ -180,7 +178,7 @@ export function fatArchives(raw) {
   const fatAt = reserved * sector;
   const rootAt = fatAt + copies * fatSize;
   const dataAt = rootAt + Math.ceil(entries * entrySize / sector) * sector;
-  // 832 KiB 的旧相册使用 FatFs 小卷格式，簇边界由 BPB 声明的扇区数决定。
+  // 微雪旧相册和 brainfs 使用 FatFs 小卷格式，簇边界由 BPB 声明的扇区数决定。
   const sectors = uint16(volume, 19);
   const maxCluster = sectors - dataAt / sector + 1;
   if (uint16(volume, 11) !== sector || volume[13] !== 1 || uint16(volume, 510) !== 0xaa55 ||
@@ -192,6 +190,21 @@ export function fatArchives(raw) {
   const fat = volume.subarray(fatAt, fatAt + fatSize);
   if (copies === 2 && !equal(fat, volume.subarray(fatAt + fatSize, rootAt))) throw new PhotoVolumeError('旧照片 FAT 副本不一致');
 
+  return {volume,rootAt,entries,fat,maxCluster,dataAt};
+}
+
+export function brainFat(raw) {
+  if (raw.length !== 0x5d0000) throw Error('微雪旧用户区容量异常。');
+  const {volume} = openPhotoFat(raw);
+  if (uint16(volume,19) * sector !== volume.length) throw new PhotoVolumeError('旧用户区 FAT 容量不符');
+  return volume;
+}
+
+export function fatArchives(raw) {
+  requireSectors(raw, 0xd0000, '照片');
+  const archives = new Map();
+  if (erased(raw)) return archives;
+  const {volume,rootAt,entries,fat,maxCluster,dataAt} = openPhotoFat(raw);
   function readChain(cluster) {
     const order = new Set();
     while (cluster < 0xff8) {

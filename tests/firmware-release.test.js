@@ -152,7 +152,13 @@ test('旧数据库迁移保持现有固件正式，内容恢复保留内测状�
   legacy.exec(`CREATE TABLE firmwares (id TEXT PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', image TEXT,
     files TEXT NOT NULL, chip TEXT NOT NULL DEFAULT 'ESP32-S3', downloads INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
     INSERT INTO firmwares VALUES ('old','old','1','',NULL,'[]','ESP32-S3',0,1,1)`); legacy.close();
-  const migrated = store.initDb(legacyPath); assert.equal(store.getFirmware(migrated, 'old').releaseStatus, 'published'); migrated.close();
+  const migrated = store.initDb(legacyPath);
+  assert.equal(store.getFirmware(migrated, 'old').releaseStatus, 'published');
+  migrated.exec('UPDATE firmwares SET downloads=42');
+  const initial = store.migrateToV2(migrated,{defaultOffsets:{firmware:0x10000},simulatorDir:null});
+  require('../src/installs').backfill(migrated);
+  assert.equal(store.getGame(migrated,initial.gameId).legacyDownloads,42);
+  migrated.close();
   fs.rmSync(path.dirname(legacyPath), { recursive: true, force: true });
   const { db, dbPath, api, seed } = await fixture(t); seed('fw', 'beta');
   await api('/api/admin/firmwares/fw/test-result', { admin: true, method: 'PUT', body: { result: 'pass', notes: '保留备注' } });
@@ -209,4 +215,60 @@ test('发布开始前已进入对象上传的请求，最终落库前仍受锁�
     assert.equal(cleaned, 1); assert.equal(store.listFirmwares(db).length, 1);
   } finally { finishBackup(); }
   assert.equal((await publish).status, 200);
+});
+
+test('按作品跨设备累计，历史请求只迁移一次，成功上报幂等，撤回、删除与恢复保留累计值', async t => {
+  const {db,dbPath,api,seed} = await fixture(t);
+  const installs = require('../src/installs');
+  store.insertDevice(db,{id:'d2',slug:'second',name:'另一设备',offsets:{firmware:0x10000}});
+  store.upsertCombo(db,{gameId:'g',deviceId:'d2'});
+  seed('one','published'); seed('two','published'); seed('private','beta');
+  db.exec(`UPDATE firmwares SET downloads=10;
+    UPDATE firmwares SET device_id='d2', downloads=3 WHERE id='two';
+    UPDATE games SET legacy_downloads=NULL`);
+  installs.backfill(db);
+  const game = async () => (await (await api('/api/games')).json()).games[0];
+  const request = async id => (await api('/api/firmwares/'+id+'/manifest.json')).headers.get('X-Install-Receipt');
+  const report = (id,receipt) => api('/api/firmwares/'+id+'/installed',{method:'POST',body:{receipt}});
+  const one = await request('one'), two = await request('two');
+  assert.ok(one && two);
+  assert.equal((await api('/api/firmwares/private/manifest.json',{admin:true})).headers.has('X-Install-Receipt'),false);
+  assert.equal(installs.backfill(db),0);
+  assert.equal((await game()).totalInstalls,13);
+  assert.equal((await report('one',two)).status,400);
+  assert.equal((await report('one',one.replace(/\.\d/,'.0'))).status,400);
+  assert.equal((await report('one',installs.ticket(db,'one',crypto.randomUUID(),Date.now()-7200001))).status,400);
+  assert.deepEqual(await (await report('one',one)).json(),{added:true,total:14});
+  assert.deepEqual(await (await report('one',one)).json(),{added:false,total:14});
+  assert.deepEqual(await (await report('two',two)).json(),{added:true,total:15});
+  assert.equal(store.getFirmware(db,'one').installCount,1);
+  const pending = await request('one');
+  store.updateFirmwareStatus(db,'one','withdrawn');
+  assert.equal((await report('one',pending)).status,400);
+  store.deleteFirmware(db,'one');
+  assert.equal((await game()).installCount,2);
+  assert.equal((await game()).totalInstalls,15);
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  const dest = store.initDb(':memory:'); t.after(()=>dest.close());
+  await restoreContentFromBackup(dest,{listBackups:async()=>[{key:'test'}],fetchBackup:async()=>fs.readFileSync(dbPath)});
+  assert.equal(installs.backfill(dest),0);
+  assert.equal(store.getGame(dest,'g').legacyDownloads,13);
+  assert.equal(dest.prepare('SELECT count(*) AS n FROM firmware_installs').get().n,2);
+  // 内容恢复时不导入原站点密钥。完整库重新打开则能继续使用原回执。
+  assert.equal(installs.record(dest,'two',two),null);
+  const reopened = store.initDb(dbPath); t.after(()=>reopened.close());
+  assert.deepEqual(installs.record(reopened,'two',two),{added:false,total:15});
+});
+
+test('最新正式版按公开时间排序，提前上传的草稿后发布也排第一，编辑文案不置顶', async t => {
+  const {db,api,seed} = await fixture(t);
+  seed('new','draft'); seed('old','published');
+  db.exec("UPDATE firmwares SET created_at=1 WHERE id='new'; UPDATE firmwares SET created_at=2,published_at=3 WHERE id='old'");
+  store.updateFirmwareStatus(db,'new','published');
+  store.updateFirmwareMeta(db,'old',{name:'更名',version:'99',notes:'新文案',releaseStatus:'published'});
+  const combo = await (await api('/api/combos/stickmon/sticks3')).json();
+  assert.deepEqual(combo.firmwares.map(f=>f.id),['new','old']);
+  assert.equal(combo.firmwares[1].publishedAt,3);
+  assert.ok(combo.firmwares[0].publishedAt>3);
+  assert.equal((await (await api('/api/games')).json()).games[0].fallbackCover,'/api/firmwares/new/image');
 });

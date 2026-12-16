@@ -15,7 +15,7 @@ const express = require('express');
 
 const { initDb, migrateToV2 } = require('./src/db');
 const { ensureAdmin, loginHandler, logoutHandler, meHandler, requireAdmin } = require('./src/auth');
-const { apiLimiter, loginLimiter, downloadLimiter } = require('./src/ratelimit');
+const { apiLimiter, assetLimiter, loginLimiter, downloadLimiter } = require('./src/ratelimit');
 const { registerRoutes, loadOffsetsFromCsv, DEFAULT_OFFSETS } = require('./src/routes');
 const { restoreContentFromBackup } = require('./src/restore');
 const storage = require('./src/storage');
@@ -82,6 +82,9 @@ async function bootstrap() {
     defaultOffsets: loadOffsetsFromCsv(PARTITIONS_CSV, DEFAULT_OFFSETS),
     simulatorDir: fs.existsSync(path.join(ROOT, 'public', 'sim', 'index.html')) ? '' : null,
   });
+
+  const statsChanged = require('./src/installs').backfill(db);
+  if (statsChanged && useStorage && db.prepare('SELECT 1 FROM firmwares LIMIT 1').get()) storage.scheduleBackup(dbPath);
 
   if (require('./src/simulators').registerBundledSimulators(db) && useStorage) {
     storage.scheduleBackup(dbPath);
@@ -163,7 +166,15 @@ async function bootstrap() {
       }
     },
   }));
-  app.use('/assets', apiLimiter, circuit.egressMeter, express.static(path.join(ROOT, 'public'), { maxAge: '1h' }));
+  app.use('/assets', assetLimiter, circuit.egressMeter, express.static(path.join(ROOT, 'public'), {
+    maxAge: '1h',
+    setHeaders(res, file) {
+      // 公共驱动和动态导入的预检、相册转换器必须与本次入口一致。
+      if (/\.(mjs|wasm)$/.test(file) || ['device-backup-core.js','usb-partition-table.js'].includes(path.basename(file))) {
+        res.setHeader('Cache-Control','no-cache');
+      }
+    },
+  }));
 
   // ---- API ----
   const ctx = {
@@ -181,7 +192,7 @@ async function bootstrap() {
   require('./src/ota').registerOtaRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin: requireAdmin(ctx), heavyGuard: circuit.heavyGuard });
 
   // ---- 页面 ----
-  app.get('/', apiLimiter, (req, res) => res.sendFile(path.join(ROOT, 'public', 'index.html')));
+  app.get(['/', '/games/:slug'], apiLimiter, (req, res) => res.sendFile(path.join(ROOT, 'public', 'index.html')));
   app.get('/debug-builds', apiLimiter, (req, res) => {
     const url = process.env.DEBUG_BUILDS_URL || (isProd
       ? 'https://gtleaf.github.io/stickmon-flasher/debug-builds/'

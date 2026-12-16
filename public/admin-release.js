@@ -98,11 +98,14 @@ function renderReleaseDetail() {
   if (!fw) { box.innerHTML = '<p class="hint">选择一个版本查看详情。</p>'; return; }
   const releases = (releaseOta.releases || []).filter(r => r.firmwareId === fw.id);
   const channels = (releaseOta.channels || []).filter(c => releases.some(r => r.id === c.release_id));
+  const usb = fw.files?.find(f=>f.key === 'partitions')?.usbManifest;
   const channelText = channel => channels.filter(c => c.channel === channel).map(c => c.flavor === 'lite' ? 'Lite 已推送' : 'Claw 已推送').join(' / ') || '未推送';
   box.innerHTML = `<div class="release-detail-top"><h3>版本 ${escHtml(fw.version)}</h3>${releaseBadge(fw)}</div>
     <p class="hint">${escHtml(releaseDeviceName(fw.deviceId))}</p>
     <div class="release-section"><div class="release-key-value"><span>固件文件</span><span>${fw.files?.length || 0} 个 · ${escHtml(fmtSize(fw.totalSize))}</span></div>
+    ${usb?.preflight ? `<div class="release-key-value"><span>USB 存档迁移</span><span class="release-good">已校验 · ${escHtml(usb.saveMigration)} · ${Number(usb.saveSchema)} / ${Number(usb.saveVersion)}</span></div>` : ''}
     <div class="release-key-value"><span>OTA 签名</span><span class="${releases.length ? 'release-good' : ''}">${releases.length ? '已匹配' : '未导入'}</span></div>
+    <div class="release-key-value"><span>清单请求 / 成功刷入</span><span>${Number(fw.downloads || 0)} / ${Number(fw.installCount || 0)}</span></div>
     <div class="release-key-value"><span>网页刷机</span><span>${fw.releaseStatus === 'published' ? '已公开' : '未公开'}</span></div>
     <div class="release-key-value"><span>内测 OTA</span><span>${escHtml(channelText('beta'))}</span></div>
     <div class="release-key-value"><span>正式 OTA</span><span>${escHtml(channelText('stable'))}</span></div></div>
@@ -115,7 +118,10 @@ function renderReleaseDetail() {
   else {
     const link = document.createElement('a'); link.className = 'btn small'; link.textContent = '查看公开页';
     const g = gamesCache.find(x => x.id === fw.gameId), d = devicesCache.find(x => x.id === fw.deviceId);
-    link.href = '/?' + new URLSearchParams({ g: g?.slug || '', d: d?.slug || '' }); actions.appendChild(link);
+    if (g && d) {
+      link.href = '/games/'+encodeURIComponent(g.slug)+'?' + new URLSearchParams({d:d.slug});
+      actions.appendChild(link);
+    }
   }
   box.appendChild(actions);
   const links = document.createElement('div'); links.className = 'release-links';

@@ -1,5 +1,6 @@
 'use strict';
 const crypto = require('node:crypto');
+const {crc32} = require('node:zlib');
 const C = require('../../public/device-backup-core');
 const md5 = bytes => crypto.createHash('md5').update(bytes).digest('hex');
 function table(entries = [
@@ -64,4 +65,31 @@ function liteEntries(layout) {
   return [...common,...user,entry('coredump',1,3,0xff0000,0x10000)];
 }
 
-module.exports={table,nvs,md5,device,rehash,liteEntries};
+function legacyNvs(key, value, namespace='stickmon') {
+  // 构造指定游戏命名空间下的一条旧版 NVS blob。
+  const span = 1 + Math.ceil(value.length / 32);
+  const nvs = Buffer.alloc(0x6000,255);
+  nvs.writeUInt32LE(0xfffffffe,0); nvs[8]=0xfe;
+  nvs.writeUInt32LE(crc32(nvs.subarray(4,28),0xffffffff),28);
+  for (const [slot,ns,type,entrySpan,name] of [[0,0,1,1,namespace],[1,3,0x41,span,key]]) {
+    const offset=64+slot*32, entry=nvs.subarray(offset,offset+32);
+    entry.set([ns,type,entrySpan]); entry.fill(0,8,24); entry.write(name,8);
+    if (slot===0) entry[24]=3;
+    else {
+      nvs.set(value,offset+32);
+      entry.writeUInt16LE(value.length,24); entry.writeUInt32LE(crc32(value,0xffffffff),28);
+    }
+    entry.writeUInt32LE(crc32(Buffer.concat([entry.subarray(0,4),entry.subarray(8)]),0xffffffff),4);
+  }
+  for (let i=0; i<1+span; i++) nvs[32+(i>>2)] &= ~(1<<(2*(i%4)));
+  return nvs;
+}
+
+function clawTable() {
+  return table([...liteEntries('old').slice(0,5),
+    {label:'resources',type:1,subtype:0x82,offset:0x620000,size:0x400000},
+    {label:'coredump',type:1,subtype:3,offset:0xa20000,size:0x10000},
+    {label:'brainfs',type:1,subtype:0x81,offset:0xa30000,size:0x5d0000},
+  ]);
+}
+module.exports={table,nvs,md5,device,rehash,liteEntries,legacyNvs,clawTable};

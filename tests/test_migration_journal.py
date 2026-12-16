@@ -58,7 +58,7 @@ class MigrationJournalTest(unittest.TestCase):
                 page = context.new_page()
                 page.goto(f'http://127.0.0.1:{server.server_port}/debug-builds/catalog.json')
                 page.evaluate("""async () => {
-                    window.j = (await import('./migration-journal.mjs')).openMigrationJournal();
+                    window.j = (await import('../flash-core/migration-journal.mjs')).openMigrationJournal();
                     window.mac = '02:11:22:33:44:50';
                     window.latest = async () => {
                       const file = await j.latest(mac);

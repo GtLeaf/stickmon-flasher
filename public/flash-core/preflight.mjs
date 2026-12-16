@@ -1,12 +1,12 @@
 // 按旧固件的 save_archive 标记选择游戏存档来源。相册始终按原始字节备份和搬移。
 import { nvsGameBlobs, fatArchives, PhotoVolumeError } from './preflight-extract.mjs';
-import { readImage } from './firmware-download.mjs';
+import { readImage, packageFileUrl } from './firmware-download.mjs';
 import { validateRecords } from './preflight-firmware.mjs';
 
 export async function loadPackagePreflight(manifest, url, progress, log) {
   const check = manifest.preflight;
   if (!check) throw Error('这个固件包缺少配套的存档预检程序，请选择带预检的版本。');
-  const bytes = await readImage(new URL(check.name,url),check,'存档预检程序',progress,log);
+  const bytes = await readImage(packageFileUrl(check.name,url),check,'存档预检程序',progress,log);
   return WebAssembly.compile(bytes);
 }
 

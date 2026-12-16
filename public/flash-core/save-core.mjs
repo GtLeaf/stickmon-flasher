@@ -153,7 +153,7 @@ export async function checkRestore(io,backup,md5) {
   const {chip,areas} = await inspect(io,backup.device,md5,backup.legacy);
   if (chip.mac !== backup.chip.mac) throw Error('备份来自另一台设备，请连接原设备。');
   if (areas.length !== backup.areas.length || areas.some((p,i)=>p.label !== backup.areas[i].label || p.offset !== backup.areas[i].offset ||
-      p.size !== backup.areas[i].size)) throw Error('分区布局不匹配，请先刷回备份时的布局。');
+      p.size !== backup.areas[i].size)) throw Error('分区布局不匹配，已停止恢复。请使用当前布局的备份，切勿为恢复旧备份而降级。');
   return areas;
 }
 export async function restore(io,backup,md5,progress=()=>{}) {

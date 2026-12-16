@@ -70,6 +70,8 @@ class DebugPublishingTest(unittest.TestCase):
         self.assertIn('src="./app.mjs?v=42"', html)
         import re
         imports = json.loads(re.search(r'<script type="importmap">(.+?)</script>', html).group(1))['imports']
+        for source in (SCRIPTS.parent / 'public' / 'flash-core').iterdir():
+            self.assertEqual((page / source.name).read_bytes(), source.read_bytes())
         self.assertEqual(imports['./save-core.mjs'], './save-core.mjs?v=42')
         self.assertEqual(imports['../device-backup-core.js'], '../device-backup-core.js?v=42')
         self.assertIn("import('./flash.mjs' + new URL(import.meta.url).search)", (page / 'app.mjs').read_text())
@@ -81,7 +83,7 @@ class DebugPublishingTest(unittest.TestCase):
                      dict(releases[0], draft=True, id=91)]
         out = self.root / 'site'
         public = self.root / 'public'
-        for rel in ['debug-builds/index.html', 'vendor/dep.js', 'usb-partition-table.js', 'device-backup-core.js']:
+        for rel in ['flash-core/flash.mjs', 'debug-builds/index.html', 'vendor/dep.js', 'usb-partition-table.js', 'device-backup-core.js']:
             p = public / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text('shared')

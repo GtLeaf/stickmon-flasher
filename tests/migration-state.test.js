@@ -4,8 +4,8 @@ const assert = require('node:assert/strict');
 const {liteEntries,table,md5} = require('./helpers/device-backup-fixtures');
 
 test('无浏览器记录时区分旧资源、搬了一部分的原始相册和已擦除的游戏区', async () => {
-  const {inspectMigrationState} = await import('../public/debug-builds/migration-state.mjs');
-  const {openMigrationJournal} = await import('../public/debug-builds/migration-journal.mjs');
+  const {inspectMigrationState} = await import('../public/flash-core/migration-state.mjs');
+  const {openMigrationJournal} = await import('../public/flash-core/migration-journal.mjs');
   const journal = openMigrationJournal(null);
   const memory = Buffer.alloc(16*1024*1024,0xff);
   const chip = {mac:'02:11:22:33:44:55',flashSize:memory.length,family:'ESP32-S3'};

@@ -5,6 +5,19 @@ const cacheBudget = 64 * 1024 * 1024;
 const memory = new Map();
 let memoryBytes = 0;
 
+// 仅主站同源下载路径携带邀请令牌。跳转到对象存储时由服务端重新生成地址。
+export function packageFileUrl(name, manifestUrl) {
+  const base = new URL(manifestUrl);
+  const url = new URL(name,base);
+  if (base.origin === globalThis.location?.origin && url.origin === base.origin &&
+      /^\/files\/[^/]+\/manifest\.json$/.test(base.pathname)) {
+    for (const key of ['token','private']) {
+      if (base.searchParams.has(key)) url.searchParams.set(key,base.searchParams.get(key));
+    }
+  }
+  return url;
+}
+
 export async function readDownload(url, onChunk) {
   const controller = new AbortController();
   let timer;
@@ -15,8 +28,15 @@ export async function readDownload(url, onChunk) {
   arm();
   let reader;
   try {
-    const response = await fetch(url, {cache:'no-store',signal:controller.signal});
-    if (!response.ok) throw Error(`HTTP ${response.status} · ${url.pathname.split('/').pop()}`);
+    const response = await fetch(url, {cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal});
+    if (!response.ok) {
+      if (url.origin === globalThis.location?.origin && /^\/files\/[^/]+\/manifest\.json$/.test(url.pathname)) {
+        if (response.status === 404) throw Error('版本不可用或内测链接已失效，请刷新页面。');
+        const info = await response.json().catch(()=>null);
+        if (info?.error) throw Error(info.error);
+      }
+      throw Error(`HTTP ${response.status} · ${url.pathname.split('/').pop()}`);
+    }
     reader = response.body?.getReader();
     if (!reader) throw Error('服务器没有返回文件内容。');
     while (true) {
@@ -76,8 +96,9 @@ export async function readImage(url,file,label,progress,log) {
   const event = {file:file.name,label,total:file.size};
   const key = new URL('/.stickmon-debug-images/'+file.sha256+'/'+file.size,url).href;
   let cache;
-  let cached = memory.get(key);
-  if (!cached) {
+  const reuse = !url.searchParams.has('token') && !url.searchParams.has('private');
+  let cached = reuse && memory.get(key);
+  if (reuse && !cached) {
     try {
       cache = await globalThis.caches?.open(cacheName);
       const response = await cache?.match(key);
@@ -119,7 +140,7 @@ export async function readImage(url,file,label,progress,log) {
     if (loaded !== file.size) throw Error(file.name+' 的文件大小与清单不符。');
     if (!await matches(bytes,file)) throw Error(file.name+' 未通过 SHA-256 校验。');
     log(file.name+' SHA-256 校验通过');
-    await remember(cache,key,bytes);
+    if (reuse) await remember(cache,key,bytes);
     return bytes;
   } finally {
     log(file.name+' · 已接收 '+loaded+'/'+file.size+' 字节 · '+((performance.now()-start)/1000).toFixed(1)+' 秒');

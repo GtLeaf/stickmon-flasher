@@ -50,6 +50,8 @@ def assemble(snapshot, download, public, output):
     page = output / 'debug-builds'
     shutil.copytree(public / 'debug-builds', page, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns('catalog.json', 'packages'))
+    # 将共享驱动原样放回 Pages 旧地址，旧标签页和版本化导入路径均保持兼容。
+    shutil.copytree(public / 'flash-core', page, dirs_exist_ok=True)
     # 用本次 Pages 工作流的编号标记工具，并让入口与 USB 驱动使用同一缓存版本。
     run_number = os.environ.get('GITHUB_RUN_NUMBER')
     if run_number is not None:

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
 
 test('持续传输超过两分钟仍有效；空包和响应头不延长 45 秒无数据期限', async t => {
-  const {readDownload} = await import('../public/debug-builds/firmware-download.mjs');
+  const {readDownload} = await import('../public/flash-core/firmware-download.mjs');
   t.mock.timers.enable({apis:['setTimeout']});
   let stream, signal;
   t.mock.method(globalThis,'fetch',async(_url,options)=>{
@@ -37,7 +37,7 @@ test('持续传输超过两分钟仍有效；空包和响应头不延长 45 秒�
 });
 
 test('跨版本按 SHA-256 复用；缓存损坏后重下；失败的文件不入缓存',async t=>{
-  const {readImage}=await import('../public/debug-builds/firmware-download.mjs');
+  const {readImage}=await import('../public/flash-core/firmware-download.mjs');
   const data=Uint8Array.of(1,2,3,4);
   const file={name:'resources.bin',size:4,sha256:createHash('sha256').update(data).digest('hex')};
   const storage=new Map();
@@ -64,4 +64,23 @@ test('跨版本按 SHA-256 复用；缓存损坏后重下；失败的文件不�
   data[0]=9;
   await assert.rejects(load('v3'),/SHA-256/);
   assert.equal(storage.size,0);
+});
+
+test('主站邀请只传给同源镜像及预检，私有版本永远不从旧缓存读取',async t=>{
+  const {readImage,packageFileUrl}=await import('../public/flash-core/firmware-download.mjs');
+  const origin='https://main.test';
+  Object.defineProperty(globalThis,'location',{value:{origin},configurable:true});
+  t.after(()=>delete globalThis.location);
+  const manifest=origin+'/files/123/manifest.json?token=abc&ignore=1';
+  const url=packageFileUrl('preflight.wasm',manifest);
+  assert.equal(url.href,origin+'/files/123/preflight.wasm?token=abc');
+  assert.equal(packageFileUrl('app.bin',manifest).search,'?token=abc');
+  assert.equal(packageFileUrl('app.bin',manifest.replace('main','debug')).search,'');
+  assert.equal(packageFileUrl('https://else.test/app.bin',manifest).search,'');
+  const bytes=Buffer.from('private');
+  const file={name:'preflight.wasm',size:bytes.length,sha256:require('node:crypto').createHash('sha256').update(bytes).digest('hex')};
+  t.mock.method(globalThis,'fetch',async()=>new Response(bytes));
+  const read=()=>readImage(url,file,'预检',()=>{},()=>{});
+  await read();await read();
+  assert.equal(fetch.mock.callCount(),2);
 });

@@ -12,6 +12,7 @@ on:
       - 'scripts/debug_releases.py'
       - 'scripts/validate-debug-layout.mjs'
       - 'public/debug-builds/**'
+      - 'public/flash-core/**'
       - 'public/vendor/**'
       - 'public/usb-partition-table.js'
       - 'public/device-backup-core.js'

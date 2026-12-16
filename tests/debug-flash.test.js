@@ -41,7 +41,7 @@ function usbDevice() {
 }
 
 test('CDC-ACM 使用描述符中的接口与端点，保留另一条信号线状态', async () => {
-  const { CdcPort } = await import('../public/debug-builds/cdc.mjs');
+  const { CdcPort } = await import('../public/flash-core/cdc.mjs');
   const device = usbDevice();
   const port = new CdcPort(device);
   await port.open({ baudRate: 115200 });
@@ -78,7 +78,7 @@ test('CDC-ACM 使用描述符中的接口与端点，保留另一条信号线状
 });
 
 test('Android 直接打开 USB 选择器，接口被占用时释放连接并允许重试', async t => {
-  const { connect } = await import('../public/debug-builds/flash.mjs');
+  const { connect } = await import('../public/flash-core/flash.mjs');
   const { ESPLoader } = await import('../public/vendor/esptool-0.7.0.js');
   const device = usbDevice();
   device.claimInterface = async () => { throw Error('busy'); };
@@ -101,7 +101,7 @@ test('Android 直接打开 USB 选择器，接口被占用时释放连接并允�
 });
 
 test('校验整包后按表写入，写后校验 MD5，关闭时等待烧录结束', async t => {
-  const { connect } = await import('../public/debug-builds/flash.mjs');
+  const { connect } = await import('../public/flash-core/flash.mjs');
   const { ESPLoader } = await import('../public/vendor/esptool-0.7.0.js');
   const entries = new Map([
     ['loader.bin', { targets: ['@bootloader'], bytes: Uint8Array.of(42) }],
@@ -253,7 +253,7 @@ test('校验整包后按表写入，写后校验 MD5，关闭时等待烧录结�
 });
 
 test('串口写入异常后释放 writer 锁，可关闭串口', async t => {
-  const { connect } = await import('../public/debug-builds/flash.mjs');
+  const { connect } = await import('../public/flash-core/flash.mjs');
   const { ESPLoader } = await import('../public/vendor/esptool-0.7.0.js');
   let closed = false;
   const port = { getInfo() { return {}; }, async open() {}, async close() { closed = true; },
@@ -270,7 +270,7 @@ test('串口写入异常后释放 writer 锁，可关闭串口', async t => {
 });
 
 test('Android 没有串口输入时也能关闭连接，取消挂起的 USB 读取', async t => {
-  const { connect } = await import('../public/debug-builds/flash.mjs');
+  const { connect } = await import('../public/flash-core/flash.mjs');
   const { ESPLoader } = await import('../public/vendor/esptool-0.7.0.js');
   const device = usbDevice();
   const pendingRead = Promise.withResolvers();
@@ -299,7 +299,7 @@ test('Android 没有串口输入时也能关闭连接，取消挂起的 USB 读�
 });
 
 test('谷仓同一 USB 会话导出并恢复 32 MiB 高地址存档，每段校验后再重启', async t => {
-  const {connect,decodeBackup} = await import('../public/debug-builds/flash.mjs');
+  const {connect,decodeBackup} = await import('../public/flash-core/flash.mjs');
   const {ESPLoader,Transport} = await import('../public/vendor/esptool-0.7.0.js');
   const entry = (label,type,subtype,offset,size) => ({label,type,subtype,offset,size});
   const userOffset = 0x1e20000;
@@ -354,7 +354,7 @@ test('谷仓同一 USB 会话导出并恢复 32 MiB 高地址存档，每段校�
 });
 
 test('微雪导出在 USB 缓冲受限时读完整个相册，中断则定位分区地址并停止', async t => {
-  const {connect} = await import('../public/debug-builds/flash.mjs');
+  const {connect} = await import('../public/flash-core/flash.mjs');
   const {ESPLoader, Transport} = await import('../public/vendor/esptool-0.7.0.js');
   const entry = (label,type,subtype,offset,size) => ({label,type,subtype,offset,size});
   const photos = 0xf20000, size = 0xd0000, stalled = photos + 0x40000;
@@ -399,7 +399,7 @@ test('微雪导出在 USB 缓冲受限时读完整个相册，中断则定位分
 });
 
 async function migrationBoard(t) {
-  const {connect} = await import('../public/debug-builds/flash.mjs');
+  const {connect} = await import('../public/flash-core/flash.mjs');
   const {ESPLoader,Transport} = await import('../public/vendor/esptool-0.7.0.js');
   const board = {
     memory:new Uint8Array(16 * 1024 * 1024).fill(255), writes:[], resets:0,
@@ -467,7 +467,7 @@ test('分区表已擦除且仍有存档，单独操作和错误的恢复包均�
 
 test('迁移原件可单独下载，即使其中的 NVS 不能用于普通恢复', async t => {
   const {rehash,liteEntries} = require('./helpers/device-backup-fixtures');
-  const {decodeBackup} = await import('../public/debug-builds/flash.mjs');
+  const {decodeBackup} = await import('../public/flash-core/flash.mjs');
   const board = await migrationBoard(t);
   const file = await rehash({
     format:'stickmon-device-backup',version:2,game:'stickmon',device:'waveshare-v2',
@@ -494,7 +494,7 @@ test('迁移原件可单独下载，即使其中的 NVS 不能用于普通恢复
 
 test('旧表仅备份未写入时允许普通恢复，首个写入前核对并解除原件指针', async t => {
   const {liteEntries,nvs} = require('./helpers/device-backup-fixtures');
-  const {decodeBackup} = await import('../public/debug-builds/flash.mjs');
+  const {decodeBackup} = await import('../public/flash-core/flash.mjs');
   const board = await migrationBoard(t);
   board.memory.set(table(liteEntries('old')),0x8000);
   board.memory.set(nvs(),0x9000);

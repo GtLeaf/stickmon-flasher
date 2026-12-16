@@ -22,7 +22,7 @@ const profiles=[
   ['waveshare-v2',16,'brainfs',0x81,0xa30000,0x5d0000,0x400000]
 ];
 for(const args of profiles) test('备份与恢复 '+args[0]+' '+args[4],async()=>{
-  const S=await import('../public/debug-builds/save-core.mjs');
+  const S=await import('../public/flash-core/save-core.mjs');
   const board=fake(...args);
   const file=await S.capture(board,board.id,md5);
   const decoded=await S.decodeBackup(new Blob([JSON.stringify(file)]),board.id,md5);
@@ -36,7 +36,7 @@ for(const args of profiles) test('备份与恢复 '+args[0]+' '+args[4],async()=
   assert.deepEqual(board.writes,[args[4],0x9000]);
 });
 test('布局变更、换机、数据损坏和回读失败',async()=>{
-  const S=await import('../public/debug-builds/save-core.mjs');
+  const S=await import('../public/flash-core/save-core.mjs');
   const board=fake(...profiles[0]);
   const file=await S.capture(board,board.id,md5);
   const parse=()=>S.decodeBackup(new Blob([JSON.stringify(file)]),board.id,md5);
@@ -54,7 +54,7 @@ test('布局变更、换机、数据损坏和回读失败',async()=>{
   await assert.rejects(parse(),/校验/);
 });
 test('正站旧微雪备份只恢复 NVS，损坏的导出读取被拒绝',async()=>{
-  const S=await import('../public/debug-builds/save-core.mjs');
+  const S=await import('../public/flash-core/save-core.mjs');
   const core=require('../public/device-backup-core');
   const board=fake(...profiles[2]);
   const file=await core.encode(await board.identity(),board.table,nvs(11),md5);
@@ -72,7 +72,7 @@ test('正站旧微雪备份只恢复 NVS，损坏的导出读取被拒绝',async
 });
 
 test('仅识别两个完整、校验通过的 Lite 分区布局',async()=>{
-  const S = await import('../public/debug-builds/save-core.mjs');
+  const S = await import('../public/flash-core/save-core.mjs');
   assert.equal(typeof S.recognizeLite,'function');
   for (const layout of ['old','new']) {
     const entries = liteEntries(layout);
@@ -110,7 +110,7 @@ function newLiteBoard() {
 }
 
 test('新 Lite 备份完整恢复系统 NVS、照片和独立游戏存档',async()=>{
-  const S = await import('../public/debug-builds/save-core.mjs');
+  const S = await import('../public/flash-core/save-core.mjs');
   const board = newLiteBoard();
   const archive = await S.capture(board,board.id,md5);
   assert.deepEqual(Object.keys(archive.partitions).sort(),['gamesave','nvs','photos']);
@@ -128,7 +128,7 @@ test('新 Lite 备份完整恢复系统 NVS、照片和独立游戏存档',async
 });
 
 test('拒绝新旧 Lite 备份互相覆盖，旧版 NVS 备份也不写入新设备布局',async()=>{
-  const S = await import('../public/debug-builds/save-core.mjs');
+  const S = await import('../public/flash-core/save-core.mjs');
   const core = require('../public/device-backup-core');
   const old = fake(...profiles[2]);
   old.table = table(liteEntries('old'));
@@ -144,7 +144,7 @@ test('拒绝新旧 Lite 备份互相覆盖，旧版 NVS 备份也不写入新设
 });
 
 test('新布局 gamesave 的每个 NVS 页都校验，损坏的分区不能导出或解码',async()=>{
-  const S = await import('../public/debug-builds/save-core.mjs');
+  const S = await import('../public/flash-core/save-core.mjs');
   const core = require('../public/device-backup-core');
   const board = newLiteBoard();
   const good = await S.capture(board,board.id,md5);
@@ -157,7 +157,7 @@ test('新布局 gamesave 的每个 NVS 页都校验，损坏的分区不能导�
 });
 
 test('识别完整 Claw 和两种 SDGOODS 布局，缺失任一分区都拒绝',async()=>{
-  const S = await import('../public/debug-builds/save-core.mjs');
+  const S = await import('../public/flash-core/save-core.mjs');
   assert.equal(typeof S.recognizeLayout,'function');
   const entry = (label,subtype,offset,size) => ({label,type:1,subtype,offset,size});
   const common = liteEntries('old').slice(0,5);

@@ -12,5 +12,5 @@ cp "$here/ffconf.h" "$tmp/"
     -DLFS_READONLY -DLFS_NO_DEBUG -DLFS_NO_WARN -DLFS_NO_ERROR -DLFS_NO_ASSERT \
     -I"$tmp" -I"$lfs" "$here/convert.c" "$lfs/lfs.c" "$lfs/lfs_util.c" \
     "$tmp/ff.c" "$tmp/ffunicode.c" -Wl,--strip-all,-z,stack-size=131072 \
-    -o "$here/../../public/debug-builds/sdgoods-volume.wasm"
-chmod 644 "$here/../../public/debug-builds/sdgoods-volume.wasm"
+    -o "$here/../../public/flash-core/sdgoods-volume.wasm"
+chmod 644 "$here/../../public/flash-core/sdgoods-volume.wasm"

@@ -139,13 +139,14 @@
         </div>
 
         <div class="field">
-          <label>固件文件（firmware 必选）</label>
+          <label>固件文件（完整 ZIP 或旧版 BIN）</label>
           <div class="drop-zone" id="drop-zone">
             <div class="dz-icon">⇩</div>
-            <div>拖拽 bin 文件到此处，或点击选择（可多选）</div>
+            <div>拖入一个固件 ZIP，或选择旧版 BIN 文件</div>
             <div class="dz-hint mono">bootloader.bin / partitions.bin / boot_app0.bin / firmware.bin / littlefs.bin</div>
           </div>
-          <input type="file" id="dz-input" accept=".bin" multiple hidden>
+          <input type="file" id="dz-input" accept=".bin,.zip" multiple hidden>
+          <p class="hint">微雪 V2 Lite 新分区和谷仓请直接上传与测试站相同的 ZIP，包含分区表和配套的存档预检程序。旧版散装文件需包含 firmware.bin。</p>
           <div id="file-rows"></div>
         </div>
 
@@ -389,6 +390,7 @@
 <script src="/assets/partition-import.js?v=1"></script>
 <script>
 const BIN_KEYS = ['bootloader', 'partitions', 'boot_app0', 'firmware', 'littlefs'];
+const UPLOAD_KEYS = ['package', ...BIN_KEYS];
 const H = { 'X-Requested-With': 'fetch' };
 // 游戏/设备缓存：下拉、分组、组合勾选器共用（loadGames/loadDevices 后刷新）
 let gamesCache = [];
@@ -396,12 +398,12 @@ let devicesCache = [];
 
 // 渲染文件上传行（大小紧跟文件框；手动选择文件时也即时更新大小）
 const rowsEl = document.getElementById('file-rows');
-for (const key of BIN_KEYS) {
+for (const key of UPLOAD_KEYS) {
   const row = document.createElement('div');
   row.className = 'file-row';
   row.innerHTML = `
-    <span class="k">${key}.bin${key === 'firmware' ? ' *' : ''}</span>
-    <input type="file" id="file-${key}" accept=".bin">
+    <span class="k">${key === 'package' ? '完整 ZIP' : key + '.bin'}</span>
+    <input type="file" id="file-${key}" accept="${key === 'package' ? '.zip' : '.bin'}">
     <span class="hint mono" id="sz-${key}"></span>`;
   rowsEl.appendChild(row);
   document.getElementById('file-' + key).addEventListener('change', (e) => {
@@ -526,6 +528,11 @@ function fillFile(key, file) {
 }
 
 function handleDroppedFiles(files) {
+  if ([...files].some(f=>/\.zip$/i.test(f.name))) {
+    if (files.length !== 1) return toast('请单独上传一个 ZIP 文件。','warn');
+    fillFile('package',files[0]);
+    return;
+  }
   const rejected = [];
   let filled = 0;
   for (const f of files) {
@@ -620,9 +627,12 @@ async function doUpload() {
   fd.append('name', document.getElementById('f-name').value);
   fd.append('version', document.getElementById('f-version').value);
   fd.append('notes', document.getElementById('f-notes').value);
-  for (const key of BIN_KEYS) {
+  for (const key of UPLOAD_KEYS) {
     const f = document.getElementById('file-' + key).files[0];
     if (f) fd.append(key, f);
+  }
+  if (fd.has('package') && BIN_KEYS.some(k=>fd.has(k))) {
+    msg.className='msg err'; msg.textContent='请只上传完整 ZIP，或只上传旧版 BIN。'; return;
   }
   const img = document.getElementById('f-image').files[0];
   if (img) fd.append('image', await compressImage(img, 800));
@@ -634,7 +644,7 @@ async function doUpload() {
     if (res.ok) {
       msg.className = 'msg ok'; msg.textContent = '草稿已保存，可进入自测。';
       document.getElementById('f-notes').value = '';
-      for (const key of BIN_KEYS) {
+      for (const key of UPLOAD_KEYS) {
         document.getElementById('file-' + key).value = '';
         document.getElementById('sz-' + key).textContent = '';
       }
@@ -692,6 +702,7 @@ function renderGameList() {
       <div class="meta">
         <div>${escHtml(g.name)} ${g.enabled ? '' : '<span class="hint">（已下架）</span>'}</div>
         <div class="hint mono">${escHtml(g.slug)} · 组合 ${g.refs.combos} · 固件 ${g.refs.firmwares}</div>
+        <div class="hint">累计 ${Number(g.installCount || 0)+Number(g.legacyDownloads || 0)} 次（历史请求 ${Number(g.legacyDownloads || 0)}，成功刷入 ${Number(g.installCount || 0)}）</div>
         <div class="hint">${escHtml(g.tagline || '')}</div>
       </div>`;
     const ops = document.createElement('div');
@@ -1318,7 +1329,7 @@ async function deleteAd(a) {
 }
 
 </script>
-<script src="/assets/admin-release.js?v=1"></script>
+<script src="/assets/admin-release.js?v=3"></script>
 <script src="/assets/admin-ota.js?v=2"></script>
 <script src="/assets/admin-diagnostics.js?v=1"></script>
 <script>checkSession();</script>

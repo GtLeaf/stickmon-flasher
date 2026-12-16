@@ -218,6 +218,7 @@ function registerOtaRoutes(app, ctx, guards) {
       res.json({ ok: true, releaseStatus });
     } catch (err) {
       db.prepare('UPDATE firmwares SET release_status=?,updated_at=? WHERE id=?').run(fw.releaseStatus, fw.updatedAt, fw.id);
+      db.prepare('UPDATE firmwares SET published_at=? WHERE id=?').run(fw.publishedAt, fw.id);
       const restoreLink = db.prepare('UPDATE firmware_test_links SET revoked_at=? WHERE id=? AND firmware_id=?');
       for (const row of previousLinks) restoreLink.run(row.revokedAt, row.id, fw.id);
       db.prepare('DELETE FROM ota_channels').run();

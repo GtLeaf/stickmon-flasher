@@ -127,7 +127,7 @@ class DebugBuildsMobilePage(unittest.TestCase):
             route.fulfill(content_type='application/json', body=json.dumps(manifest))
         else:
             mime = {'': 'text/html', 'app.mjs': 'text/javascript', 'serial-monitor.mjs':'text/javascript', 'migration-protocol.mjs': 'text/javascript', 'flash-log.mjs': 'text/javascript', 'firmware-download.mjs':'text/javascript', 'save-panel.mjs':'text/javascript', 'style.css': 'text/css'}
-            route.fulfill(content_type=mime[path], path=FILES / (path or 'index.html'))
+            route.fulfill(content_type=mime[path], path=(FILES.parent / 'flash-core' if path in ('save-panel.mjs', 'firmware-download.mjs', 'migration-protocol.mjs') else FILES) / (path or 'index.html'))
 
     def test_migration_progress_backup_and_unconfirmed_boot(self):
         page = self.page

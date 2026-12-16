@@ -131,6 +131,7 @@ function initDb(dbPath) {
     CREATE INDEX IF NOT EXISTS idx_firmware_test_links_firmware ON firmware_test_links(firmware_id);
     CREATE INDEX IF NOT EXISTS idx_firmware_test_links_expiry ON firmware_test_links(expires_at);
   `);
+  require('./installs').init(db);
   require('./ota').initOtaSchema(db);
   // 定期清理过期 session
   setInterval(() => {
@@ -153,7 +154,7 @@ function rowToFirmware(row) {
     chip: row.chip,
     gameId: row.game_id || null,
     deviceId: row.device_id || null,
-    downloads: row.downloads,
+    downloads: row.downloads, installCount: row.install_count, publishedAt: row.published_at,
     releaseStatus: row.release_status || 'published',
     testResult: row.test_result || 'none',
     testNotes: row.test_notes || '',
@@ -170,7 +171,7 @@ function listFirmwares(db) {
 }
 
 function listFirmwaresByCombo(db, gameId, deviceId) {
-  const rows = db.prepare('SELECT * FROM firmwares WHERE game_id = ? AND device_id = ? ORDER BY created_at DESC')
+  const rows = db.prepare('SELECT * FROM firmwares WHERE game_id = ? AND device_id = ? ORDER BY COALESCE(published_at, created_at) DESC, created_at DESC, id DESC')
     .all(gameId, deviceId);
   return rows.map(rowToFirmware);
 }
@@ -181,11 +182,12 @@ function getFirmware(db, id) {
 
 function insertFirmware(db, fw) {
   db.prepare(`
-    INSERT INTO firmwares (id, name, version, notes, image, files, chip, game_id, device_id, release_status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO firmwares (id, name, version, notes, image, files, chip, game_id, device_id, release_status, created_at, updated_at, published_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(fw.id, fw.name, fw.version, fw.notes, fw.image, JSON.stringify(fw.files),
     fw.chip || 'ESP32-S3', fw.gameId || null, fw.deviceId || null,
-    fw.releaseStatus || 'published', fw.createdAt, fw.updatedAt);
+    fw.releaseStatus || 'published', fw.createdAt, fw.updatedAt,
+    (fw.releaseStatus || 'published') === 'published' ? fw.publishedAt ?? fw.createdAt : null);
 }
 
 function updateFirmwareMeta(db, id, { name, version, notes, releaseStatus }) {
@@ -354,6 +356,7 @@ function rowToGame(row) {
   return {
     id: row.id, slug: row.slug, name: row.name, tagline: row.tagline,
     description: row.description, cover: row.cover, sort: row.sort,
+    legacyDownloads: row.legacy_downloads ?? 0, installCount: row.install_count,
     enabled: !!row.enabled, createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
@@ -373,8 +376,8 @@ function getGameBySlug(db, slug) {
 function insertGame(db, g) {
   const now = Date.now();
   db.prepare(`
-    INSERT INTO games (id, slug, name, tagline, description, cover, sort, enabled, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO games (id, slug, name, tagline, description, cover, sort, enabled, created_at, updated_at, legacy_downloads)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
   `).run(g.id, g.slug, g.name, g.tagline || '', g.description || '', g.cover || null,
     g.sort ?? 0, g.enabled === false ? 0 : 1, now, now);
 }
@@ -625,6 +628,7 @@ function migrateToV2(db, { defaultOffsets, simulatorDir }) {
   upsertCombo(db, { gameId: game.id, deviceId: device.id, sort: 0, enabled: true });
   const attached = db.prepare('UPDATE firmwares SET game_id = ?, device_id = ? WHERE game_id IS NULL OR device_id IS NULL')
     .run(game.id, device.id).changes;
+  if (attached) db.prepare('UPDATE games SET legacy_downloads=NULL WHERE id=?').run(game.id);
   if (simulatorDir !== null && simulatorDir !== undefined) {
     upsertSimulator(db, { gameId: game.id, deviceId: device.id, dir: simulatorDir, enabled: true });
   }

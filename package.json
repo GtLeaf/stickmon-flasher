@@ -16,7 +16,8 @@
   "dependencies": {
     "coze-coding-dev-sdk": "^0.7.24",
     "express": "^4.21.2",
-    "multer": "^2.0.1"
+    "multer": "^2.0.1",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "esptool-js": "0.7.0",

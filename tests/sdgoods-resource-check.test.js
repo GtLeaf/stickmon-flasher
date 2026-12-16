@@ -7,7 +7,7 @@ const mac = '12:34:56:78:9a:bc';
 const manifest = 'a'.repeat(64), index = 'b'.repeat(64);
 
 test('进入 ROM 前核对随机应答，忽略旧应答，超时和拔线后释放原端口', async () => {
-  const {queryResourceIdentity} = await import('../public/debug-builds/sdgoods-resources.mjs');
+  const {queryResourceIdentity} = await import('../public/flash-core/sdgoods-resources.mjs');
   for (const mode of ['matching','silent','unavailable','disconnect','bad']) {
     let input, closed = false;
     const port = {
@@ -34,7 +34,7 @@ test('进入 ROM 前核对随机应答，忽略旧应答，超时和拔线后释
 });
 
 test('资源证明必须使用发布签名，并绑定选中的资源、分区表及两个应用槽', async () => {
-  const {signedResourceIdentity} = await import('../public/debug-builds/sdgoods-resources.mjs');
+  const {signedResourceIdentity} = await import('../public/flash-core/sdgoods-resources.mjs');
   const {privateKey,publicKey} = generateKeyPairSync('ec',{namedCurve:'prime256v1'});
   const key = publicKey.export({type:'spki',format:'der'}).toString('base64');
   const payload = Buffer.from(JSON.stringify({target:'sdgoods',layout_id:'sdgoods-32m-lite-v1',content_abi:1,
@@ -56,7 +56,7 @@ test('资源证明必须使用发布签名，并绑定选中的资源、分区�
 });
 
 test('谷仓同布局签名匹配时跳过资源，旧固件或不匹配应答逐块核对，迁移和异表全写', async () => {
-  const {prepareFlash} = await import('../public/debug-builds/migration.mjs');
+  const {prepareFlash} = await import('../public/flash-core/migration.mjs');
   const part = table(liteEntries('new').map(e => e.label === 'resources' ? {...e,size:e.size+0x1000000} :
     e.label === 'coredump' ? {...e,offset:e.offset+0x1000000} : e));
   const resource = Buffer.alloc(0x18e0000,42);
@@ -133,7 +133,7 @@ function debugPackage() {
 }
 
 test('无签名谷仓调试包从已下载的应用、清单、索引和资源内容核对身份，忽略外部自报值',async()=>{
-  const {targetResourceIdentity} = await import('../public/debug-builds/sdgoods-resources.mjs');
+  const {targetResourceIdentity} = await import('../public/flash-core/sdgoods-resources.mjs');
   const pkg=debugPackage();
   const check=()=>targetResourceIdentity(pkg);
   assert.deepEqual(await check(),pkg.identity);

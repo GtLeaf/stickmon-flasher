@@ -9,7 +9,7 @@ const crypto = require('node:crypto');
 const store = require('../src/db');
 const {registerRoutes, offsetsFromPartitionBin, loadOffsetsFromCsv, parsePartitionTable} = require('../src/routes');
 const {registerOtaRoutes} = require('../src/ota');
-const {table} = require('./helpers/device-backup-fixtures');
+const {table,liteEntries,md5,clawTable} = require('./helpers/device-backup-fixtures');
 
 test('上传分区表优先推导烧录位置，缺表时设备模板不被全局 CSV 覆盖', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stickmon-upload-test-'));
@@ -42,6 +42,15 @@ test('上传分区表优先推导烧录位置，缺表时设备模板不被全�
 });
 
 const V2_OFFSETS = {bootloader:0,partitions:0x8000,boot_app0:0xf000,firmware:0x20000,littlefs:0x620000};
+// 当前 OTA 协议使用包含 brainfs 的完整历史表；USB 不能靠残缺的示意表推断布局。
+const claw = () => clawTable().slice(0,0xc00);
+async function usbParts(response) {
+  assert.equal(response.status,200);
+  const {resolveParts}=await import('../public/flash-core/package-v2.mjs');
+  const manifest=await response.json();
+  assert.equal(manifest.saveMigration,'layout-check-1');
+  return resolveParts(manifest,claw(),md5);
+}
 const APP = Buffer.from([0xe9,1,2,3]);
 async function v2Fixture(t, slug = 'waves-amoled-1.8', storage, device = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'stickmon-v2-offset-test-'));
@@ -60,7 +69,7 @@ async function v2Fixture(t, slug = 'waves-amoled-1.8', storage, device = {}) {
   t.after(async()=>{await new Promise(resolve=>server.close(resolve));db.close();fs.rmSync(dir,{recursive:true,force:true});});
   const origin=`http://127.0.0.1:${server.address().port}`;
   const request=(url,options={})=>fetch(origin+url,{...options,headers:{Cookie:'stickmon_admin=upload-test',...options.headers}});
-  async function upload(partitions=table().subarray(0,0xc00), boot=APP, extra={}) {
+  async function upload(partitions=claw(), boot=APP, extra={}) {
     const body=new FormData();
     for (const [key,value] of Object.entries({gameId:'g',deviceId:'d',name:'V2',version:'1'})) body.set(key,value);
     for (const [name,bytes] of Object.entries({firmware:APP,littlefs:APP,boot_app0:boot,...extra})) body.set(name,new Blob([bytes]),name+'.bin');
@@ -78,19 +87,19 @@ async function v2Fixture(t, slug = 'waves-amoled-1.8', storage, device = {}) {
 
 test('微雪 V2 真实分区表覆盖错误模板，纠正设备模板后可导入 OTA',async t=>{
   const {db,request,upload,envelope}=await v2Fixture(t);
-  const res=await upload();assert.equal(res.status,200);const {id}=await res.json();
+  const res=await upload(claw(),APP,{bootloader:APP});assert.equal(res.status,200);const {id}=await res.json();
   assert.equal(store.getFirmware(db,id).files.find(f=>f.key==='boot_app0').offset,0xf000);
   assert.deepEqual(store.getDevice(db,'d').offsets,V2_OFFSETS);
-  const manifest=await request(`/api/firmwares/${id}/manifest.json`);
-  assert.equal(manifest.status,200);
-  assert.ok((await manifest.json()).builds[0].parts.some(p=>p.offset===0xf000));
+  assert.equal((await request(`/api/firmwares/${id}/manifest.json`)).status,409);
+  const parts=await usbParts(await request(`/files/${id}/manifest.json`));
+  assert.ok(parts.some(p=>p.address===0xf000));
   const release=await request('/api/admin/ota/releases',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({firmwareId:id,envelope:envelope()})});
   assert.equal(release.status,200);
   const fallback=await upload(null);assert.equal(fallback.status,200);
   assert.equal(store.getFirmware(db,(await fallback.json()).id).files.find(f=>f.key==='boot_app0').offset,0xf000);
 });
 
-test('微雪 V2 未上传分区表时按设备默认模板保存，USB 可用且不尝试读取原表',async t=>{
+test('微雪 V2 未上传分区表时按模板归档，两个 USB 入口都拒绝猜测布局',async t=>{
   const {db,dir,request,upload,envelope}=await v2Fixture(t,'waveshare-amoled-1-8-v2');
   const defaults=store.getDevice(db,'d').offsets;
   const response=await upload(null);assert.equal(response.status,200);
@@ -100,8 +109,9 @@ test('微雪 V2 未上传分区表时按设备默认模板保存，USB 可用且
   });
   // 上传时的默认值固定在该版本中，修改设备模板不会追溯改动它。
   db.prepare('UPDATE devices SET offsets_json=? WHERE id=?').run(JSON.stringify(V2_OFFSETS),'d');
-  const manifest=await request(`/api/firmwares/${id}/manifest.json`);assert.equal(manifest.status,200);
-  assert.ok((await manifest.json()).builds[0].parts.some(p=>p.offset===defaults.boot_app0));
+  assert.equal((await request(`/api/firmwares/${id}/manifest.json`)).status,409);
+  const manifest=await request(`/files/${id}/manifest.json`);assert.equal(manifest.status,409);
+  assert.match((await manifest.json()).error,/缺少原始分区表/);
   const ota=await request('/api/admin/ota/releases',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({firmwareId:id,envelope:envelope()})});
   assert.equal(ota.status,400);
   assert.deepEqual(fs.readdirSync(path.join(dir,'tmp')),[]);
@@ -121,15 +131,15 @@ test('微雪 V2 拒绝重叠地址、损坏校验、超大初始化镜像，写�
 
 test('历史错误记录依据原始分区表修正 USB 地址，未经修正仍不能导入 OTA',async t=>{
   const {db,upload,request,envelope}=await v2Fixture(t);
-  const response=await upload();const {id}=await response.json();
+  const response=await upload(claw(),APP,{bootloader:APP});const {id}=await response.json();
   const fw=store.getFirmware(db,id),files=fw.files.map(f=>f.key==='boot_app0'?{...f,offset:0xe000}:f);
   db.prepare('UPDATE firmwares SET files=? WHERE id=?').run(JSON.stringify(files),id);
   const release=await request('/api/admin/ota/releases',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({firmwareId:id,envelope:envelope()})});
   assert.equal(release.status,400);
   assert.match((await release.json()).error,/不匹配/);
-  const manifest=await request(`/api/firmwares/${id}/manifest.json`);
-  assert.equal(manifest.status,200);
-  assert.ok((await manifest.json()).builds[0].parts.some(p=>p.offset===0xf000));
+  assert.equal((await request(`/api/firmwares/${id}/manifest.json`)).status,409);
+  const parts=await usbParts(await request(`/files/${id}/manifest.json`));
+  assert.ok(parts.some(p=>p.address===0xf000));
   const repaired=store.getFirmware(db,id);
   assert.equal(repaired.files.find(f=>f.key==='boot_app0').offset,0xf000);
   assert.equal(repaired.downloads,1);
@@ -145,7 +155,7 @@ const legacyEntries = [
   {label:'ota_1',type:0,subtype:0x11,offset:0x350000,size:0x100000},
   {label:'resources',type:1,subtype:0x82,offset:0x450000,size:0x500000},
 ];
-test('历史布局按自己的分区表上传和刷机，保留当前设备模板且拒绝当前 OTA 签名',async t=>{
+test('未知历史布局只按原表归档，拒绝旧标签页、通用驱动误刷及当前 OTA 签名',async t=>{
   const previous=process.env.OTA_DEVICE_SLUG;process.env.OTA_DEVICE_SLUG='custom-v2';
   t.after(()=>{if(previous===undefined)delete process.env.OTA_DEVICE_SLUG;else process.env.OTA_DEVICE_SLUG=previous;});
   for(const slug of ['waves-amoled-1.8','waveshare-amoled-1-8-v2','custom-v2']) {
@@ -158,8 +168,9 @@ test('历史布局按自己的分区表上传和刷机，保留当前设备模�
     assert.equal(fw.files.find(f=>f.key==='boot_app0').offset,0xe000);
     // 模拟旧网站用错最新模板，不改动任何构建产物。
     db.prepare('UPDATE firmwares SET files=? WHERE id=?').run(JSON.stringify(fw.files.map(f=>({...f,offset:V2_OFFSETS[f.key]}))),id);
-    const manifest=await request(`/api/firmwares/${id}/manifest.json`);assert.equal(manifest.status,200);
-    const offsets=(await manifest.json()).builds[0].parts.map(p=>p.offset);
+    assert.equal((await request(`/api/firmwares/${id}/manifest.json`)).status,409);
+    assert.equal((await request(`/files/${id}/manifest.json`)).status,409);
+    const offsets=fw.files.map(p=>p.offset);
     assert.ok(offsets.includes(0xe000));assert.ok(offsets.includes(0x10000));assert.ok(offsets.includes(0x450000));
     const release=await request('/api/admin/ota/releases',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({firmwareId:id,envelope:envelope()})});
     assert.equal(release.status,400);
@@ -168,7 +179,7 @@ test('历史布局按自己的分区表上传和刷机，保留当前设备模�
 });
 
 test('factory 旧包保留归档 boot_app0，但 USB 清单不向不存在的 OTA 数据区写入',async t=>{
-  const {db,upload,request}=await v2Fixture(t);
+  const {db,upload,request}=await v2Fixture(t,'sticks3');
   const entries=legacyEntries.filter(e=>e.label!=='otadata'&&e.label!=='ota_1').map(e=>e.label==='ota_0'?{...e,label:'factory',subtype:0}:e);
   const res=await upload(table(entries));assert.equal(res.status,200);const {id}=await res.json();
   const fw=store.getFirmware(db,id);assert.equal(fw.files.find(f=>f.key==='boot_app0').offset,null);
@@ -250,10 +261,10 @@ test('对象存储验证原表后修正历史地址；私有访问、撤销及�
     scheduleBackup() {},
   };
   const {db,ctx,upload,request}=await v2Fixture(t,'waves-amoled-1.8',storage);
-  const {id}=await (await upload()).json();const fw=store.getFirmware(db,id);
+  const {id}=await (await upload(claw(),APP,{bootloader:APP})).json();const fw=store.getFirmware(db,id);
   const files=fw.files.map(f=>f.key==='boot_app0'?{...f,offset:0xe000}:f);
   db.prepare('UPDATE firmwares SET files=? WHERE id=?').run(JSON.stringify(files),id);
-  const url=`/api/firmwares/${id}/manifest.json`;
+  const url=`/files/${id}/manifest.json`;
   assert.equal((await request(url,{headers:{Cookie:''}})).status,404);assert.equal(reads,0);
   duringRead=()=>{ctx.releaseWriting=true;};
   assert.equal((await request(url)).status,503);ctx.releaseWriting=false;
@@ -264,10 +275,12 @@ test('对象存储验证原表后修正历史地址；私有访问、撤销及�
   assert.deepEqual(store.getFirmware(db,id).files,files);
   store.updateFirmwareStatus(db,id,'published');duringRead=undefined;
   const response=await request(url,{headers:{Cookie:''}});assert.equal(response.status,200);
-  assert.ok((await response.json()).builds[0].parts.some(p=>p.offset===0xf000));assert.equal(urls,4);
+  assert.ok((await usbParts(response)).some(p=>p.address===0xf000));assert.equal(urls,0);
+  const redirect=await request(`/files/${id}/firmware.bin`,{redirect:'manual'});
+  assert.equal(redirect.status,302);assert.equal(urls,1);
   assert.equal(store.getFirmware(db,id).downloads,1);
   storage.readFirmwarePartition=async()=>{throw Error('offline');};
-  assert.equal((await request(url)).status,503);assert.equal(urls,4);
+  assert.equal((await request(url)).status,503);assert.equal(urls,1);
 });
 
 test('设备管理对 V2 默认正确偏移并拒绝错误模板，Stick 模板保持 0xe000',async t=>{
@@ -297,4 +310,140 @@ test('CSV 与二进制解析读取 data/ota 偏移，不强制改动没有 OTA �
   assert.equal(offsetsFromPartitionBin(Buffer.from(table())).boot_app0,0xf000);
   const noOta=table([{label:'factory',type:0,subtype:0,offset:0x10000,size:0x300000}]);
   assert.equal(offsetsFromPartitionBin(Buffer.from(noOta)).boot_app0,undefined);
+});
+
+// 合成同格式 ZIP，使用仓库自带的真实固件预检程序，不读取玩家数据。
+function usbArchive(dir,sd=false,change=()=>{}) {
+  const root=fs.mkdtempSync(path.join(dir,'zip-'));
+  const flashMB=sd?32:16;
+  const entries=liteEntries('new');
+  if (sd) {
+    entries.find(e=>e.label==='resources').size+=16*1024*1024;
+    entries.find(e=>e.label==='coredump').offset+=16*1024*1024;
+  }
+  const app=Buffer.alloc(128);
+  app[0]=0xe9;app[3]=(sd?5:4)<<4;app.writeUInt16LE(9,12);
+  app.writeUInt32LE(0xabcd5432,32);app.write(sd?'stickmon_sdgoods':'stickmon_amoled_1_8_v2',80);
+  const raw={
+    'bootloader.bin':app, 'partition-table.bin':table(entries).slice(0,3072),
+    'otadata.bin':Buffer.alloc(8192), 'app.bin':app,
+    'resources.bin':Buffer.alloc(sd?0x18e0000:0x8e0000),
+    'preflight.wasm':fs.readFileSync(path.join(__dirname,'../public/debug-builds/preflight.wasm')),
+  };
+  const targets=[['@bootloader'],['@partitions'],['otadata'],sd?['ota_0','ota_1']:['ota_0'],['resources']];
+  const info=name=>({name,size:raw[name].length,sha256:crypto.createHash('sha256').update(raw[name]).digest('hex')});
+  const manifest={schema:2,flashMB,saveMigration:sd?'sdgoods-lite-1':'v2-lite-1',saveSchema:12,saveVersion:13,
+    bootloaderOffset:0,partitionsOffset:0x8000,preflight:{...info('preflight.wasm'),saveSchema:12,saveVersion:13},
+    files:Object.keys(raw).slice(0,5).map((name,i)=>({...info(name),targets:targets[i]}))};
+  change(manifest,raw);
+  raw['manifest.json']=JSON.stringify(manifest);
+  for (const [key,bytes] of Object.entries(raw)) fs.writeFileSync(path.join(root,key),bytes);
+  require('node:child_process').execFileSync('zip',['-q','-1','firmware.zip',...Object.keys(raw)],{cwd:root});
+  const body=new FormData();
+  for (const [k,v] of Object.entries({name:'StickMon',version:'2',gameId:'g',deviceId:'d'})) body.set(k,v);
+  body.set('package',new Blob([fs.readFileSync(path.join(root,'firmware.zip'))]),'firmware.zip');
+  return {manifest,body};
+}
+
+for (const sd of [false,true]) test((sd?'谷仓':'微雪')+'主站 ZIP 上传、预览、撤销、发布与 USB 安全清单',async t=>{
+  const slug=sd?'sdgoods':'waves-amoled-1.8';
+  const {request,db,dir,envelope}=await v2Fixture(t,slug,undefined,{flashMb:sd?32:16});
+  const {manifest,body}=usbArchive(dir,sd);
+  const uploaded=await request('/api/admin/firmwares',{method:'POST',body});
+  const result=await uploaded.json();assert.equal(uploaded.status,200,result.error);
+  const {id}=result;
+  assert.deepEqual(fs.readdirSync(path.join(dir,'tmp')),[]);
+  const fw=store.getFirmware(db,id);
+  assert.equal(fw.releaseStatus,'draft');
+  assert.equal(fw.files.find(f=>f.key==='preflight').offset,null);
+  assert.equal(fw.files.find(f=>f.key==='littlefs').offset,0x710000);
+  const read=url=>request(url,{headers:{Cookie:''}});
+  const base='/files/'+id+'/';
+  const url=base+'manifest.json';
+  assert.equal((await read(url)).status,404);
+  assert.deepEqual(await (await request(url)).json(),manifest);
+  assert.equal((await request('/api/firmwares/'+id+'/manifest.json')).status,409);
+  const ota=await request('/api/admin/ota/releases',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({firmwareId:id,envelope:envelope()})});
+  assert.notEqual(ota.status,200);
+  store.updateFirmwareStatus(db,id,'beta');
+  const link=await (await request('/api/admin/firmwares/'+id+'/test-links',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:'{"expiresInDays":1}'})).json();
+  const query='?token='+link.token;
+  const preview=await (await read('/api/firmwares/'+id+'/preview'+query)).json();
+  assert.equal(preview.firmware.usbManifestUrl,url+query);
+  assert.deepEqual(await (await read(url+query)).json(),manifest);
+  for (const f of [...manifest.files,manifest.preflight]) {
+    const res=await read(base+f.name+query);
+    assert.equal(res.status,200);
+    assert.equal(crypto.createHash('sha256').update(Buffer.from(await res.arrayBuffer())).digest('hex'),f.sha256);
+  }
+  store.revokeFirmwareTestLink(db,link.id,id);
+  for (const file of ['manifest.json','app.bin','preflight.wasm']) assert.equal((await read(base+file+query)).status,404);
+  store.updateFirmwareStatus(db,id,'published');
+  const combo=await (await read('/api/combos/stickmon/'+slug)).json();
+  assert.equal(combo.capabilities.usbDevice,sd?'sdgoods':'waveshare-v2');
+  assert.equal(combo.firmwares[0].usbManifestUrl,url);
+  assert.equal((await read('/api/firmwares/'+id+'/manifest.json')).status,409);
+  assert.deepEqual(await (await read(url)).json(),manifest);
+  fs.writeFileSync(path.join(dir,'firmware',id,'partition-table.bin'),Buffer.alloc(3072));
+  assert.equal((await read(url)).status,409);
+});
+
+test('新分区禁止散装上传，ZIP 校验失败后不留临时文件和固件记录',async t=>{
+  const {upload,request,dir,db}=await v2Fixture(t);
+  assert.equal((await upload(table(liteEntries('new')))).status,400);
+  for (const [update,pattern] of [
+    [m=>m.files[0].sha256='0'.repeat(64),/SHA256/],
+    [m=>m.saveVersion=m.preflight.saveVersion=999,/预检程序/],
+    [(m,files)=>{delete m.preflight;delete files['preflight.wasm'];},/预检程序/],
+    [m=>m.files[4].targets=['gamesave'],/禁止写入|目标/],
+    [(_,files)=>files['extra.bin']=APP,/清单不一致/],
+  ]) {
+    const {body}=usbArchive(dir,false,update);
+    const res=await request('/api/admin/firmwares',{method:'POST',body});
+    assert.equal(res.status,400);
+    assert.match((await res.json()).error,pattern);
+  }
+  const {body}=usbArchive(dir,true);
+  assert.equal((await request('/api/admin/firmwares',{method:'POST',body})).status,400);
+  body.set('firmware',new Blob([APP]),'firmware.bin');
+  assert.equal((await request('/api/admin/firmwares',{method:'POST',body})).status,400);
+  assert.deepEqual(fs.readdirSync(path.join(dir,'tmp')),[]);
+  assert.deepEqual(fs.readdirSync(path.join(dir,'firmware')),[]);
+  assert.equal(store.listFirmwares(db).length,0);
+});
+
+test('对象存储的迁移包上传遇到发布锁时回收全部文件，预检签名期间撤回也不跳转',async t=>{
+  const objects=new Map();
+  let whileUploading, whileSigning;
+  const storage={
+    async uploadFirmwareBin(id,name,source) {
+      const key='firmwares/'+id+'/'+name;
+      objects.set(key,fs.readFileSync(source));
+      whileUploading?.(name);
+      return key;
+    },
+    async deleteFirmwareFiles(keys){for (const k of keys) objects.delete(k);},
+    async readFirmwarePartition(key){return objects.get(key);},
+    async getFirmwareBinUrl(key){whileSigning?.();return 'https://objects.example.test/'+key+'?signature=short';},
+  };
+  const {dir,request,ctx,db}=await v2Fixture(t,'waves-amoled-1.8',storage);
+  const {body}=usbArchive(dir);
+  whileUploading=name=>{if(name==='preflight.wasm')ctx.releaseWriting=true;};
+  assert.equal((await request('/api/admin/firmwares',{method:'POST',body})).status,409);
+  assert.equal(objects.size,0);
+  assert.equal(store.listFirmwares(db).length,0);
+  ctx.releaseWriting=false;whileUploading=null;
+  const {id}=await (await request('/api/admin/firmwares',{method:'POST',body})).json();
+  assert.equal(objects.size,6);
+  store.updateFirmwareStatus(db,id,'published');
+  const read=filename=>request('/files/'+id+'/'+filename,{headers:{Cookie:''},redirect:'manual'});
+  assert.equal((await read('manifest.json')).status,200);
+  assert.equal((await read('app.bin')).status,302);
+  whileSigning=()=>store.updateFirmwareStatus(db,id,'withdrawn');
+  const res=await read('preflight.wasm');
+  assert.equal(res.status,404);
+  assert.equal(res.headers.get('location'),null);
+  assert.doesNotMatch(JSON.stringify(store.getFirmware(db,id).files),/signature=short/);
 });

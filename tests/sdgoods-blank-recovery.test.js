@@ -5,8 +5,8 @@ const assert = require('node:assert/strict');
 const {md5,table,liteEntries} = require('./helpers/device-backup-fixtures');
 
 test('谷仓空板仅在全部固件匹配、玩家区为空时提交分区表', async () => {
-  const {prepareFlash} = await import('../public/debug-builds/migration.mjs');
-  const {inspectMigrationState} = await import('../public/debug-builds/migration-state.mjs');
+  const {prepareFlash} = await import('../public/flash-core/migration.mjs');
+  const {inspectMigrationState} = await import('../public/flash-core/migration-state.mjs');
   const entries = liteEntries('new').map(entry => {
     if (entry.label === 'resources') return {...entry,size:entry.size+0x1000000};
     if (entry.label === 'coredump') return {...entry,offset:entry.offset+0x1000000};
