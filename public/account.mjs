@@ -4,6 +4,7 @@ import { account, avatar, updateEntry } from './account-api.mjs';
 const main = document.querySelector('main');
 const dialog = document.querySelector('dialog');
 const route = location.pathname.replace(/\/$/, '');
+const usernameHint = '6–20 位字母、数字或下划线';
 const names = ['嫩芽', '星球', '雪山', '篝火', '掌机'];
 let profile;
 const icons = {
@@ -24,7 +25,7 @@ function icon(name) {
 function field(name, title, hint, autocomplete = 'off') {
   const secret = autocomplete.endsWith('password');
   const rules = {
-    username: 'minlength="4" maxlength="20" pattern="[A-Za-z0-9_]{4,20}" title="4–20 位字母、数字或下划线"',
+    username: `minlength="6" maxlength="20" pattern="[A-Za-z0-9_]{6,20}" title="${usernameHint}"`,
     nickname: 'maxlength="20"', confirmPassword: 'maxlength="128"', recoveryCode: 'maxlength="64"',
   };
   return `<label class="input-label">${title}
@@ -36,7 +37,7 @@ function field(name, title, hint, autocomplete = 'off') {
   </label>`;
 }
 
-const username = field('username', '用户名', '4–20 位字母、数字或下划线', 'username');
+const username = field('username', '用户名', usernameHint, 'username');
 const currentPassword = field('currentPassword', '当前密码', '输入当前密码', 'current-password');
 function newPasswords(title = '新密码') {
   return field('password', title, '至少 8 位', 'new-password') +

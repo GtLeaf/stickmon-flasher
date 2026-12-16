@@ -9,7 +9,6 @@ const TTL = 30 * 86400000;
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const newCode = () => crypto.randomBytes(16).toString('hex').toUpperCase().match(/.{4}/g).join('-');
 const codeHash = code => digest(code.replace(/[\s-]/g, '').toUpperCase());
-const usernameOK = name => typeof name === 'string' && /^[a-zA-Z0-9_]{4,20}$/.test(name);
 const passwordOK = value => typeof value === 'string' && value.length >= 8 && value.length <= 128;
 const cookieOptions = () => ({
   httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict', path: '/api/account',
@@ -17,6 +16,12 @@ const cookieOptions = () => ({
 
 function reject(status, error) {
   throw Object.assign(new Error(error), { publicStatus: status });
+}
+
+function checkUsername(name) {
+  if (typeof name !== 'string' || !/^[a-zA-Z0-9_]{6,20}$/.test(name)) {
+    reject(400, '用户名为 6–20 位字母、数字或下划线');
+  }
 }
 
 function checkNewPassword({ password, confirmPassword }) {
@@ -131,7 +136,7 @@ function register(app, db, { apiLimiter, backup }) {
 
   router.post('/register', limit, handle(async (req, res) => {
     const { username, password } = req.body;
-    if (!usernameOK(username)) reject(400, '用户名为 4–20 位字母、数字或下划线');
+    checkUsername(username);
     checkNewPassword(req.body);
     const hash = await derive(password);
     const id = crypto.randomUUID();
@@ -146,7 +151,7 @@ function register(app, db, { apiLimiter, backup }) {
 
   router.post('/login', limit, handle(async (req, res) => {
     const { username, password } = req.body;
-    if (!usernameOK(username)) reject(400, '请检查用户名格式');
+    checkUsername(username);
     const user = one('SELECT id,password_hash FROM player_accounts WHERE username=?', username);
     if (!await matches(password, user?.password_hash)) reject(401, '用户名或密码不正确');
     signIn(req, res, user.id, () => {
@@ -161,7 +166,8 @@ function register(app, db, { apiLimiter, backup }) {
   router.post('/reset', limit, handle(async (req, res) => {
     const { username, recoveryCode, password } = req.body;
     checkNewPassword(req.body);
-    if (!usernameOK(username) || typeof recoveryCode !== 'string') reject(400, '请填写用户名和恢复码');
+    checkUsername(username);
+    if (typeof recoveryCode !== 'string') reject(400, '请填写恢复码');
     const old = codeHash(recoveryCode);
     const user = one('SELECT id FROM player_accounts WHERE username=? AND recovery_hash=?', username, old);
     if (!user) reject(400, '用户名或恢复码不正确');

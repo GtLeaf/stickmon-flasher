@@ -73,6 +73,25 @@ test('注册需两次输入相同密码，登录名不区分大小写，令牌�
   assert.deepEqual((await me(first.cookie)).user, { username: 'Leaf_01', nickname: 'Leaf_01', avatar: 0 });
 });
 
+test('注册、登录和找回密码统一限制用户名为 6–20 位', async t => {
+  const { call } = await fixture(t);
+  for (const length of [5, 21]) {
+    const data = { ...signup, username: 'a'.repeat(length) };
+    for (const action of ['register', 'login', 'reset']) {
+      const result = await call(action, { ...data, recoveryCode: 'test' });
+      assert.equal(result.status, 400);
+      assert.match(result.data.error, /用户名为 6–20 位/);
+    }
+  }
+  for (const length of [6, 20]) {
+    const data = { ...signup, username: 'a'.repeat(length) };
+    const result = await call('register', data);
+    assert.equal(result.status, 201);
+    assert.equal((await call('login', data)).status, 200);
+    assert.equal((await call('reset', { ...data, recoveryCode: result.data.recoveryCode })).status, 200);
+  }
+});
+
 test('资料校验与多设备退出只影响本人，密码修改后其他会话失效', async t => {
   const { call, db, me } = await fixture(t);
   const first = (await call('register', signup)).cookie;
