@@ -234,23 +234,29 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     const games = store.listGames(db)
       .filter((g) => g.enabled)
       .map((g) => {
+        const byDevice = new Map();
+        let fallbackCover = null;
+        for (const fw of store.listPublicReleaseImages(db, g.id)) {
+          const summary = byDevice.get(fw.deviceId) || { firmwareCount: 0, fallbackCover: null };
+          summary.firmwareCount++;
+          if (fw.hasImage && !summary.fallbackCover) {
+            summary.fallbackCover = `/api/firmwares/${fw.id}/image`;
+            fallbackCover ??= summary.fallbackCover;
+          }
+          byDevice.set(fw.deviceId, summary);
+        }
         const combos = store.listCombosByGame(db, g.id)
           .filter((c) => c.enabled && c.device.enabled)
           .map((c) => ({
             device: presentDevice(c.device),
-            firmwareCount: store.listFirmwaresByCombo(db, g.id, c.deviceId).filter(f => f.releaseStatus === 'published').length,
+            ...(byDevice.get(c.deviceId) || { firmwareCount: 0, fallbackCover: null }),
             hasSimulator: (() => {
               const sim = store.getSimulator(db, g.id, c.deviceId);
               return !!(sim && sim.enabled && inspectSimulator(sim.dir, ctx.simRoot).available);
             })(),
           }))
           .filter((c) => c.firmwareCount > 0 || c.hasSimulator);
-        const latest = db.prepare(`SELECT f.id FROM firmwares f
-          JOIN combos c ON c.game_id=f.game_id AND c.device_id=f.device_id AND c.enabled=1
-          JOIN devices d ON d.id=f.device_id AND d.enabled=1
-          WHERE f.game_id=? AND f.release_status='published' AND f.image IS NOT NULL
-          ORDER BY f.published_at DESC, f.created_at DESC LIMIT 1`).get(g.id);
-        return { ...presentGame(g), combos, fallbackCover: latest ? '/api/firmwares/' + latest.id + '/image' : null };
+        return { ...presentGame(g), combos, fallbackCover };
       })
       .filter((g) => g.combos.length > 0);
     res.json({ games });

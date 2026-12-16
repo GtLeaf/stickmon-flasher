@@ -17,15 +17,11 @@ export function displayName(game) {
   return game.slug === 'stickmon' && game.name === 'StickMon 电子宠物机' ? 'StickMon' : game.name;
 }
 
-export function artwork(game, hero = false, fallback) {
-  if (game.slug === 'stickmon' && !game.coverUrl) {
-    const face = hero ? 'back' : 'front';
-    return `<div class="cabin-art ${hero?'landscape':'room'}" aria-hidden="true">
-      <i></i><i></i><img alt="" src="/assets/cabin/025_pikachu_${face}.png">
-      <img alt="" src="/assets/cabin/133_eevee_${face}.png"></div>`;
-  }
-  const src = game.coverUrl || game.fallbackCover || fallback;
-  return `<div class="cabin-art generic">${src ? `<img src="${escHtml(src)}" alt="">` : icon('game')}</div>`;
+// 优先使用正式固件的封面。设备筛选后不能借用其他设备的图片。
+export function artwork(cover, fallback) {
+  const src = cover || fallback;
+  const backup = cover && fallback && cover !== fallback ? ` data-backup="${escHtml(fallback)}"` : '';
+  return `<span class="cabin-art">${icon('game')}${src ? `<img src="${escHtml(src)}"${backup} loading="lazy" alt="">` : ''}</span>`;
 }
 
 export function total(game) {
@@ -43,57 +39,24 @@ export function gameUrl(game, device, play = false) {
   return url.pathname + url.search;
 }
 
-export function catalog(games, analytics) {
+export function catalog(games) {
   const root = document.getElementById('catalog');
   const filter = root.querySelector('select');
-  const hero = root.querySelector('.cabin-hero');
   const grid = root.querySelector('.cabin-grid');
   const devices = new Map();
   for (const game of games) for (const {device} of game.combos) devices.set(device.slug,device.name);
   for (const [slug,name] of devices) filter.add(new Option(name,slug));
-  let shown, current;
-  const impressions = new Set();
-  function rotate(next, manual = false) {
-    const from = current;
-    current = (next+shown.length)%shown.length;
-    const game = shown[current];
-    const url = gameUrl(game, game.combos.find(c=>c.device.slug===filter.value)?.device);
-    const text = game.tagline || game.description;
-    hero.querySelector('.cabin-feature').innerHTML = `${artwork(game,true)}
-      <div class="hero-copy"><h1>${escHtml(displayName(game))}</h1>
-      ${text ? `<p>${escHtml(text)}</p>` : ''}
-      <a class="cabin-btn" href="${url}">查看作品 ${icon('arrow')}</a></div>`;
-    const dots = hero.querySelectorAll('.hero-dots button');
-    dots.forEach((b,i)=>b.setAttribute('aria-current',String(i===current)));
-    const strip = hero.querySelector(".hero-dots");
-    strip.scrollLeft = current*44 - strip.clientWidth/2 + 22;
-    if (!impressions.has(game.slug)) {
-      impressions.add(game.slug);
-      analytics.track('slide_impression',{slide_id:game.slug,slide_index:current});
-    }
-    if (manual) analytics.track('slide_changed',{from_index:from,to_index:current,direction:next>from?'next':'prev'});
-  }
   function render() {
     const matches = c=>!filter.value || c.device.slug===filter.value;
-    shown = games.filter(game=>game.combos.some(matches));
-    if (!shown.length) { filter.value=''; shown=games; }
-    hero.querySelector('.hero-nav').hidden = shown.length<2;
-    const dots = hero.querySelector('.hero-dots');
-    dots.replaceChildren(...shown.map((game,i)=>{
-      const b = document.createElement('button');
-      b.type='button';
-      b.setAttribute('aria-label',game.name);
-      b.onclick=()=>rotate(i,true);
-      return b;
-    }));
-    rotate(0);
+    const shown = games.filter(game=>game.combos.some(matches));
     grid.innerHTML = shown.map(game=>{
       const combos = game.combos.filter(matches);
+      const cover = filter.value ? combos[0].fallbackCover : game.fallbackCover;
       const playable = combos.find(c=>c.hasSimulator);
       const firmware = combos.find(c=>c.firmwareCount);
       const url = gameUrl(game,(firmware||combos[0]).device);
       return `<article class="cabin-card">
-        <a href="${url}" class="cabin-thumb" aria-label="${escHtml(displayName(game))}">${artwork(game)}</a>
+        <a href="${url}" class="cabin-thumb" aria-label="${escHtml(displayName(game))}">${artwork(cover,game.coverUrl)}</a>
         <div class="cabin-info">
           <div class="cabin-line"><h3><a href="${url}">${escHtml(displayName(game))}</a></h3>${total(game)}</div>
           <p>${escHtml(game.tagline || game.description || '')}</p>
@@ -105,15 +68,6 @@ export function catalog(games, analytics) {
         </div></article>`;
     }).join('');
   }
-  const arrows = hero.querySelectorAll('.hero-arrows button');
-  arrows.forEach((b,i)=>{ b.innerHTML=icon(i?'right':'left'); b.onclick=()=>rotate(current+(i?1:-1),true); });
-  let start;
-  hero.addEventListener('touchstart',event=>{start=event.touches[0];},{passive:true});
-  hero.addEventListener('touchend',event=>{
-    if (!start || shown.length<2) return;
-    const end=event.changedTouches[0], dx=end.clientX-start.clientX;
-    if (Math.abs(dx)>48 && Math.abs(dx)>Math.abs(end.clientY-start.clientY)) rotate(current+(dx<0?1:-1),true);
-  },{passive:true});
   filter.onchange = render;
   root.hidden=false;
   render();

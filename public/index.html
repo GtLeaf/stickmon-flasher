@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="/assets/style.css?v=17">
 <link rel="stylesheet" href="/assets/admin-release.css?v=1">
 <script type="module" async src="/assets/vendor/esp-web-tools/install-button.js?v=1"></script>
-<link rel="stylesheet" href="/assets/catalog.css?v=2">
+<link rel="stylesheet" href="/assets/catalog.css?v=3">
 <script type="module" src="/assets/account-entry.mjs"></script>
 </head>
 <body>
@@ -48,27 +48,18 @@
     当前页面不是 HTTPS 访问，浏览器会禁止串口连接。请通过 https:// 域名访问本站。
   </div>
 
+  <section id="carousel" class="carousel" aria-label="首页轮播" hidden>
+    <div class="track" id="carousel-track"></div>
+    <button type="button" class="car-btn prev" id="car-prev" aria-label="上一张" hidden>‹</button>
+    <button type="button" class="car-btn next" id="car-next" aria-label="下一张" hidden>›</button>
+    <div class="dots" id="carousel-dots" hidden></div>
+  </section>
+
   <main id="catalog" hidden>
-    <section class="cabin-hero" aria-label="作品轮播">
-      <div class="cabin-feature"></div>
-      <div class="hero-nav">
-        <div class="hero-dots"></div>
-        <div class="hero-arrows"><button aria-label="上一个作品"></button><button aria-label="下一个作品"></button></div>
-      </div>
-    </section>
     <div class="catalog-heading"><h2>游戏作品</h2>
       <select aria-label="筛选设备"><option value="">全部设备</option></select>
     </div>
     <section class="cabin-grid" aria-label="游戏作品"></section>
-    <details class="gallery" hidden><summary>更多图片</summary>
-  <div id="carousel" class="carousel">
-    <div class="track" id="carousel-track"></div>
-    <button class="car-btn prev hidden" id="car-prev" aria-label="上一张">‹</button>
-    <button class="car-btn next hidden" id="car-next" aria-label="下一张">›</button>
-    <div class="dots" id="carousel-dots"></div>
-  </div>
-
-    </details>
   </main>
 
   <main id="game-page" hidden>
@@ -225,7 +216,7 @@
 <script src="/assets/usb-partition-table.js?v=1"></script>
 <script src="/assets/device-diagnostics.js?v=2"></script>
 <script type="module">
-import {artwork,catalog,displayName,gameUrl,icon,total,escHtml,reportSuccess} from '/assets/catalog.mjs';
+import {artwork,catalog,displayName,gameUrl,icon,total,escHtml,reportSuccess} from '/assets/catalog.mjs?v=3';
 const byId = id=>document.getElementById(id);
 const listEl = document.getElementById('list');
 const emptyEl = document.getElementById('empty');
@@ -342,6 +333,16 @@ function play() {
   }
 }
 
+// 固件图片请求失败时只回退到作品图，作品图也失效则保留通用占位。
+document.addEventListener('error', event => {
+  const img = event.target;
+  if (!img.matches?.('.cabin-art img')) return;
+  const backup = img.dataset.backup;
+  if (!backup) { img.remove(); return; }
+  delete img.dataset.backup;
+  img.src = backup;
+}, true);
+
 const state = { games: [], gameSlug: null, deviceSlug: null };
 const findGame = (slug) => state.games.find((g) => g.slug === slug);
 const findCombo = (game, slug) => game && game.combos.find((c) => c.device.slug === slug);
@@ -382,6 +383,7 @@ async function selectCombo(gameSlug, deviceSlug, { initial = false } = {}) {
   window.StickMonDeviceBackup?.setTarget(null);
   // 等新组合就绪后再开放刷机，避免旧卡片绕过当前设备的备份提示。
   listEl.inert = historyBox.inert = true;
+  document.querySelector('.game-picture').replaceChildren();
   listEl.replaceChildren();
   historyBox.hidden=true;
   document.body.classList.remove('has-dock');
@@ -464,7 +466,8 @@ function renderFirmwares(firmwares, combo) {
   historyBox.querySelector('summary span').textContent='共 '+(firmwares.length-1)+' 个版本';
   byId('save-toggle').hidden=byId('device-backup').classList.contains('hidden');
   byId('detect-shortcut').hidden=!navigator.serial?.requestPort;
-  document.querySelector('.game-picture').innerHTML=artwork(combo.game,false,firmwares[0]?.image);
+  const cover = firmwares.find(fw => fw.image)?.image;
+  document.querySelector('.game-picture').innerHTML = artwork(cover, combo.game.coverUrl);
   document.body.classList.toggle('has-dock', Boolean(firmwares.length));
   simButton.hidden=Boolean(firmwares.length);
   receipts.clear();
@@ -505,7 +508,7 @@ function renderFirmwares(firmwares, combo) {
     const version = 'v'+escHtml(fw.version);
     card.className = i ? 'old-release' : 'current-release';
     card.innerHTML = `
-      ${i ? `<summary>${version} <span>${date}</span></summary>` :
+      ${i ? `<summary>${artwork(fw.image)}${version} <span>${date}</span></summary>` :
         `<div class="current-version">${version} ${previewId?'':'<span>最新正式版</span>'}</div>`}
       <p class="release-meta">${i?'':date+'　·　'}${fmtSize(fw.totalSize)}　·　${escHtml(fw.chip)}</p>
       ${fw.notes ? `<p class="version-notes">${escHtml(fw.notes)}</p>` : ''}
@@ -563,7 +566,7 @@ async function boot() {
     const q = new URLSearchParams(location.search);
     const slug = location.pathname.split('/')[1]==='games' ? decodeURIComponent(location.pathname.split('/')[2]) : q.get('g');
     if (!slug && !q.has('d')) {
-      catalog(state.games,A);
+      catalog(state.games);
       A.markContentReady(state.games.length);
       return;
     }
@@ -584,7 +587,6 @@ async function boot() {
 
 async function bootReleasePreview() {
   document.title = '固件内测 · GtLeaf 的小屋';
-  document.getElementById('carousel').classList.add('hidden');
   document.getElementById('release-preview-banner').classList.remove('hidden');
   const response = await fetch(`/api/firmwares/${encodeURIComponent(previewId)}/preview${previewQuery()}`, { cache: 'no-store' });
   if (!response.ok) {
@@ -1177,23 +1179,25 @@ async function skipToConfirm(dlg) {
 
 // ---- 轮播图 ----
 (async function initCarousel() {
-  if (previewId || location.pathname!=='/' || /[?&](g|d)=/.test(location.search)) return;
+  const query = new URLSearchParams(location.search);
+  if (previewId || location.pathname !== '/' || query.get('g') || query.has('d')) return;
   const box = document.getElementById('carousel');
   const track = document.getElementById('carousel-track');
   const dotsEl = document.getElementById('carousel-dots');
   try {
-    const { slides } = await (await fetch('/api/slides')).json();
-    if (!slides.length) { box.classList.add('hidden'); return; }
-
-    const gallery = box.closest('details');
-    gallery.hidden=false;
+    const response = await fetch('/api/slides');
+    if (!response.ok) return;
+    const { slides } = await response.json();
+    if (!slides?.length) return;
     slides.forEach((s, i) => {
       const img = document.createElement('img');
       img.src = s.url;
-      img.alt = `slide ${i + 1}`;
+      img.alt = `轮播图 ${i + 1}`;
       if (i > 0) img.loading = 'lazy';
       track.appendChild(img);
+      if (slides.length === 1) return;
       const dot = document.createElement('button');
+      dot.type = 'button';
       dot.className = 'dot';
       dot.setAttribute('aria-label', `第 ${i + 1} 张`);
       dot.onclick = () => go(i, true);
@@ -1204,7 +1208,10 @@ async function skipToConfirm(dlg) {
     const impressed = new Set();
     function render() {
       track.style.transform = `translateX(-${cur * 100}%)`;
-      dotsEl.querySelectorAll('.dot').forEach((d, i) => d.classList.toggle('on', i === cur));
+      dotsEl.querySelectorAll('.dot').forEach((d, i) => {
+        d.classList.toggle('on', i === cur);
+        d.setAttribute('aria-current', String(i === cur));
+      });
       const slide = slides[cur];
       if (slide && !impressed.has(slide.id)) {
         impressed.add(slide.id);
@@ -1225,20 +1232,44 @@ async function skipToConfirm(dlg) {
       }
       if (manual) restart();
     }
+    box.hidden = false;
+    render();
+    if (slides.length === 1) return;
+
+    let start = null, hovering = false;
     function restart() {
       clearInterval(timer);
-      if (gallery.open && slides.length > 1) timer = setInterval(() => go(cur + 1), 5000);
+      if (!document.hidden && !hovering && !start) timer = setInterval(() => go(cur + 1), 5000);
     }
-    document.getElementById('car-prev').onclick = () => go(cur - 1, true);
-    document.getElementById('car-next').onclick = () => go(cur + 1, true);
-    box.addEventListener('mouseenter', () => clearInterval(timer));
-    box.addEventListener('mouseleave', restart);
-    if (slides.length > 1) {
-      document.getElementById('car-prev').classList.remove('hidden');
-      document.getElementById('car-next').classList.remove('hidden');
-    }
-    gallery.ontoggle = ()=>{ if (gallery.open) render(); restart(); };
-  } catch { box.classList.add('hidden'); /* 轮播加载失败隐藏占位，不影响刷机功能 */ }
+    const prev = document.getElementById('car-prev');
+    const next = document.getElementById('car-next');
+    prev.hidden = next.hidden = dotsEl.hidden = false;
+    prev.onclick = () => go(cur - 1, true);
+    next.onclick = () => go(cur + 1, true);
+    box.addEventListener('pointerenter', event => {
+      if (event.pointerType === 'mouse') { hovering = true; restart(); }
+    });
+    box.addEventListener('pointerleave', () => { hovering = false; restart(); });
+    document.addEventListener('visibilitychange', restart);
+    track.addEventListener('touchstart', event => {
+      start = event.touches.length === 1 ? event.touches[0] : null;
+      restart();
+    }, { passive:true });
+    track.addEventListener('touchend', event => {
+      const end = event.changedTouches[0], from = start;
+      start = null;
+      if (from && end) {
+        const dx = end.clientX - from.clientX;
+        if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(end.clientY - from.clientY)) {
+          go(cur + (dx < 0 ? 1 : -1), true);
+          return;
+        }
+      }
+      restart();
+    }, { passive:true });
+    track.addEventListener('touchcancel', () => { start = null; restart(); }, { passive:true });
+    restart();
+  } catch { box.hidden = true; /* 轮播失败不影响作品列表 */ }
 })();
 
 // ---- 广告位（宽屏两侧悬浮 / 窄屏内嵌卡片 + 底部悬浮条，由管理端 mobileStyle 配置） ----

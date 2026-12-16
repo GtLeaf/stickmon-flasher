@@ -272,3 +272,33 @@ test('最新正式版按公开时间排序，提前上传的草稿后发布也�
   assert.ok(combo.firmwares[0].publishedAt>3);
   assert.equal((await (await api('/api/games')).json()).games[0].fallbackCover,'/api/firmwares/new/image');
 });
+
+test('作品与设备封面只选可见正式版，缺图时回退，停用组合后不再选用', async t => {
+  const {db, api, seed} = await fixture(t);
+  store.insertDevice(db, {id:'round', slug:'sdgoods', name:'谷仓', offsets:{firmware:0x20000}});
+  store.upsertCombo(db, {gameId:'g', deviceId:'round'});
+  for (const id of ['original','new','no-image']) seed(id,'published');
+  for (const status of ['draft','beta','withdrawn']) seed(status,status);
+  db.exec(`
+    UPDATE games SET cover='game.webp' WHERE id='g';
+    UPDATE firmwares SET published_at=1000;
+    UPDATE firmwares SET published_at=NULL, created_at=1 WHERE id='original';
+    UPDATE firmwares SET device_id='round', published_at=2 WHERE id='new';
+    UPDATE firmwares SET image=NULL, published_at=3 WHERE id='no-image';
+  `);
+  const catalog = async () => (await (await api('/api/games')).json()).games[0];
+  const game = await catalog();
+  assert.equal(game.coverUrl, '/api/games/g/cover');
+  assert.equal(game.fallbackCover, '/api/firmwares/new/image');
+  const stick = game.combos.find(c=>c.device.slug==='sticks3');
+  assert.equal(stick.firmwareCount, 2);
+  assert.equal(stick.fallbackCover, '/api/firmwares/original/image');
+  assert.equal(game.combos.find(c=>c.device.slug==='sdgoods').fallbackCover, game.fallbackCover);
+  store.updateCombo(db,'g','round',{sort:0,enabled:false});
+  assert.equal((await catalog()).fallbackCover, stick.fallbackCover);
+  db.exec("UPDATE firmwares SET image='' WHERE id='original'");
+  const noImage = await catalog();
+  assert.equal(noImage.fallbackCover, null);
+  assert.equal(noImage.combos[0].fallbackCover, null);
+  assert.equal(noImage.coverUrl, game.coverUrl);
+});

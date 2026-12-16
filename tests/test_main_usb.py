@@ -73,7 +73,7 @@ class MainUsbTest(unittest.TestCase):
         path = u.path
         device = dict(name='设备', slug=self.target, chipFamily='ESP32-S3')
         game = dict(name='StickMon', slug='stickmon', combos=[dict(device=device,firmwareCount=1,hasSimulator=False)])
-        fw = dict(id='abc', version='2', chip='ESP32-S3', name='测试包', createdAt=0, totalSize=1, downloads=0)
+        fw = dict(id='abc', version='2', image='/assets/cabin/avatar-1.png', chip='ESP32-S3', name='测试包', createdAt=0, totalSize=1, downloads=0)
         if self.target != 'stick':
             fw.update(usbManifestUrl='/files/abc/manifest.json',migration='sdgoods-lite-1' if self.target=='sdgoods' else 'v2-lite-1')
         if path == '/api/games':
@@ -81,7 +81,7 @@ class MainUsbTest(unittest.TestCase):
         if path.startswith('/api/combos/'):
             versions = [fw]
             if self.older:
-                versions.append(dict(fw,id='old',version='1',usbManifestUrl='/files/old/manifest.json'))
+                versions.append(dict(fw,id='old',version='1',image='/assets/cabin/avatar-2.png',usbManifestUrl='/files/old/manifest.json'))
             return route.fulfill(json=dict(device=device,game=game,firmwares=versions,
                                            capabilities={'usbDevice':self.target} if self.target!='stick' else {}))
         if path.endswith('/manifest.json'):
@@ -142,18 +142,30 @@ class MainUsbTest(unittest.TestCase):
         games=[dict(name=name,slug=slug,totalInstalls=1024,
                     combos=[dict(device=dict(name=device,slug=device),firmwareCount=2)])
                for name,slug,device in [('StickMon','stickmon',self.target),('第二个作品','other','other-device')]]
+        games[0].update(coverUrl='/assets/cabin/avatar-0.png',fallbackCover='/assets/cabin/avatar-3.png')
+        games[0]['combos'][0]['fallbackCover']='/assets/cabin/avatar-1.png'
+        games[0]['combos'].append(dict(device=dict(name='谷仓',slug='sdgoods'),firmwareCount=1,
+                                       fallbackCover='/assets/cabin/avatar-3.png'))
+        slides=[dict(id=str(i),url=f'/assets/cabin/avatar-{i}.png') for i in (2,4)]
         p.route(SITE+'api/games',lambda route:route.fulfill(json={'games':games}))
+        p.route(SITE+'api/slides',lambda route:route.fulfill(json={'slides':slides}))
         p.goto(SITE)
         expect(p.locator('.cabin-card')).to_have_count(2)
-        expect(p.locator('.cabin-hero')).not_to_contain_text('精选')
-        p.locator('.hero-dots button').last.click()
-        expect(p.locator('.cabin-hero h1')).to_have_text('第二个作品')
+        expect(p.locator('#carousel')).to_be_visible()
+        expect(p.locator('#carousel-track img')).to_have_count(2)
+        expect(p.locator('#carousel-track img').first).to_have_attribute('src',slides[0]['url'])
+        expect(p.locator('.cabin-thumb img').first).to_have_attribute('src',games[0]['fallbackCover'])
+        p.locator('#car-next').click()
+        expect(p.locator('#carousel-dots .dot').last).to_have_attribute('aria-current','true')
         p.locator('#catalog select').select_option(self.target)
         expect(p.locator('.cabin-card')).to_have_count(1)
-        expect(p.locator('.hero-nav')).to_be_hidden()
+        expect(p.locator('.cabin-thumb img')).to_have_attribute('src','/assets/cabin/avatar-1.png')
+        expect(p.locator('#carousel-track img')).to_have_count(2)
         p.locator('.card-actions a').click()
         expect(p).to_have_url(SITE+'games/stickmon?d='+self.target)
         expect(p.locator('.current-version')).to_contain_text('v2')
+        expect(p.locator('.game-picture img')).to_have_attribute('src','/assets/cabin/avatar-1.png')
+        expect(p.locator('.old-release summary img')).to_have_attribute('src','/assets/cabin/avatar-2.png')
         expect(p.locator('#older-versions')).to_be_hidden()
         for width in (320,390,1280):
             p.set_viewport_size({'width':width,'height':760})

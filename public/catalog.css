@@ -15,7 +15,7 @@ main :is(button,summary,select), .cabin-sheet button { cursor:pointer; min-heigh
 main :is(button,a,summary), .cabin-sheet button { touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
 main button, .cabin-sheet button { background:none; border:0; color:inherit; }
 main :is(a,button,summary,select):focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
-.cabin-line, .catalog-heading, .hero-arrows, .cabin-tags, .card-actions, .release-actions-row, .game-tools {
+.cabin-line, .catalog-heading, .cabin-tags, .card-actions, .release-actions-row, .game-tools {
   display:flex; align-items:center; gap:10px;
 }
 .cabin-line, .catalog-heading { justify-content:space-between; }
@@ -27,51 +27,36 @@ main :is(a,button,summary,select):focus-visible { outline:2px solid var(--accent
 .cabin-btn.ghost { background:#2a2b32; color:#efeff4; border:1px solid #3d3e47; }
 .cabin-btn:hover, .release-actions-row .flash-btn:hover { background:#ffe087; }
 .cabin-btn.ghost:hover { background:#34353c; }
-.cabin-hero, .cabin-card, #game-panel, #version-history, .gallery {
+.carousel, .cabin-card, #game-panel, #version-history {
   border:1px solid var(--line); border-radius:15px; background:var(--panel); overflow:hidden;
 }
-.cabin-hero { position:relative; height:306px; margin-top:26px; isolation:isolate; touch-action:pan-y pinch-zoom; }
-.cabin-feature::before {
-  content:''; position:absolute; inset:0; z-index:-1;
-  background:linear-gradient(90deg,#0e1521fa,#101522c9 28%,transparent 73%),linear-gradient(0deg,#07121e88,transparent 42%);
+.carousel { margin:26px 0 0; height:clamp(284px,32vw,370px); }
+.carousel .track { touch-action:pan-y pinch-zoom; }
+.carousel .car-btn { width:44px; height:44px; border-radius:50%; touch-action:manipulation; }
+.carousel .dots { bottom:4px; gap:0; max-width:100%; overflow:auto; justify-content:safe center; scrollbar-width:none; }
+.carousel .dot, .carousel .dot.on {
+  flex:0 0 32px; height:36px; border:0; background:transparent; display:grid; place-items:center;
 }
-.cabin-art { position:absolute; inset:0; overflow:hidden; }
-.cabin-feature .cabin-art { z-index:-2; }
-.cabin-art.generic { background:linear-gradient(130deg,#242536,#474171); display:grid; place-items:center; }
-.generic img { width:100%; height:100%; position:absolute; object-fit:cover; }
-.generic svg { width:32%; height:55%; opacity:.45; color:var(--accent); }
-.cabin-feature .generic svg { margin-left:47%; }
-.landscape { background:url('/assets/cabin/cover.webp') center 52%/cover; image-rendering:pixelated; }
-.room { background:url('/assets/cabin/room-day-preview.png') center 64%/122% auto no-repeat #15151b; }
-.cabin-art:not(.generic) img { position:absolute; transform:translateX(-50%); image-rendering:pixelated; }
-.landscape img:first-of-type { left:66%; width:16%; bottom:9%; }
-.landscape img:last-of-type { left:76.5%; width:14%; bottom:10%; }
-.cabin-art i { position:absolute; width:8%; height:4%; bottom:15.5%; left:62%; border-radius:50%; background:#15181c8f; box-shadow:0 0 9px #0005; }
-.cabin-art i+i { left:73%; width:7%; }
-.room img:first-of-type { left:39%; bottom:1%; width:34%; transform:translateX(-50%) scaleX(-1); }
-.room img:last-of-type { left:64%; bottom:1%; width:32%; }
-.room i { left:31%; bottom:13%; width:16%; height:5%; }
-.room i+i { left:57%; width:14%; }
-.hero-copy { position:absolute; left:4%; top:49%; transform:translateY(-50%); width:55%; }
-.hero-copy h1, .hero-copy p, .cabin-info p {
+.carousel .dot::after { content:''; width:19px; height:5px; background:#ffffffad; box-shadow:0 1px 4px #0007; border-radius:4px; }
+.carousel .dot.on::after { background:var(--accent); }
+@media(prefers-reduced-motion:reduce) { .carousel .track { transition:none; } }
+.cabin-art {
+  position:absolute; inset:0; overflow:hidden; display:grid; place-items:center;
+  background:linear-gradient(130deg,#242536,#474171);
+}
+.cabin-art img { width:100%; height:100%; position:absolute; object-fit:cover; }
+.cabin-art svg { width:32%; height:55%; opacity:.45; color:var(--accent); }
+.cabin-art:has(img) svg { display:none; }
+.cabin-info p {
   display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
 }
-.hero-copy h1 { font:bold clamp(34px,4vw,58px)/1.2 Arial,sans-serif; letter-spacing:-1.5px; }
-.hero-copy p { color:#efeff5; font-size:17px; margin-top:6px; }
-.hero-copy a { margin-top:22px; padding:0 22px; }
-.hero-dots { display:flex; position:absolute; bottom:6px; left:50%; transform:translateX(-50%); max-width:44%; overflow:auto; scrollbar-width:none; }
-.hero-dots button { min-width:44px; }
-.hero-dots button::after { content:''; display:block; width:22px; height:5px; border-radius:4px; margin:auto; background:#ffffff6b; }
-.hero-dots button[aria-current=true]::after { background:var(--accent); }
-.hero-arrows { position:absolute; bottom:18px; right:23px; }
-.hero-arrows button { width:44px; background:#111623ac; border-radius:50%; border:1px solid #ffffff4a; display:grid; place-items:center; }
 .catalog-heading { margin:23px 0 13px; }
 .catalog-heading h2 { font-size:23px; display:flex; align-items:center; gap:12px; }
 .catalog-heading h2::before { content:''; height:21px; width:5px; background:var(--accent); }
 .catalog-heading select { color:#d0d0d7; background:var(--bg); border:0; font-size:14px; max-width:54%; }
 .cabin-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:20px; }
 .cabin-card { display:flex; flex-direction:column; }
-.cabin-thumb { display:block; position:relative; aspect-ratio:2; }
+.cabin-thumb { display:block; position:relative; aspect-ratio:16/9; }
 .cabin-info { padding:10px 19px 0; flex:1; }
 .cabin-info h3 { font-size:20px; }
 .cabin-total { font-size:13px; display:inline-flex; align-items:center; gap:5px; color:#bbbcc6; white-space:nowrap; }
@@ -84,9 +69,6 @@ main :is(a,button,summary,select):focus-visible { outline:2px solid var(--accent
 .card-actions { padding:18px 19px 19px; }
 .card-actions a { flex:1.38; }
 .card-actions a.ghost { flex:1; }
-.gallery { margin-top:24px; }
-.gallery summary { padding:14px 20px; }
-.gallery .carousel { margin:0; border:0; }
 /* 详情页 */
 .back-games { display:inline-flex; align-items:center; color:var(--dim); font-size:14px; margin:12px 0; min-height:44px; }
 #game-intro h1 { font:bold 40px/1.2 Arial,sans-serif; letter-spacing:-1px; }
@@ -95,9 +77,6 @@ main :is(a,button,summary,select):focus-visible { outline:2px solid var(--accent
 #game-intro p { color:var(--dim); margin-top:5px; white-space:pre-wrap; }
 #game-panel { margin-top:23px; display:grid; grid-template-columns:49% 51%; }
 .game-picture { position:relative; min-height:300px; background:#15151b; }
-.game-picture .room { max-height:390px; margin:auto; background-size:cover; }
-.game-picture .room img { bottom:6%; }
-.game-picture .room i { bottom:15%; }
 .game-options { padding:26px 30px; min-width:0; }
 #device-caption { color:#c2c2cc; font-size:14px; margin-bottom:10px; }
 .device-bar { gap:8px; }
@@ -117,8 +96,9 @@ main :is(a,button,summary,select):focus-visible { outline:2px solid var(--accent
 #version-history summary { padding:17px 23px; display:flex; align-items:center; justify-content:space-between; font-size:17px; font-weight:bold; }
 #version-history summary::after { content:'⌄'; margin-left:12px; }
 #version-history details[open]>summary::after, #version-history[open]>summary::after { transform:rotate(180deg); }
-#version-history summary span { margin-left:auto; color:var(--dim); font-size:14px; font-weight:normal; }
+#version-history summary span:not(.cabin-art) { margin-left:auto; color:var(--dim); font-size:14px; font-weight:normal; }
 #version-history .old-release summary { padding:14px 0; font-size:15px; }
+.old-release .cabin-art { position:relative; flex:0 0 clamp(58px,15vw,96px); aspect-ratio:16/9; border-radius:6px; margin-right:12px; }
 .old-release { padding:0 23px; border-top:1px solid var(--line); }
 .old-release[open] { padding-bottom:20px; }
 .cabin-sheet { border-radius:15px; }
@@ -131,7 +111,6 @@ main :is(a,button,summary,select):focus-visible { outline:2px solid var(--accent
 @media(min-width:781px) {
   .cabin-card:only-child { grid-column:1/-1; display:grid; grid-template-columns:38% 1fr; grid-template-rows:1fr auto; }
   .cabin-card:only-child .cabin-thumb { grid-row:span 2; width:100%; height:100%; aspect-ratio:auto; min-height:196px; }
-  .cabin-card:only-child .room { background-size:cover; }
   .cabin-card:only-child .cabin-info { padding:16px 24px 0; }
   .cabin-card:only-child .card-actions { padding:16px 24px 22px; }
 
@@ -140,36 +119,21 @@ main :is(a,button,summary,select):focus-visible { outline:2px solid var(--accent
   .cabin-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .game-options { padding:20px; }
   #game-panel { grid-template-columns:41% 59%; }
-  .game-picture .room img { bottom:19%; }
-  .game-picture .room i { bottom:26%; }
 }
 @media(max-width:780px){
   .wrap { max-width:560px; padding:0 16px 18px; }
   .topbar { height:58px; }
   .topbar .brand { font-size:16px; gap:9px; }
   .topbar .brand svg { width:24px; height:24px; }
-  .topbar .all-games, .online-pill, .hero-arrows { display:none; }
-  .cabin-hero { height:198px; margin-top:16px; border-radius:12px; }
-  .landscape { background-position:57% center; }
-  .landscape img:first-of-type { width:28%; left:67%; bottom:16%; }
-  .landscape img:last-of-type { width:25%; left:84%; bottom:16%; }
-  .landscape i { left:61%; width:12%; bottom:23%; }
-  .landscape i+i { left:78%; }
-  .hero-copy { width:56%; top:45%; left:5%; }
-  .hero-copy h1 { font-size:clamp(22px,6.8vw,34px); letter-spacing:-.5px; }
-  .hero-copy p { font-size:13px; -webkit-line-clamp:1; }
-  .hero-copy a { min-height:44px; padding:0 14px; margin-top:12px; font-size:14px; }
-  .hero-dots { bottom:-6px; }
+  .topbar .all-games, .online-pill { display:none; }
+  .carousel { height:auto; aspect-ratio:16/9; margin-top:16px; border-radius:12px; }
+  .carousel .dots { bottom:0; }
+  .carousel .car-btn { width:36px; height:36px; }
   .catalog-heading { margin:12px 0 6px; }
   .catalog-heading h2 { font-size:19px; gap:8px; }
   .cabin-grid { grid-template-columns:minmax(0,1fr); gap:12px; }
   .cabin-card { display:grid; grid-template-columns:32% 68%; padding:13px; border-radius:12px; align-items:center; }
-  .cabin-thumb { aspect-ratio:1.05; border-radius:8px; overflow:hidden; }
-  .cabin-thumb .room { background-size:185%; background-position:50% 67%; }
-  .cabin-thumb .room img:first-of-type { left:32%; width:55%; bottom:12%; }
-  .cabin-thumb .room img:last-of-type { left:70%; width:51%; bottom:12%; }
-  .cabin-thumb .room i { bottom:22%; width:24%; left:21%; }
-  .cabin-thumb .room i+i { left:57%; }
+  .cabin-thumb { aspect-ratio:16/9; border-radius:8px; overflow:hidden; }
   .cabin-info { padding:0 0 0 12px; }
   .cabin-info .cabin-line { gap:0 5px; }
   .cabin-info h3 { font-size:17px; line-height:1.3; }
@@ -184,10 +148,7 @@ main :is(a,button,summary,select):focus-visible { outline:2px solid var(--accent
   #game-total .cabin-total { font-size:12px; }
   #game-total .cabin-total b { font-size:17px; }
   #game-panel { display:block; margin-top:15px; border-radius:12px; }
-  .game-picture { aspect-ratio:2.38; min-height:0; }
-  .game-picture .room { background-size:112% auto; }
-  .game-picture .room img { bottom:0; }
-  .game-picture .room i { bottom:14%; }
+  .game-picture { aspect-ratio:16/9; min-height:0; }
   .game-options { padding:16px 17px 20px; }
   #device-caption { margin-bottom:8px; font-size:13px; }
   .device-card { font-size:14px; padding:0 10px; gap:5px; flex:auto; justify-content:center; }
@@ -197,7 +158,7 @@ main :is(a,button,summary,select):focus-visible { outline:2px solid var(--accent
   .game-tools { justify-content:space-around; gap:4px; margin:7px 0; }
   .game-tools button { font-size:13px; gap:5px; }
   #version-history summary { padding:14px 16px; font-size:15px; }
-  #version-history summary span { font-size:13px; }
+  #version-history summary span:not(.cabin-art) { font-size:13px; }
   .current-release .release-actions-row {
     position:fixed; z-index:25; inset:auto 0 0; margin:0; padding:12px 16px calc(14px + env(safe-area-inset-bottom));
     justify-content:center; background:#17181efc; border-top:1px solid #36373f;

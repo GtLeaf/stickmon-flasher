@@ -196,6 +196,16 @@ function listFirmwaresByCombo(db, gameId, deviceId) {
   return rows.map(rowToFirmware);
 }
 
+// 作品、设备封面和固件列表共用发布顺序。首页只取摘要，不反序列化每个固件的完整文件清单。
+function listPublicReleaseImages(db, gameId) {
+  return db.prepare(`SELECT f.id, f.device_id AS deviceId, f.image IS NOT NULL AND f.image != '' AS hasImage
+    FROM firmwares f
+    JOIN combos c ON c.game_id=f.game_id AND c.device_id=f.device_id AND c.enabled=1
+    JOIN devices d ON d.id=f.device_id AND d.enabled=1
+    WHERE f.game_id=? AND f.release_status='published'
+    ORDER BY COALESCE(f.published_at, f.created_at) DESC, f.created_at DESC, f.id DESC`).all(gameId);
+}
+
 function getFirmware(db, id) {
   return rowToFirmware(db.prepare('SELECT * FROM firmwares WHERE id = ?').get(id));
 }
@@ -270,7 +280,7 @@ function suggestNextVersion(db, gameId, deviceId) {
 }
 
 module.exports = {
-  initDb, listFirmwares, listFirmwaresByCombo, getFirmware, insertFirmware,
+  initDb, listFirmwares, listFirmwaresByCombo, listPublicReleaseImages, getFirmware, insertFirmware,
   updateFirmwareMeta, updateFirmwareStatus, listFirmwareTestLinks, getFirmwareTestLinkByTokenHash,
   insertFirmwareTestLink, revokeFirmwareTestLink, deleteFirmware, bumpDownloads, suggestNextVersion,
   listSlides, insertSlide, getSlide, deleteSlide, swapSlideOrder,
