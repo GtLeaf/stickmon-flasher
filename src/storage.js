@@ -368,7 +368,29 @@ async function doBackup(localPath) {
   await cleanupOldBackups().catch(e => console.warn('[storage] 清理旧备份失败:', e.message));
 }
 
+// 对象存储可能在文件名末尾附加随机后缀，按上传前的时间戳和摘要识别。
+const webPrefix = withPrefix('web-assets/');
+async function listWebBundles() {
+  const result = await getStorage().listFiles({prefix:webPrefix,maxKeys:50});
+  return result.keys.flatMap(item => {
+    const key = typeof item === 'string' ? item : item.Key;
+    if (!key?.startsWith(webPrefix)) return [];
+    const match = /^(\d{13})-([a-f0-9]{64})(?:_[\w-]+)?\.gz$/.exec(key.slice(webPrefix.length));
+    return match ? [{key,stamp:Number(match[1]),hash:match[2]}] : [];
+  }).sort((a,b)=>b.stamp-a.stamp);
+}
+function putWebBundle(hash,bytes) {
+  return getStorage().uploadFile({fileName:webPrefix+Date.now()+'-'+hash+'.gz',
+    fileContent:bytes,contentType:'application/octet-stream'});
+}
+function readWebBundle(key) { return getStorage().readFile({fileKey:key}); }
+function deleteWebBundle(key) {
+  if (!key.startsWith(webPrefix)) throw Error('无效的静态资源路径');
+  return getStorage().deleteFile({fileKey:key});
+}
+
 module.exports = {
+  listWebBundles, putWebBundle, readWebBundle, deleteWebBundle,
   isAvailable,
   PRESIGN_TTL,
   // firmware

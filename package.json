@@ -5,6 +5,7 @@
   "description": "StickMon 固件分发站：浏览器 WebSerial 直刷 ESP32-S3（固件 + LittleFS）",
   "main": "server.js",
   "scripts": {
+    "build": "node scripts/build-web.js",
     "dev": "set -a; [ -f .env.local ] && . ./.env.local; set +a; TRUST_PROXY=${TRUST_PROXY:-1} ADMIN_PASSWORD=cen1357 node server.js",
     "start": "set -a; [ -f .env.local ] && . ./.env.local; set +a; TRUST_PROXY=${TRUST_PROXY:-1} NODE_ENV=production ADMIN_PASSWORD=cen1357 node server.js",
     "test": "node --test tests/*.test.js",
@@ -20,6 +21,7 @@
     "yauzl": "^3.4.0"
   },
   "devDependencies": {
+    "esbuild": "0.28.2",
     "esptool-js": "0.7.0",
     "spark-md5": "3.0.2"
   }

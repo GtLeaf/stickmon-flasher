@@ -6,5 +6,5 @@ build = ["pnpm", "install"]
 run = ["pnpm", "run", "dev"]
 
 [deploy]
-build = ["pnpm", "install"]
+build = ["sh", "-c", "pnpm install --frozen-lockfile --prod=false && pnpm run build"]
 run = ["pnpm", "start"]

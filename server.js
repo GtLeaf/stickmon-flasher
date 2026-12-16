@@ -154,6 +154,14 @@ async function bootstrap() {
     next();
   });
 
+  // 部署构建与源码分开。未打包的本地开发、管理页、调试页仍沿用原始文件。
+  const dist = path.join(ROOT,'dist');
+  const bundled = isProd && fs.existsSync(path.join(dist,'current','index.html'));
+  const pages = bundled ? path.join(dist,'current') : path.join(ROOT,'public');
+  if (bundled) {
+    const {webAssets} = require('./src/web-assets');
+    app.get('/bundles/:name',assetLimiter,circuit.egressMeter,webAssets(dist,useStorage ? storage : null));
+  }
   // ---- 静态资源（页面本身，轻量，走通用频控）----
   // 模拟器产物（sim/）已做缓存确定化（scripts/hash-sim-assets.js）：
   //   内容哈希资产（name.<10hex>.ext）→ 一年强缓存 + immutable，浏览器与 CDN 确定性命中；
@@ -199,9 +207,12 @@ async function bootstrap() {
   app.get(['/login', '/register', '/account'], apiLimiter, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
-    res.sendFile(path.join(ROOT, 'public', 'account.html'));
+    res.sendFile(path.join(pages, 'account.html'));
   });
-  app.get(['/', '/games/:slug'], apiLimiter, (req, res) => res.sendFile(path.join(ROOT, 'public', 'index.html')));
+  app.get(['/', '/games/:slug'], apiLimiter, (req, res) => {
+    res.setHeader('Cache-Control','no-cache');
+    res.sendFile(path.join(pages, 'index.html'));
+  });
   app.get('/debug-builds', apiLimiter, (req, res) => {
     const url = process.env.DEBUG_BUILDS_URL || (isProd
       ? 'https://gtleaf.github.io/stickmon-flasher/debug-builds/'

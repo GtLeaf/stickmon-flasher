@@ -13,7 +13,8 @@ export async function account(action, data) {
 }
 
 export function avatar(index) {
-  return '<img class="player-avatar" data-avatar="' + index + '" src="/assets/cabin/avatar-' + index + '.png" alt="">';
+  const src = import.meta.avatars?.[index] || '/assets/cabin/avatar-' + index + '.png';
+  return '<img class="player-avatar" data-avatar="' + index + '" src="' + src + '" alt="">';
 }
 
 export function updateEntry(user) {

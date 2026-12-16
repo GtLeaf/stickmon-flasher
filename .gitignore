@@ -11,3 +11,4 @@ data/
 .preview
 .cozeproj/reduction
 .codegraph
+/dist/
