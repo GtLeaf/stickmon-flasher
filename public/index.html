@@ -7,9 +7,7 @@
 <title>GtLeaf 的小屋 - 掌机游戏刷机站</title>
 <link rel="stylesheet" href="/assets/style.css?v=17">
 <link rel="stylesheet" href="/assets/admin-release.css?v=1">
-<script type="module" async src="/assets/vendor/esp-web-tools/install-button.js?v=1"></script>
 <link rel="stylesheet" href="/assets/catalog.css?v=3">
-<script type="module" src="/assets/account-entry.mjs"></script>
 </head>
 <body>
 <div class="wrap">
@@ -202,21 +200,14 @@
   </div>
 </div>
 
-<script src="/assets/flasher-i18n.js?v=12"></script>
-<script src="/assets/flasher-manifest.js?v=1"></script>
 <script>window.STICKMON_PAGE_VERSION = location.hostname.includes('.dev.') ? 'dev' : 'prod';</script>
-<script src="/assets/analytics.js?v=3"></script>
-<script src="/assets/online.js?v=2"></script>
-<script src="/assets/vendor/spark-md5-3.0.2.js?v=1"></script>
-<script src="/assets/device-backup-core.js?v=5"></script>
-<script src="/assets/device-backup-zip.js?v=1"></script>
-<script src="/assets/photo-storage-repair.js?v=1"></script>
-<script src="/assets/device-backup-driver.js?v=5"></script>
-<script src="/assets/device-backup.js?v=8"></script>
-<script src="/assets/usb-partition-table.js?v=1"></script>
-<script src="/assets/device-diagnostics.js?v=2"></script>
 <script type="module">
-import {artwork,catalog,displayName,gameUrl,icon,total,escHtml,reportSuccess} from '/assets/catalog.mjs?v=3';
+import '/assets/flasher-i18n.js';
+import '/assets/flasher-manifest.js';
+import '/assets/analytics.js';
+import '/assets/online.js';
+import '/assets/account-entry.mjs';
+import {artwork,catalog,displayName,gameUrl,icon,total,escHtml,reportSuccess} from '/assets/catalog.mjs';
 const byId = id=>document.getElementById(id);
 const listEl = document.getElementById('list');
 const emptyEl = document.getElementById('empty');
@@ -324,14 +315,26 @@ for (const [id,symbol] of [['save-toggle','save'],['how-toggle','book'],['detect
     if (!panel.hidden) panel.scrollIntoView({block:'nearest'});
   };
 }
-function play() {
-  const closing = window.StickMonSimulator?.isOpen();
-  simButton.click();
-  if (!closing) {
-    // 模拟器展开后再定位，避免自动试玩时只滚到空面板。
+let simulatorTarget = null;
+let openingSimulator = false;
+async function play() {
+  const target = simulatorTarget;
+  if (!target || openingSimulator || simButton.disabled) return;
+  openingSimulator = true;
+  try {
+    await import('/assets/simulator.js');
+    if (target !== simulatorTarget) return;
+    const simulator = window.StickMonSimulator;
+    if (simulator.isOpen()) return await simulator.close();
+    await simulator.setTarget(target);
+    if (target !== simulatorTarget) return;
+    simulator.open();
     requestAnimationFrame(()=>simEntryEl.scrollIntoView({block:'start'}));
-  }
+  } catch {
+    if (target === simulatorTarget) showSheet(window.FLASHER_I18N.load.failed, window.FLASHER_I18N.load.refresh);
+  } finally { openingSimulator = false; }
 }
+simButton.onclick = play;
 
 // 固件图片请求失败时只回退到作品图，作品图也失效则保留通用占位。
 document.addEventListener('error', event => {
@@ -364,22 +367,33 @@ function renderDeviceBar() {
   }
 }
 
-let sharedUsb;
-async function prepareUsb(combo) {
-  if (!combo.capabilities?.usbDevice) {
+// 同一设备也可能被连续切换两次，不能让前一次加载结果打开新的刷机入口。
+let selection = 0;
+async function prepareUsb(combo, revision) {
+  const target = combo.capabilities?.usbDevice;
+  const backup = combo.capabilities?.deviceBackup ?? (combo.game.slug === 'stickmon');
+  const [driver] = await Promise.all([
+    target ? import('/assets/main-flash.mjs') : import('/assets/vendor/esp-web-tools/install-button.js'),
+    target || backup ? import('/assets/save.mjs') : null,
+  ]);
+  if (revision !== selection) return;
+  if (target) {
+    driver.bindSaves(combo);
+    if (!previewId) byId('no-webserial').classList.add('hidden');
+  } else {
     window.StickMonDeviceBackup?.setTarget(combo);
-    document.getElementById('no-webserial').classList.toggle('hidden',webserialSupported || !previewId);
-    return;
+    byId('no-webserial').classList.toggle('hidden',webserialSupported || !previewId);
   }
-  // 先加载驱动，确保点击时能直接请求 USB 授权。加载失败不回落到旧刷机入口。
-  window.StickMonDeviceBackup?.setTarget(null);
-  sharedUsb = await import('/assets/main-flash.mjs');
-  if (state.gameSlug === combo.game.slug && state.deviceSlug === combo.device.slug) sharedUsb.bindSaves(combo);
-  if (!previewId) byId('no-webserial').classList.add('hidden');
+  byId('save-toggle').hidden=byId('device-backup').classList.contains('hidden');
+  return driver;
 }
 
 async function selectCombo(gameSlug, deviceSlug, { initial = false } = {}) {
   if (window.StickMonDeviceBackup?.isBusy()) return;
+  const revision = ++selection;
+  simulatorTarget = null;
+  simEntryEl.classList.add('hidden');
+  const closing = window.StickMonSimulator?.close();
   window.StickMonDeviceBackup?.setTarget(null);
   // 等新组合就绪后再开放刷机，避免旧卡片绕过当前设备的备份提示。
   listEl.inert = historyBox.inert = true;
@@ -399,13 +413,11 @@ async function selectCombo(gameSlug, deviceSlug, { initial = false } = {}) {
   byId('game-panel').hidden=false;
   renderDeviceBar();
   const startedAt = performance.now();
-  const res = await fetch(`/api/combos/${gameSlug}/${deviceSlug}`);
-  if (state.deviceSlug!==deviceSlug) return;
+  const [res] = await Promise.all([fetch(`/api/combos/${gameSlug}/${deviceSlug}`), closing]);
+  if (revision !== selection) return;
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const combo = await res.json();
-  if (state.gameSlug !== gameSlug || state.deviceSlug !== deviceSlug) return;
-  await prepareUsb(combo);
-  if (state.gameSlug !== combo.game.slug || state.deviceSlug !== combo.device.slug) return;
+  if (revision !== selection || gameSlug !== combo.game.slug || deviceSlug !== combo.device.slug) return;
   // 介绍区
   introNameEl.textContent = displayName(combo.game);
   introTaglineEl.textContent = combo.game.tagline || '';
@@ -417,22 +429,11 @@ async function selectCombo(gameSlug, deviceSlug, { initial = false } = {}) {
   game.totalInstalls=Math.max(game.totalInstalls||0,combo.game.totalInstalls||0);
   byId('game-total').innerHTML=total(game);
   document.title=combo.game.name+' · GtLeaf 的小屋';
-  // 模拟器：当前组合有才显示入口；无模拟器时若旧面板开着先关闭（等同关机）
-  if (combo.simulator && combo.simulator.available) {
-    if (window.StickMonSimulator) {
-      await window.StickMonSimulator.setTarget({
-        src: combo.simulator.entry,
-        gameSlug,
-        deviceSlug,
-        gameName: combo.game.name,
-        deviceName: combo.device.name,
-      });
-    }
-    if (state.deviceSlug!==deviceSlug) return;
+  if (combo.simulator?.available) {
+    simulatorTarget = {src:combo.simulator.entry, gameSlug, deviceSlug,
+      gameName:combo.game.name, deviceName:combo.device.name};
+    simButton.querySelector('.sim-entry-text').textContent = '试玩 '+combo.device.name;
     simEntryEl.classList.remove('hidden');
-  } else {
-    if (window.StickMonSimulator && window.StickMonSimulator.isOpen()) window.StickMonSimulator.close();
-    simEntryEl.classList.add('hidden');
   }
   renderFirmwares(combo.firmwares, combo);
   listEl.inert = historyBox.inert = false;
@@ -464,7 +465,7 @@ function renderFirmwares(firmwares, combo) {
   byId('older-versions').replaceChildren();
   historyBox.hidden=firmwares.length<2;
   historyBox.querySelector('summary span').textContent='共 '+(firmwares.length-1)+' 个版本';
-  byId('save-toggle').hidden=byId('device-backup').classList.contains('hidden');
+  byId('save-toggle').hidden=true;
   byId('detect-shortcut').hidden=!navigator.serial?.requestPort;
   const cover = firmwares.find(fw => fw.image)?.image;
   document.querySelector('.game-picture').innerHTML = artwork(cover, combo.game.coverUrl);
@@ -476,6 +477,13 @@ function renderFirmwares(firmwares, combo) {
   firmwareMetaByManifest.clear();
   attemptByManifest.clear();
   if (!firmwares.length) {
+    // 有试玩但暂未发布固件时，仍保留受支持设备的独立存档管理。
+    if (combo.capabilities?.usbDevice || combo.capabilities?.deviceBackup) {
+      const revision = selection;
+      prepareUsb(combo, revision).catch(() => {
+        if (revision === selection) emptyEl.textContent = window.FLASHER_I18N.load.usbFailed;
+      });
+    }
     emptyEl.textContent = combo.simulator && combo.simulator.available
       ? '该设备的固件正在准备中，先用模拟器体验吧。'
       : '该设备还没有发布固件版本。';
@@ -483,7 +491,7 @@ function renderFirmwares(firmwares, combo) {
     return;
   }
 
-  firmwares.forEach((fw, i) => {
+  const cards = firmwares.map((fw, i) => {
     const target = combo.capabilities?.usbDevice;
     const manifestPath = fw.usbManifestUrl || fw.manifestUrl || `/api/firmwares/${encodeURIComponent(fw.id)}/manifest.json${previewId ? previewQuery() : ''}`;
     const manifestUrl = new URL(manifestPath, location.href).href;
@@ -492,6 +500,40 @@ function renderFirmwares(firmwares, combo) {
       id: fw.id, version: fw.version, name: fw.name, game: state.gameSlug, device: state.deviceSlug,
     });
     const card = document.createElement(i ? 'details' : 'div');
+    const date = fmtDate(fw.publishedAt ?? fw.createdAt);
+    const version = 'v'+escHtml(fw.version);
+    card.className = i ? 'old-release' : 'current-release';
+    card.innerHTML = `
+      ${i ? `<summary>${artwork(fw.image)}${version} <span>${date}</span></summary>` :
+        `<div class="current-version">${version} ${previewId?'':'<span>最新正式版</span>'}</div>`}
+      <p class="release-meta">${i?'':date+'　·　'}${fmtSize(fw.totalSize)}　·　${escHtml(fw.chip)}</p>
+      ${fw.notes ? `<p class="version-notes">${escHtml(fw.notes)}</p>` : ''}
+      <div class="release-actions-row">
+        ${!i && combo.simulator?.available ? `<button class="cabin-btn ghost" type="button">${icon('game')}试玩</button>` : ''}
+        <button type="button" class="flash-btn" disabled>${escHtml(window.FLASHER_I18N.load.usb)}</button>
+      </div>`;
+    (i ? byId('older-versions') : listEl).appendChild(card);
+    if (!i) dockObserver.observe(card.querySelector('.release-actions-row'));
+    const tryButton = card.querySelector('.ghost');
+    if (tryButton) tryButton.onclick=play;
+    return {fw, i, target, manifestPath, manifestUrl, card};
+  });
+
+  // 先展示版本和试玩。驱动加载失败只能停用刷机，绝不降级到其他写入方式。
+  const revision = selection;
+  prepareUsb(combo,revision).then(sharedUsb => {
+    if (revision !== selection) return;
+    cards.forEach(item => enableFlash(item,sharedUsb));
+  }).catch(() => {
+    if (revision !== selection) return;
+    for (const {card} of cards) {
+      const button = card.querySelector('.flash-btn');
+      button.disabled = true;
+      button.textContent = window.FLASHER_I18N.load.usbFailed;
+    }
+  });
+
+  function enableFlash({fw,i,target,manifestPath,manifestUrl,card},sharedUsb) {
     const supported = target ? sharedUsb.isSupported() : Boolean(navigator.serial?.requestPort && httpsSupported);
     const transfer = !supported && !previewId;
     const name = target==='waveshare-v2' && combo.device.name==='微雪 AMOLED 1.8' ? '微雪' : combo.device.name;
@@ -504,22 +546,7 @@ function renderFirmwares(firmwares, combo) {
         <span slot="unsupported">请用电脑 Chrome 或 Edge</span>
         <span slot="not-allowed">需要 HTTPS 环境</span>
       </esp-web-install-button>`;
-    const date = fmtDate(fw.publishedAt ?? fw.createdAt);
-    const version = 'v'+escHtml(fw.version);
-    card.className = i ? 'old-release' : 'current-release';
-    card.innerHTML = `
-      ${i ? `<summary>${artwork(fw.image)}${version} <span>${date}</span></summary>` :
-        `<div class="current-version">${version} ${previewId?'':'<span>最新正式版</span>'}</div>`}
-      <p class="release-meta">${i?'':date+'　·　'}${fmtSize(fw.totalSize)}　·　${escHtml(fw.chip)}</p>
-      ${fw.notes ? `<p class="version-notes">${escHtml(fw.notes)}</p>` : ''}
-      <div class="release-actions-row">
-        ${!i && combo.simulator?.available ? `<button class="cabin-btn ghost" type="button">${icon('game')}试玩</button>` : ''}
-        ${activate}
-      </div>`;
-    (i ? byId('older-versions') : listEl).appendChild(card);
-    if (!i) dockObserver.observe(card.querySelector('.release-actions-row'));
-    const tryButton = card.querySelector('.ghost');
-    if (tryButton) tryButton.onclick=play;
+    card.querySelector('.flash-btn').outerHTML = activate;
     const flashButton = card.querySelector('.flash-btn');
     if (transfer) {
       flashButton.onclick=()=>desktopLink(combo);
@@ -551,7 +578,7 @@ function renderFirmwares(firmwares, combo) {
         } else start();
       }
     });
-  });
+  }
 }
 
 async function boot() {
@@ -598,8 +625,6 @@ async function bootReleasePreview() {
   state.gameSlug = data.game.slug; state.deviceSlug = data.device.slug;
   const labels = { draft: '草稿预览', beta: '内测版本', published: '版本预览', withdrawn: '已撤回版本预览' };
   document.getElementById('release-preview-label').textContent = `${labels[data.firmware.releaseStatus] || '内测版本'} · ${data.firmware.version}`;
-  await prepareUsb(combo);
-  if (state.gameSlug !== combo.game.slug || state.deviceSlug !== combo.device.slug) return;
   gamePage.hidden=false;
   byId('device-caption').hidden=true;
   introNameEl.textContent = data.game.name;
@@ -1085,97 +1110,27 @@ async function skipToConfirm(dlg) {
   }
 }
 
-// ---- 串口调试弹窗（替代 esp-web-tools 的 Logs & Console，文案见 FLASHER_I18N.debug）----
-(function initDebugConsole() {
-  if (!('serial' in navigator)) { document.getElementById('dbg-entry').disabled = true; return; }
-  const T = window.FLASHER_I18N.debug;
-  const entry = document.getElementById('dbg-entry');
-  const overlay = document.getElementById('dbg-overlay');
-  const logEl = document.getElementById('dbg-log');
-  const statusEl = document.getElementById('dbg-status');
-  const connBtn = document.getElementById('dbg-conn');
-
-  document.getElementById('dbg-title').textContent = T.title;
-  entry.textContent = T.entry;
-  connBtn.textContent = T.connect;
-  document.getElementById('dbg-clear').textContent = T.clear;
-  document.getElementById('dbg-close').textContent = T.close;
-  statusEl.textContent = T.statusIdle;
-  entry.classList.remove('hidden');
-
-  let port = null, reader = null;
-
-  function append(text) {
-    logEl.textContent += text;
-    // 限制长度，避免长时间挂机撑爆内存
-    if (logEl.textContent.length > 200000) {
-      logEl.textContent = logEl.textContent.slice(-100000);
-    }
-    logEl.scrollTop = logEl.scrollHeight;
-  }
-
-  async function disconnect() {
-    const r = reader; reader = null;
-    if (r) await r.cancel().catch(() => {});
-    if (port) { await port.close().catch(() => {}); port = null; }
-    window.StickMonDeviceBackup?.setDebugConnected(false);
-    connBtn.textContent = T.connect;
-    statusEl.textContent = T.statusIdle;
-  }
-
-  async function connect() {
-    if (window.StickMonDeviceBackup?.isBusy()) { append('设备正在备份或恢复，请结束后再连接调试。\n'); return; }
+// 首次打开工具时才初始化弹窗。串口授权仍由弹窗内的连接按钮同步发起。
+const menu = byId('tools-menu');
+document.addEventListener('click', event => { if (!menu.contains(event.target)) menu.open = false; });
+menu.addEventListener('keydown', event => {
+  if (event.key === 'Escape') { menu.open=false; menu.querySelector('summary').focus(); }
+});
+byId('dbg-entry').disabled = !('serial' in navigator);
+for (const id of ['dbg-entry','detect-entry']) {
+  const entry = byId(id);
+  entry.onclick = async () => {
+    menu.open = false;
+    entry.disabled = true;
     try {
-      port = await navigator.serial.requestPort();
-    } catch { port = null; return; } // 用户取消选择，静默返回
-    try {
-      await port.open({ baudRate: 115200 });
-    } catch (e) {
-      append(T.connectFailed + e.message + '\n');
-      A.track('serial_connect_failed', { error_code: 'open_failed' });
-      port = null;
-      return;
-    }
-    A.track('serial_connected', { debug_source: 'debug_console' });
-    window.StickMonDeviceBackup?.setDebugConnected(true);
-    connBtn.textContent = T.disconnect;
-    statusEl.textContent = T.statusConnected;
-    const decoder = new TextDecoder();
-    try {
-      while (port && port.readable) {
-        reader = port.readable.getReader();
-        try {
-          for (;;) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            append(decoder.decode(value, { stream: true }));
-          }
-        } finally {
-          reader.releaseLock();
-          reader = null;
-        }
-        if (!port) break; // 主动断开
-        append('\n' + T.disconnected + '\n');
-        break;
-      }
-    } catch (e) {
-      append('\n' + T.connectFailed + e.message + '\n');
-    }
-    await disconnect();
-  }
-
-  entry.onclick = () => {
-    document.getElementById('tools-menu').open = false;
-    overlay.classList.remove('hidden');
-    A.track('debug_opened', { debug_source: 'serial_console' });
+      const tools = await import('/assets/tools.mjs');
+      if (id === 'dbg-entry') tools.openDebug();
+      else tools.openDiagnostics();
+    } catch {
+      showSheet(window.FLASHER_I18N.load.failed, window.FLASHER_I18N.load.refresh);
+    } finally { entry.disabled = false; }
   };
-  document.getElementById('dbg-close').onclick = async () => {
-    overlay.classList.add('hidden');
-    await disconnect();
-  };
-  document.getElementById('dbg-clear').onclick = () => { logEl.textContent = ''; };
-  connBtn.onclick = () => (port ? disconnect() : connect());
-})();
+}
 
 // ---- 轮播图 ----
 (async function initCarousel() {
@@ -1439,6 +1394,5 @@ async function skipToConfirm(dlg) {
   } catch { /* 广告加载失败静默忽略，不影响刷机主功能 */ }
 })();
 </script>
-<script src="/assets/simulator.js?v=10"></script>
 </body>
 </html>

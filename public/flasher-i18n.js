@@ -14,6 +14,10 @@
  * 接入多语言时，按 locale 提供同名结构替换 window.FLASHER_I18N 即可。
  */
 window.FLASHER_I18N = {
+  load: {
+    usb: '正在准备刷机工具…', usbFailed: '刷机工具加载失败，请刷新页面',
+    failed: '工具加载失败', refresh: '请检查网络并刷新页面后重试。',
+  },
   dialog: {
     manifest: {
       http: '无法读取固件清单',

@@ -267,17 +267,13 @@
     return closing;
   }
 
-  entryBtn.addEventListener('click', () => {
-    if (open) closePanel();
-    else openPanel();
-  });
-
   function renderEntryText() {
     if (entryText) entryText.textContent = `试玩 ${target.deviceName || target.gameName}`;
   }
 
   // 多组合入口：切换当前模拟器目标。面板开着时先销毁（等同关机），再指向新组合。
   window.StickMonSimulator = {
+    open: openPanel,
     async setTarget(next) {
       if (!next || !next.src) return;
       const revision = ++targetRevision;

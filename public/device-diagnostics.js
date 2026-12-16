@@ -1,5 +1,5 @@
 'use strict';
-(() => {
+export const openDiagnostics = (() => {
   const byId = id => document.getElementById(id);
   const menu = byId('tools-menu'), dialog = byId('detect-dialog'), retry = byId('detect-retry');
   const result = byId('detect-result'), close = byId('detect-close'), T = window.FLASHER_I18N.diagnostics;
@@ -97,7 +97,7 @@
       catch { report.resetWarning = true; }
     }
   }
-  byId('detect-entry').onclick = () => {
+  const open = () => {
     if (dialog.open) return;
     menu.open = false;
     clearDetails();
@@ -162,8 +162,5 @@
     if (report?.status === 'pending') void submit({...report,status:'cancelled',stage:'select'});
   };
   dialog.addEventListener('cancel', event => event.preventDefault());
-  document.addEventListener('click', event => { if (!menu.contains(event.target)) menu.open = false; });
-  menu.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { menu.open=false; menu.querySelector('summary').focus(); }
-  });
+  return open;
 })();

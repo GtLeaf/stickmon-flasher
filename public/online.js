@@ -31,6 +31,9 @@
       .catch(function () { /* 网络异常时静默，下轮重试 */ });
   }
 
-  beat();
-  setInterval(beat, 30000);
+  // 避开首屏静态资源及作品数据的请求高峰。
+  setTimeout(() => {
+    beat();
+    setInterval(beat, 30000);
+  }, 2500);
 })();

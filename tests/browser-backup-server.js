@@ -11,6 +11,8 @@ async function main() {
   const photos={label:'photos',type:1,subtype:0x81,offset:0xf20000,size:0xd0000};
   device.table=F.table([...C.parsePartitions(device.table,F.md5),photos]);
   const file=await C.capture(device,F.md5);
+  // 动态导入同样只能使用合成设备，不能在测试页注册真实刷机组件。
+  app.get('/assets/vendor/esp-web-tools/install-button.js',(_req,res)=>res.type('js').send(''));
   app.use('/assets',express.static(root));
   app.get('/test-only-driver.js',(_req,res)=>res.type('js').send(`
     const file=${JSON.stringify(file)};
@@ -57,8 +59,7 @@ async function main() {
   `));
   app.get('/',(_req,res)=>{
     let html=fs.readFileSync(path.join(root,'index.html'),'utf8');
-    html=html.replace(/<script type="module"\s+src="https:\/\/unpkg.com\/esp-web-tools[^>]+><\/script>/,'');
-    html=html.replace('<script type="module">','<p id="test-hardware-state" style="padding:8px;color:#ffd23f"></p><script src="/test-only-driver.js"></script><script type="module">');
+    html=html.replace('<script type="module">','<p id="test-hardware-state" style="padding:8px;color:#ffd23f"></p><script type="module">\nimport "/assets/flasher-i18n.js";\nimport "/assets/save.mjs";\nimport "/test-only-driver.js";');
     res.type('html').send(html);
   });
   const game={slug:'stickmon',name:'StickMon 电子宠物机',tagline:'浏览器验证专用',description:''};
