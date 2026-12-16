@@ -222,3 +222,22 @@ main :is(a,button,summary,select):focus-visible { outline:2px solid var(--accent
   .game-options { padding:13px; }
   .device-card { font-size:13px; padding:0 6px; }
 }
+
+/* 登录入口与工具保持相同的视觉权重，头像出现时不改变顶栏高度。 */
+.topbar a.admin-link { color:#d3d3db; font-size:14px; }
+.topbar a.admin-link:hover { color:var(--text); }
+.account-entry { min-width:40px; justify-content:center; }
+.player-avatar { display:block; width:36px; height:36px; image-rendering:pixelated; border-radius:50%; }
+.player-avatar[data-avatar="0"] { background:#ffdb8b; }
+.player-avatar[data-avatar="1"] { background:#40436b; }
+.player-avatar[data-avatar="2"] { background:#a2ddef; }
+.player-avatar[data-avatar="3"] { background:#4d3655; }
+.player-avatar[data-avatar="4"] { background:#acdfca; }
+@media(max-width:780px) {
+  .topbar .admin-actions { gap:19px; }
+  .account-entry .player-avatar { width:32px; height:32px; }
+}
+@media(max-width:370px) {
+  .topbar .brand { font-size:14px; gap:5px; }
+  .topbar .admin-actions { gap:10px; }
+}

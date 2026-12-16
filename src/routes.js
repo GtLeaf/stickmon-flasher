@@ -139,6 +139,7 @@ function maybeBackup(ctx) {
 }
 
 function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, heavyGuard, circuitStats }) {
+  require('./accounts').register(app, ctx.db, { apiLimiter, backup: () => maybeBackup(ctx) });
   require('./device-diagnostics').register(app, ctx.db, { apiLimiter, requireAdmin, backup: () => maybeBackup(ctx) });
   const { db, dataDir, storage } = ctx;
   const fwRoot = path.join(dataDir, 'firmware');
@@ -558,18 +559,32 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   /**
    * 导出数据库快照（管理员）：对象存储跨环境隔离，线上 DB 原文无法从沙箱侧获取，
    * 提供此接口让管理员随时把当前库（含固件/广告/轮播全部行）下载到本地留档。
-   * 与 doBackup 同策略：先 TRUNCATE checkpoint 把 WAL 合并进主文件，导出的是自包含单文件快照。
+   * 手动快照只用于迁移站点内容。先创建独立副本再清除玩家数据，不改动在线库和自动灾备。
    */
   app.get('/api/admin/db-export', requireAdmin, (req, res) => {
+    const file = path.join(dataDir, 'tmp', `export-${crypto.randomUUID()}.db`);
+    const cleanup = () => fs.rmSync(file, { force: true });
     try {
-      const dbPath = ctx.dbPath;
-      if (!fs.existsSync(dbPath)) return res.status(404).json({ error: '数据库文件不存在' });
+      if (!fs.existsSync(ctx.dbPath)) return res.status(404).json({ error: '数据库文件不存在' });
+      db.prepare('VACUUM INTO ?').run(file);
       const { DatabaseSync } = require('node:sqlite');
-      const ck = new DatabaseSync(dbPath);
-      try { ck.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } finally { ck.close(); }
-      res.download(dbPath, `flasher-export-${Date.now()}.db`);
-    } catch (e) {
-      res.status(500).json({ error: '导出失败：' + e.message });
+      const snapshot = new DatabaseSync(file);
+      try {
+        snapshot.exec(`PRAGMA journal_mode=DELETE;
+          DELETE FROM player_sessions;
+          DELETE FROM player_accounts;
+          DELETE FROM sessions;
+          DELETE FROM settings WHERE key='admin_hash';
+          VACUUM;`);
+      } finally { snapshot.close(); }
+      res.set('Cache-Control', 'no-store');
+      res.download(file, `flasher-export-${Date.now()}.db`, err => {
+        cleanup();
+        if (err && !res.headersSent) res.status(500).json({ error: '下载失败' });
+      });
+    } catch {
+      cleanup();
+      res.status(500).json({ error: '导出失败' });
     }
   });
 

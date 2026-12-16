@@ -24,6 +24,26 @@ function initDb(dbPath) {
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
     );
+    -- 玩家身份与后台管理员隔离，后续设备、队伍按稳定的玩家 ID 关联。
+    CREATE TABLE IF NOT EXISTS player_accounts (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      nickname TEXT NOT NULL,
+      avatar INTEGER NOT NULL DEFAULT 0 CHECK (avatar BETWEEN 0 AND 4),
+      password_hash TEXT NOT NULL,
+      recovery_hash TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS player_sessions (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES player_accounts(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL UNIQUE,
+      device TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_player_sessions_account ON player_sessions(account_id);
+    CREATE INDEX IF NOT EXISTS idx_player_sessions_expiry ON player_sessions(expires_at);
     CREATE TABLE IF NOT EXISTS firmwares (
       id         TEXT PRIMARY KEY,
       name       TEXT NOT NULL,

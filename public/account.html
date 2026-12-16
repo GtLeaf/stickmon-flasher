@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>小屋账号 · GtLeaf 的小屋</title>
+  <link rel="stylesheet" href="/assets/style.css?v=17">
+  <link rel="stylesheet" href="/assets/catalog.css?v=2">
+  <link rel="stylesheet" href="/assets/account.css?v=1">
+  <script type="module" src="/assets/account.mjs"></script>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <a class="brand" href="/">
+      <svg width="29" height="29" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 2h4v3h3v3h3v3h3v3h-3v8h-6v-7h-4v7H4v-8H1v-3h3V8h3V5h3z"/><path d="M17 2h4v6h-2V6h-2z" fill="#ff9750"/></svg>
+      GTLEAF'S CABIN
+    </a>
+    <a id="home" class="admin-link" href="/">返回首页 ›</a>
+    <div class="admin-actions" hidden>
+      <a class="admin-link all-games" href="/">游戏作品</a>
+      <details id="tools-menu" class="tools-menu">
+        <summary class="admin-link">工具</summary>
+        <div class="tools-items">
+          <a href="/#dbg-entry">调试</a>
+          <a href="/#detect-entry">设备检测</a>
+          <a href="/debug-builds/">调试固件</a>
+          <a href="https://github.com/GtLeaf/StickMon" rel="noopener" target="_blank">源码仓库</a>
+          <a href="/admin">管理入口</a>
+        </div>
+      </details>
+      <a class="admin-link account-entry" href="/account" aria-label="个人中心"></a>
+    </div>
+  </header>
+  <main><p class="loading" role="status">正在加载账号…</p></main>
+  <noscript>请开启 JavaScript 后使用小屋账号。</noscript>
+</div>
+<dialog aria-labelledby="dialog-title"></dialog>
+</body>
+</html>

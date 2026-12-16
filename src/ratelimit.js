@@ -68,4 +68,4 @@ const downloadLimiter = slidingWindow({
   windowMs: 10 * 60 * 1000, max: 30, message: '下载次数超限（每 10 分钟最多 30 个文件），请稍后再刷',
 });
 
-module.exports = { apiLimiter, assetLimiter, loginLimiter, downloadLimiter, consumeBytes, DAILY_BYTE_CAP };
+module.exports = { slidingWindow, apiLimiter, assetLimiter, loginLimiter, downloadLimiter, consumeBytes, DAILY_BYTE_CAP };

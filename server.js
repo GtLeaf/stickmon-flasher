@@ -136,6 +136,10 @@ async function bootstrap() {
   // 部署在 Nginx/Caddy 反代之后时设置 TRUST_PROXY=1，否则频控拿到的全是反代 IP
   if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
 
+  // 账号请求单独限长，解析失败时不能将包含密码的请求体写入日志。
+  app.use('/api/account', express.json({ limit: '4kb' }), (err, req, res, next) => {
+    res.status(err.status === 413 ? 413 : 400).json({ error: '请检查提交的内容' });
+  });
   app.use(express.json({ limit: '256kb' }));
 
   // 全局熔断：所有入站请求（含 404/攻击流量）计入全局速率闸
@@ -192,6 +196,11 @@ async function bootstrap() {
   require('./src/ota').registerOtaRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin: requireAdmin(ctx), heavyGuard: circuit.heavyGuard });
 
   // ---- 页面 ----
+  app.get(['/login', '/register', '/account'], apiLimiter, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+    res.sendFile(path.join(ROOT, 'public', 'account.html'));
+  });
   app.get(['/', '/games/:slug'], apiLimiter, (req, res) => res.sendFile(path.join(ROOT, 'public', 'index.html')));
   app.get('/debug-builds', apiLimiter, (req, res) => {
     const url = process.env.DEBUG_BUILDS_URL || (isProd
