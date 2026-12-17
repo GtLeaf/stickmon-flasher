@@ -6,7 +6,7 @@
 <meta name="referrer" content="no-referrer">
 <title>GtLeaf 的小屋 - 掌机游戏刷机站</title>
 <link rel="stylesheet" href="/assets/style.css?v=17">
-<link rel="stylesheet" href="/assets/admin-release.css?v=1">
+<link rel="stylesheet" href="/assets/admin-release.css?v=2">
 <link rel="stylesheet" href="/assets/catalog.css?v=3">
 </head>
 <body>
@@ -624,7 +624,8 @@ async function bootReleasePreview() {
   const combo = { ...data, simulator: { available: false } };
   state.gameSlug = data.game.slug; state.deviceSlug = data.device.slug;
   const labels = { draft: '草稿预览', beta: '内测版本', published: '版本预览', withdrawn: '已撤回版本预览' };
-  document.getElementById('release-preview-label').textContent = `${labels[data.firmware.releaseStatus] || '内测版本'} · ${data.firmware.version}`;
+  document.getElementById('release-preview-label').textContent = `${labels[data.firmware.releaseStatus] || '内测版本'} · ${data.firmware.version}`
+    + (data.firmware.artifactSha256 ? ' · SHA ' + data.firmware.artifactSha256.slice(0, 8) : '');
   gamePage.hidden=false;
   byId('device-caption').hidden=true;
   introNameEl.textContent = data.game.name;

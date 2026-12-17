@@ -59,3 +59,8 @@
   .file-row .hint { grid-column:2; }
 }
 @media(pointer:coarse) { .release-filter,.release-text-btn { min-height:44px; } }
+.release-build { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.release-build code,.release-version-name code { font-size:13px; white-space:nowrap; }
+.release-build-history { margin-top:8px; font-size:14px; }
+.release-build-history summary { cursor:pointer; }
+.release-build-history .btn { display:block; text-align:left; white-space:normal; width:100%; margin-top:6px; }

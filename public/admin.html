@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>GtLeaf 的小屋 · 管理</title>
 <link rel="stylesheet" href="/assets/style.css?v=12">
-<link rel="stylesheet" href="/assets/admin-release.css?v=1">
+<link rel="stylesheet" href="/assets/admin-release.css?v=2">
 <style>
 /* Tab 导航 */
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 18px 0 14px; }
@@ -147,7 +147,8 @@
         </div>
         <div class="field">
           <label for="f-version">版本号</label>
-          <input type="text" id="f-version" maxlength="32">
+          <input type="text" id="f-version" maxlength="32" oninput="updateUploadHint()" aria-describedby="upload-hint">
+          <div id="upload-hint" class="hint" aria-live="polite"></div>
         </div>
         <div class="field">
           <label for="f-notes">更新日志</label>
@@ -551,7 +552,7 @@ async function fillNextVersion() {
   if (!gameId || !deviceId) return;
   try {
     const {version} = await releaseRequest('/api/admin/next-version?' + new URLSearchParams({gameId,deviceId}));
-    if (request === versionRequest && !input.value) input.value = version;
+    if (request === versionRequest && !input.value) { input.value = version; updateUploadHint(); }
   } catch (err) { if (request === versionRequest) toast('版本号获取失败，请手动填写'); }
 }
 
@@ -687,7 +688,24 @@ const uploadImage = document.getElementById('f-image');
 uploadImage.onchange = () => { if (uploadImage.files.length) reuseCover.checked = false; };
 reuseCover.onchange = () => { if (reuseCover.checked) uploadImage.value = ''; };
 
+function updateUploadHint() {
+  const target = {
+    gameId: document.getElementById('f-game').value,
+    deviceId: document.getElementById('f-device').value,
+    version: document.getElementById('f-version').value.trim(),
+  };
+  const builds = releaseBuilds(target);
+  const beta = builds.find(f => f.releaseStatus === 'beta');
+  const locked = builds.some(releaseLocked);
+  const btn = document.getElementById('upload-btn');
+  if (!btn.disabled) btn.textContent = locked ? '检查重复构建' : beta ? '上传并替换内测' : '上传并保存草稿';
+  document.getElementById('upload-hint').textContent = locked ? '此版本号已正式发布，仅可识别已有构建。新包请换版本号。'
+    : beta ? '新构建会撤回当前内测（' + releaseSha(beta) + '），旧邀请和 OTA 推送将失效。相同构建保持不变。'
+    : '相同构建会沿用已有记录，保留原版本号、封面和说明。';
+  return beta?.id || '';
+}
 function prepareUploadTarget() {
+  updateUploadHint();
   const gameId = document.getElementById('f-game').value;
   const deviceId = document.getElementById('f-device').value;
   const previous = releaseFirmwares.find(f => f.gameId === gameId && f.deviceId === deviceId && f.releaseStatus !== 'withdrawn');
@@ -723,9 +741,9 @@ function sendFirmware(form, progress, msg) {
       progress.removeAttribute('value');
       msg.textContent = '上传完成，正在校验并保存…';
     };
-    xhr.onerror = xhr.onabort = () => reject(new Error('连接中断，请核对草稿后重试。'));
+    xhr.onerror = xhr.onabort = () => reject(new Error('连接中断，请核对版本列表后重试。'));
     xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300 && xhr.response?.id) resolve(xhr.response.id);
+      if (xhr.status >= 200 && xhr.status < 300 && xhr.response?.id) resolve(xhr.response);
       else reject(new Error(xhr.response?.error || '上传失败（'+xhr.status+'）'));
     };
     xhr.send(form);
@@ -751,6 +769,7 @@ async function doUpload() {
     msg.textContent='请只上传完整 ZIP，或只上传旧版 BIN。'; return;
   }
   if (!fd.has('package') && !fd.has('firmware')) { msg.textContent = '请选择完整 ZIP 或旧版固件'; return; }
+  fd.set('replaceBetaId', updateUploadHint());
   const controls = panel.querySelectorAll('input,select,textarea,button');
   controls.forEach(control => control.disabled = true);
   msg.className = 'msg'; btn.textContent = '保存中…';
@@ -760,27 +779,31 @@ async function doUpload() {
     else if (reuseCover.checked && reuseCover.value) fd.append('coverFrom', reuseCover.value);
     progress.value = 0;
     show('upload-progress');
-    const id = await sendFirmware(fd,progress,msg);
+    const result = await sendFirmware(fd,progress,msg);
     clearUploadFiles();
     document.getElementById('f-notes').value = '';
     uploadImage.value = '';
-    msg.className = 'msg ok'; msg.textContent = '草稿已保存，可进入自测。';
-    const loaded = await loadList(id);
+    const message = result.warning || (result.reused
+      ? '已有相同构建，沿用 ' + result.version + '（' + releaseStatusLabels[result.releaseStatus] + '）。原记录未改动。'
+      : result.releaseStatus === 'beta' ? '内测已替换，请重新生成邀请链接。' : '草稿已保存，可进入自测。');
+    const loaded = await loadList(result.id);
     if (loaded && adminMobile.uploading) adminMobile.detail();
-    else if (adminMobile.active) toast('草稿已保存，请在待发布列表查看。', 'ok');
+    msg.className = result.warning ? 'msg err' : 'msg ok';
+    msg.textContent = message;
+    if (adminMobile.active) toast(message, result.warning ? 'warn' : 'ok');
     fillNextVersion();
   } catch (error) {
     msg.className = 'msg err'; msg.textContent = error.message || '上传失败';
   } finally {
     hide('upload-progress');
     controls.forEach(control => control.disabled = false);
-    btn.textContent = '上传并保存草稿';
+    updateUploadHint();
   }
 }
 function doEdit(fw) {
   showReleaseDialog('编辑固件', `
     <div class="field"><label for="edit-name">固件名称</label><input id="edit-name" type="text" maxlength="64" value="${escHtml(fw.name)}"></div>
-    <div class="field"><label for="edit-version">版本号</label><input id="edit-version" type="text" maxlength="32" value="${escHtml(fw.version)}"></div>
+    <div class="field"><label for="edit-version">版本号</label><input id="edit-version" ${releaseLocked(fw) ? 'readonly title="正式版本号已锁定"' : ''} type="text" maxlength="32" value="${escHtml(fw.version)}"></div>
     <div class="field"><label for="edit-notes">更新日志</label><textarea id="edit-notes" maxlength="2000" rows="6">${escHtml(fw.notes || '')}</textarea></div>`,
   '保存修改', async () => {
     const body = {};
@@ -791,7 +814,7 @@ function doEdit(fw) {
   });
 }
 async function doDelete(fw) {
-  if (!confirm(`确认删除 v${fw.version}（${fw.name}）？\n磁盘上的固件文件与封面图会一并删除，不可恢复。`)) return;
+  if (!confirm(`确认删除 v${fw.version} · ${releaseSha(fw)}（${fw.name}）？\n磁盘上的固件文件与封面图会一并删除，不可恢复。`)) return;
   const res = await fetch(`/api/admin/firmwares/${fw.id}`, { method: 'DELETE', headers: H });
   if (res.ok) await loadList();
   else alert((await res.json()).error || '删除失败');
@@ -1472,8 +1495,8 @@ async function deleteAd(a) {
 }
 
 </script>
-<script src="/assets/admin-release.js?v=4"></script>
-<script src="/assets/admin-ota.js?v=3"></script>
+<script src="/assets/admin-release.js?v=5"></script>
+<script src="/assets/admin-ota.js?v=4"></script>
 <script src="/assets/admin-diagnostics.js?v=2"></script>
 <script src="/assets/admin-mobile.js?v=1"></script>
 <script>checkSession();</script>

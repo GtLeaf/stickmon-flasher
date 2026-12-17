@@ -103,6 +103,74 @@ async function setChannelPointer(ctx, row, channel, decode) {
     .run(TARGET, row.flavor, channel, row.id, Date.now());
 }
 
+function inTransaction(db, write) {
+  db.exec('BEGIN');
+  try {
+    write();
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+// 上传替换与手动切换共用一个写锁和回滚流程。新包不继承旧包的邀请或 OTA 签名。
+async function changeFirmwareState(ctx, fw, releaseStatus, otaReleaseId) {
+  const { db, storage } = ctx;
+  const decode = envelope => decodeRelease(envelope, ctx.otaPublicKey || PUBLIC_KEY);
+  if (ctx.releaseWriting) throw Object.assign(new Error('固件发布正在保存，请稍后重试'), { status: 409 });
+  const activate = ['beta', 'published'].includes(releaseStatus);
+  if (activate && store.versionLocked(db, fw.gameId, fw.deviceId, fw.version, fw.id)) {
+    throw Object.assign(new Error('此版本号已经正式发布，请使用新版本号'), { status: 409 });
+  }
+  const affected = [fw, ...(activate ? store.otherBetas(db, fw) : [])];
+  const resumeBackups = storage?.pauseScheduledBackups?.();
+  ctx.releaseWriting = true;
+  try {
+    const previousChannels = db.prepare('SELECT * FROM ota_channels').all();
+    const previousHigh = db.prepare("SELECT key,value FROM settings WHERE key LIKE 'ota_high_%'").all();
+    const previousLinks = affected.flatMap(record => store.listFirmwareTestLinks(db, record.id));
+    inTransaction(db, () => {
+      for (const record of affected) {
+        const status = record.id === fw.id ? releaseStatus : 'withdrawn';
+        store.updateFirmwareStatus(db, record.id, status);
+        if (['draft', 'withdrawn'].includes(status)) db.prepare(`UPDATE firmware_test_links
+          SET revoked_at=? WHERE firmware_id=? AND revoked_at IS NULL`).run(Date.now(), record.id);
+        const removed = status === 'published' ? [] : status === 'beta' ? ['stable'] : ['stable', 'beta'];
+        for (const channel of removed) db.prepare(`DELETE FROM ota_channels
+          WHERE channel=? AND release_id IN (SELECT id FROM ota_releases WHERE firmware_id=?)`).run(channel, record.id);
+      }
+    });
+    try {
+      if (otaReleaseId) {
+        const row = db.prepare('SELECT * FROM ota_releases WHERE id=? AND firmware_id=?').get(otaReleaseId, fw.id);
+        if (!row) throw new Error('OTA 签名发布与此固件不匹配');
+        await setChannelPointer(ctx, row, releaseStatus === 'published' ? 'stable' : 'beta', decode);
+      }
+      if (storage) await storage.backupNow(ctx.dbPath);
+    } catch (err) {
+      inTransaction(db, () => {
+        for (const record of affected) {
+          db.prepare('UPDATE firmwares SET release_status=?,updated_at=? WHERE id=?').run(record.releaseStatus, record.updatedAt, record.id);
+          // 发布触发器会改时间，所以必须单独还原。
+          db.prepare('UPDATE firmwares SET published_at=? WHERE id=?').run(record.publishedAt, record.id);
+        }
+        const restoreLink = db.prepare('UPDATE firmware_test_links SET revoked_at=? WHERE id=? AND firmware_id=?');
+        for (const row of previousLinks) restoreLink.run(row.revokedAt, row.id, row.firmwareId);
+        db.prepare('DELETE FROM ota_channels').run();
+        const restoreChannel = db.prepare('INSERT INTO ota_channels VALUES (?,?,?,?,?)');
+        for (const row of previousChannels) restoreChannel.run(row.target, row.flavor, row.channel, row.release_id, row.updated_at);
+        db.prepare("DELETE FROM settings WHERE key LIKE 'ota_high_%'").run();
+        for (const row of previousHigh) store.setSetting(db, row.key, row.value);
+      });
+      throw err;
+    }
+  } finally {
+    ctx.releaseWriting = false;
+    resumeBackups?.();
+  }
+}
+
 function registerOtaRoutes(app, ctx, guards) {
   const { db, storage } = ctx;
   const decode = envelope => decodeRelease(envelope, ctx.otaPublicKey || PUBLIC_KEY);
@@ -190,45 +258,24 @@ function registerOtaRoutes(app, ctx, guards) {
   });
 
   /** 同一份文件由草稿转内测/正式；可在同一次保存中设置相应 OTA 通道。 */
-  app.put('/api/admin/firmwares/:id/state', requireAdmin, (req, res) => mutate(req, res, async () => {
+  app.put('/api/admin/firmwares/:id/state', requireAdmin, async (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
     if (!fw) return res.status(404).json({ error: '固件不存在' });
-    const { releaseStatus, otaReleaseId } = req.body || {};
+    const { releaseStatus, otaReleaseId, replaceBetaId } = req.body || {};
     if (!RELEASE_STATUSES.has(releaseStatus)) return res.status(400).json({ error: '发布状态无效' });
     if (otaReleaseId && !['beta', 'published'].includes(releaseStatus)) {
       return res.status(400).json({ error: '只有内测或正式版本可以推送 OTA' });
     }
-    const previousChannels = db.prepare('SELECT * FROM ota_channels').all();
-    const previousHigh = db.prepare("SELECT key,value FROM settings WHERE key LIKE 'ota_high_%'").all();
-    const previousLinks = store.listFirmwareTestLinks(db, fw.id);
+    if (replaceBetaId !== undefined && replaceBetaId !== (store.otherBetas(db, fw)[0]?.id || '')) {
+      return res.status(409).json({ error: '当前内测已变更，请刷新后重新确认' });
+    }
     try {
-      store.updateFirmwareStatus(db, fw.id, releaseStatus);
-      if (['draft', 'withdrawn'].includes(releaseStatus)) db.prepare(`UPDATE firmware_test_links
-        SET revoked_at=? WHERE firmware_id=? AND revoked_at IS NULL`).run(Date.now(), fw.id);
-      // 撤回/转回草稿即停止分发；正式转内测也必须移除 stable 指针。
-      const removedChannels = releaseStatus === 'published' ? [] : releaseStatus === 'beta' ? ['stable'] : ['stable', 'beta'];
-      for (const channel of removedChannels) db.prepare(`DELETE FROM ota_channels
-        WHERE channel=? AND release_id IN (SELECT id FROM ota_releases WHERE firmware_id=?)`).run(channel, fw.id);
-      if (otaReleaseId) {
-        const row = db.prepare('SELECT * FROM ota_releases WHERE id=? AND firmware_id=?').get(otaReleaseId, fw.id);
-        if (!row) throw new Error('OTA 签名发布与此固件不匹配');
-        await setChannelPointer(ctx, row, releaseStatus === 'published' ? 'stable' : 'beta', decode);
-      }
-      await backup();
+      await changeFirmwareState(ctx, fw, releaseStatus, otaReleaseId);
       res.json({ ok: true, releaseStatus });
     } catch (err) {
-      db.prepare('UPDATE firmwares SET release_status=?,updated_at=? WHERE id=?').run(fw.releaseStatus, fw.updatedAt, fw.id);
-      db.prepare('UPDATE firmwares SET published_at=? WHERE id=?').run(fw.publishedAt, fw.id);
-      const restoreLink = db.prepare('UPDATE firmware_test_links SET revoked_at=? WHERE id=? AND firmware_id=?');
-      for (const row of previousLinks) restoreLink.run(row.revokedAt, row.id, fw.id);
-      db.prepare('DELETE FROM ota_channels').run();
-      const restoreChannel = db.prepare('INSERT INTO ota_channels VALUES (?,?,?,?,?)');
-      for (const row of previousChannels) restoreChannel.run(row.target, row.flavor, row.channel, row.release_id, row.updated_at);
-      db.prepare("DELETE FROM settings WHERE key LIKE 'ota_high_%'").run();
-      for (const row of previousHigh) store.setSetting(db, row.key, row.value);
-      res.status(400).json({ error: '发布未更改：' + err.message });
+      res.status(err.status === 409 ? 409 : 400).json({ error: '发布未更改：' + err.message });
     }
-  }));
+  });
 
   app.post('/api/admin/ota/releases', requireAdmin, (req, res) => mutate(req, res, async () => {
     let id;
@@ -270,4 +317,4 @@ function registerOtaRoutes(app, ctx, guards) {
     } catch (err) { res.status(400).json({ error: err.message }); }
   }));
 }
-module.exports = { initOtaSchema, registerOtaRoutes, decodeRelease, validateFirmware };
+module.exports = { changeFirmwareState, initOtaSchema, registerOtaRoutes, decodeRelease, validateFirmware };

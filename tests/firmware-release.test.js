@@ -302,3 +302,165 @@ test('作品与设备封面只选可见正式版，缺图时回退，停用组�
   assert.equal(noImage.combos[0].fallbackCover, null);
   assert.equal(noImage.coverUrl, game.coverUrl);
 });
+
+function uploadBuild(api, bytes, fields = {}) {
+  const body = new FormData();
+  for (const [key,value] of Object.entries({gameId:'g', deviceId:'d', version:'0.1.7', name:'build', ...fields})) {
+    body.set(key, value);
+  }
+  body.set('firmware', new Blob([bytes]), 'app.bin');
+  return api('/api/admin/firmwares', {admin:true, method:'POST', raw:true, body});
+}
+
+test('构建指纹忽略打包顺序和路径，区分镜像、地址、双槽及存档预检', () => {
+  const {artifactSha256} = require('../src/firmware-artifact');
+  const files = ['firmware','partitions','littlefs','preflight'].map((key,i) => ({
+    key, file:key+'.bin', offset:i===3 ? null : 4096*i, size:100, sha256:String(i).repeat(64)
+  }));
+  files[1].usbManifest = {schema:2, saveVersion:42, saveSchema:1,
+    files:files.slice(0,3).map(f=>({name:f.file,sha256:f.sha256,size:f.size,
+      targets:f.key==='firmware'?['ota_0','ota_1']:[f.key]})),
+    preflight:{name:files[3].file,sha256:files[3].sha256,size:100}};
+  const digest = artifactSha256(files);
+  assert.match(digest,/^[a-f0-9]{64}$/);
+  const renamed = structuredClone(files);
+  renamed[0].file = renamed[1].usbManifest.files[0].name = 'renamed.bin';
+  renamed[0].storageKey = 'other';
+  renamed[1].usbManifest.files.reverse();
+  assert.equal(artifactSha256(renamed.reverse()),digest);
+  for (const change of [
+    f=>f[0].offset++, f=>f[1].usbManifest.files[0].targets.pop(), f=>f[1].usbManifest.saveVersion++,
+    f=>f[3].sha256=f[1].usbManifest.preflight.sha256='f'.repeat(64),
+    f=>f[2].sha256=f[1].usbManifest.files[2].sha256='e'.repeat(64),
+  ]) {
+    const copy=structuredClone(files); change(copy);
+    assert.ok(artifactSha256(copy)); assert.notEqual(artifactSha256(copy),digest);
+  }
+  delete files[0].sha256;
+  assert.equal(artifactSha256(files),null);
+});
+
+test('构建指纹补齐旧库，历史重复记录保留，跨设备不合并', async t => {
+  const {db,dbPath,api,seed}=await fixture(t);
+  seed('a','withdrawn'); seed('b','beta');
+  db.exec('DROP INDEX idx_firmware_artifact; ALTER TABLE firmwares DROP COLUMN artifact_sha256');
+  const upgraded=store.initDb(dbPath);
+  upgraded.close();
+  const rows=store.listFirmwares(db);
+  assert.equal(rows.length,2);
+  assert.ok(rows[0].artifactSha256);
+  assert.equal(rows[0].artifactSha256, rows[1].artifactSha256);
+  assert.equal(store.findArtifact(db,'g','d',rows[0].artifactSha256).id,'b');
+  store.insertDevice(db,{id:'other',slug:'other',name:'Other',offsets:{firmware:0x10000}});
+  store.upsertCombo(db,{gameId:'g',deviceId:'other'});
+  const copy=await (await uploadBuild(api, Buffer.from([1,2,3,4]),{deviceId:'other'})).json();
+  assert.equal(copy.artifactSha256,rows[0].artifactSha256);
+  assert.equal(copy.reused,false);
+});
+
+test('构建指纹相同沿用内测，不同才撤回旧包和邀请，公开后锁定版本号', async t => {
+  const {db,api}=await fixture(t);
+  const admin='/api/admin/firmwares/';
+  const put=(path,body)=>api(admin+path,{admin:true,method:'PUT',body});
+  const state=(id,releaseStatus)=>put(id+'/state',{releaseStatus});
+  const first=await (await uploadBuild(api,'old')).json();
+  assert.equal(first.releaseStatus,'draft');
+  assert.equal((await state(first.id,'beta')).status,200);
+  const link=await (await api(admin+first.id+'/test-links',{admin:true,method:'POST'})).json();
+  const preview='/api/firmwares/'+first.id+'/preview?token='+link.token;
+  assert.equal((await (await api(preview)).json()).firmware.artifactSha256,first.artifactSha256.slice(0,8));
+  const same=await (await uploadBuild(api,'old',{version:'0.1.8',notes:'ignored'})).json();
+  assert.equal(same.id,first.id); assert.equal(same.reused,true);
+  assert.equal(store.getFirmware(db,first.id).notes,'');
+  assert.equal((await api(preview)).status,200);
+  assert.equal((await uploadBuild(api,'stale',{replaceBetaId:''})).status,409);
+  assert.equal((await api(preview)).status,200);
+  const next=await (await uploadBuild(api,'next',{replaceBetaId:first.id})).json();
+  assert.equal(next.releaseStatus,'beta');
+  assert.notEqual(next.artifactSha256,first.artifactSha256);
+  assert.equal(store.getFirmware(db,first.id).releaseStatus,'withdrawn');
+  assert.ok(store.listFirmwareTestLinks(db,first.id)[0].revokedAt);
+  assert.equal((await api(preview)).status,404);
+  assert.equal((await (await uploadBuild(api,'old')).json()).releaseStatus,'withdrawn');
+  assert.equal(store.listFirmwares(db).length,2);
+  assert.equal((await state(next.id,'published')).status,200);
+  assert.equal((await (await api('/api/firmwares')).json()).firmwares[0].artifactSha256,undefined);
+  assert.equal((await put(next.id,{notes:'edited'})).status,200);
+  assert.equal((await put(next.id,{version:'0.1.8'})).status,409);
+  assert.equal((await state(next.id,'withdrawn')).status,200);
+  assert.equal((await uploadBuild(api,'new')).status,409);
+  assert.equal((await state(first.id,'beta')).status,409);
+  assert.equal((await api(admin+next.id,{admin:true,method:'DELETE'})).status,409);
+  await uploadBuild(api,'future',{version:'9.9.9'});
+  assert.equal(store.suggestNextVersion(db,'g','d'),'0.1.8');
+});
+
+test('构建指纹切换备份失败时原内测、邀请和 OTA 均保留，新包仅为草稿', async t => {
+  let fail=true;
+  const {db,api,seed}=await fixture(t,{scheduleBackup(){},uploadFirmwareBin:async id=>id,
+    backupNow:async()=>{ if (fail) throw Error('offline'); }});
+  seed('original','beta');
+  db.exec(`INSERT INTO ota_releases VALUES ('rel','original','target','lite',1,'{}',0);
+    INSERT INTO ota_channels VALUES ('target','lite','beta','rel',0)`);
+  store.insertFirmwareTestLink(db,{id:'link',firmwareId:'original',tokenHash:'token',createdAt:1,expiresAt:Date.now()+60000});
+  const result=await (await uploadBuild(api,'new',{version:'1'})).json();
+  assert.match(result.warning,/原内测/);
+  assert.equal(store.getFirmware(db,result.id).releaseStatus,'draft');
+  assert.equal(store.getFirmware(db,'original').releaseStatus,'beta');
+  assert.equal(store.listFirmwareTestLinks(db,'original')[0].revokedAt,null);
+  assert.equal(db.prepare('SELECT release_id FROM ota_channels').get().release_id,'rel');
+  fail=false;
+  const retry=await api('/api/admin/firmwares/'+result.id+'/state',{admin:true,method:'PUT',body:{releaseStatus:'beta'}});
+  assert.equal(retry.status,200);
+  assert.equal(store.getFirmware(db,'original').releaseStatus,'withdrawn');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM ota_channels').get().n,0);
+  assert.ok(store.listFirmwareTestLinks(db,'original')[0].revokedAt);
+});
+
+test('构建指纹并发上传只保留先完成的内测，迟到的同包复用、不同包拒绝并清理', async t => {
+  let arrivals=0;
+  const waiting=Promise.withResolvers(), resume=Promise.withResolvers(), removed=[];
+  const {api,seed,db}=await fixture(t,{
+    scheduleBackup(){}, backupNow:async()=>{},
+    async uploadFirmwareBin(id) {
+      if (++arrivals <= 2) {
+        if (arrivals === 2) waiting.resolve();
+        await resume.promise;
+      }
+      return id;
+    },
+    async deleteFirmwareFiles(keys) { removed.push(...keys); },
+  });
+  seed('original','beta');
+  const upload=bytes=>uploadBuild(api,bytes,{version:'1',replaceBetaId:'original'});
+  const duplicate=upload('next'), stale=upload('stale');
+  await waiting.promise;
+  const next=await (await upload('next')).json();
+  resume.resolve();
+  const reused=await (await duplicate).json();
+  assert.equal(reused.id,next.id);
+  assert.equal(reused.reused,true);
+  assert.equal((await stale).status,409);
+  assert.equal(removed.length,2);
+  assert.ok(!removed.includes(next.id));
+  assert.equal(store.listFirmwares(db).length,2);
+  assert.equal(store.getFirmware(db,next.id).releaseStatus,'beta');
+  const status=await api('/api/admin/firmwares/original/state',{admin:true,method:'PUT',body:{releaseStatus:'beta',replaceBetaId:''}});
+  assert.equal(status.status,409);
+});
+
+test('构建指纹内测可持续使用下一个版本号，正式版回退后跳过用过的版本', async t => {
+  const {db,api}=await fixture(t);
+  const activate=async (version,releaseStatus)=>{
+    const {id}=await (await uploadBuild(api,version,{version})).json();
+    const res=await api('/api/admin/firmwares/'+id+'/state',{admin:true,method:'PUT',body:{releaseStatus}});
+    assert.equal(res.status,200);
+    return id;
+  };
+  await activate('0.1.6','published');
+  const beta=await activate('0.1.7','beta');
+  assert.equal(store.suggestNextVersion(db,'g','d'),'0.1.7');
+  store.updateFirmwareStatus(db,beta,'published');
+  await activate('0.1.5','published');
+  assert.equal(store.suggestNextVersion(db,'g','d'),'0.1.8');
+});

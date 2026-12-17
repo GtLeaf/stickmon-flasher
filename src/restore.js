@@ -121,6 +121,7 @@ async function restoreContentFromBackup(db, opts) {
           insert.run(...columns.map(c => row[c]));
         }
       }
+      require('./firmware-artifact').backfillArtifacts(db);
       for (const row of rows.ota_settings) setSetting(db, row.key, row.value);
       if (rows.games.length) setSetting(db, 'schema_version', '2');
 

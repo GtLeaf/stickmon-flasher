@@ -22,7 +22,7 @@ async function loadOta(selectedId) {
     }
     for (const fw of firmwares) {
       const option = document.createElement('option'); option.value = fw.id;
-      option.textContent = `${fw.name} ${fw.version} · ${{ draft: '草稿', beta: '内测中', published: '已上线' }[fw.releaseStatus] || '已上线'}`;
+      option.textContent = `${fw.name} ${fw.version} · ${releaseSha(fw)} · ${{ draft: '草稿', beta: '内测中', published: '已上线' }[fw.releaseStatus] || '已上线'}`;
       select.appendChild(option);
     }
     if ([...select.options].some(o => o.value === previous)) select.value = previous;
@@ -46,13 +46,13 @@ async function loadOta(selectedId) {
     for (const r of ota.releases) {
       const item = document.createElement('div'); item.className = 'entity-item';
       const label = document.createElement('div'); label.className = 'meta';
+      const fw = (list.firmwares || []).find(f => f.id === r.firmwareId);
       const active = ota.channels.filter(c => c.release_id === r.id).map(c => c.channel);
-      label.textContent = `${r.flavor} ${r.version} · build ${r.build} · ${active.join(' / ') || '未推送'}`;
+      label.textContent = `${r.flavor} ${r.version} · ${releaseSha(fw)} · build ${r.build} · ${active.join(' / ') || '未推送'}`;
       item.appendChild(label);
       for (const channel of ['stable', 'beta']) {
         const button = document.createElement('button'); button.className = 'btn secondary small';
         button.textContent = channel === 'stable' ? '推送正式 OTA' : '推送内测 OTA';
-        const fw = (list.firmwares || []).find(f => f.id === r.firmwareId);
         button.disabled = channel === 'stable' ? fw?.releaseStatus !== 'published' : !['published', 'beta'].includes(fw?.releaseStatus);
         if (button.disabled) button.title = channel === 'stable' ? '请先在固件页发布正式版' : '请先在固件页进入内测';
         button.onclick = () => setOtaChannel(r.flavor, channel, r.id);

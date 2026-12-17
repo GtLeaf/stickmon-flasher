@@ -466,10 +466,12 @@ for (const remote of [false,true]) {
     store.insertDevice(db,{id:'other',slug:'other',name:'Other',flashMb:16,offsets:V2_OFFSETS});
     store.upsertCombo(db,{gameId:'g',deviceId:'other'});
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
+    // 每次使用不同构建，避免相同内容直接复用原记录而跳过封面拷贝。
+    let build = 0;
     async function save(coverFrom,deviceId='d',image=false) {
       const body=new FormData();
       for(const [key,value] of Object.entries({gameId:'g',deviceId,name:'V2',version:'1'})) body.set(key,value);
-      body.set('firmware',new Blob([APP]),'firmware.bin');
+      body.set('firmware',new Blob([APP,Uint8Array.of(++build)]),'firmware.bin');
       if (coverFrom) body.set('coverFrom',coverFrom);
       if (image) body.set('image',new Blob([png],{type:'image/png'}),'cover.png');
       return request('/api/admin/firmwares',{method:'POST',body});

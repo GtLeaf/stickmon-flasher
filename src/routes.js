@@ -7,6 +7,8 @@ const crypto = require('crypto');
 const installs = require('./installs');
 const multer = require('multer');
 const store = require('./db');
+const { artifactSha256 } = require('./firmware-artifact');
+const { changeFirmwareState } = require('./ota');
 const { usbDevice, checkDevice, unpackUsbPackage, usbManifest } = require('./usb-package');
 const online = require('./online');
 const analytics = require('./analytics');
@@ -194,7 +196,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       supportsCombo({ game, device }, process.env.OTA_DEVICE_SLUG);
   }
 
-  function presentFirmware(fw, { admin = false, query = '' } = {}) {
+  function presentFirmware(fw, { admin = false, preview = false, query = '' } = {}) {
     const result = {
       id: fw.id, name: fw.name, version: fw.version, notes: fw.notes,
       chip: fw.chip, downloads: fw.downloads, createdAt: fw.createdAt,
@@ -209,6 +211,8 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       result.usbManifestUrl = `/files/${fw.id}/manifest.json${query || (fw.releaseStatus === 'published' ? '' : '?private=1')}`;
       result.migration = fw.files.find(f=>f.key==='partitions')?.usbManifest?.saveMigration;
     } else if (offersPhotoRepair(fw)) result.photoStorageRepair = true;
+    if (admin) result.artifactSha256 = fw.artifactSha256;
+    else if (preview && fw.releaseStatus === 'beta') result.artifactSha256 = fw.artifactSha256?.slice(0, 8);
     if (admin) Object.assign(result, { files: fw.files, testResult: fw.testResult,
       testNotes: fw.testNotes, testLinks: store.listFirmwareTestLinks(db, fw.id) });
     return result;
@@ -325,7 +329,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     if (!game || !device) return res.status(404).json({ error: '固件所属游戏或设备不存在' });
     res.json({ game: presentGame(game), device: presentDevice(device),
       capabilities: { deviceBackup: Boolean(usbDevice(game, device)), usbDevice: usbDevice(game, device) },
-      firmware: presentFirmware(fw, { admin: isAdmin(db, req), query: localAccessQuery(req) }), testAccess: fw.releaseStatus !== 'published' });
+      firmware: presentFirmware(fw, { preview: true, admin: isAdmin(db, req), query: localAccessQuery(req) }), testAccess: fw.releaseStatus !== 'published' });
   });
 
   /** 固件封面图：有对象存储则 302 到预签名 URL，否则本地文件 */
@@ -426,7 +430,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       if (!stillReadable()) return;
       if (JSON.stringify(files) !== JSON.stringify(fw.files)) {
         // 全包通过自身布局校验后，才纠正历史模板造成的地址；保留文件、哈希及发布状态。
-        db.prepare('UPDATE firmwares SET files=? WHERE id=?').run(JSON.stringify(files), fw.id);
+        db.prepare('UPDATE firmwares SET files=?,artifact_sha256=? WHERE id=?').run(JSON.stringify(files), artifactSha256(files), fw.id);
       }
       store.bumpDownloads(db, fw.id, 1);
       maybeBackup(ctx);
@@ -1317,6 +1321,26 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
           return res.status(400).json({ error: `上传分区表或镜像无效：${error.message}` });
         }
       }
+      const incoming = bundled || BIN_KEYS.filter(key=>req.files[key]).map(key=>{
+        const f = req.files[key][0];
+        return {key,offset:effectiveOffsets[key],file:`${key}.bin`,size:f.size,sha256:sha256File(f.path)};
+      });
+      const digest = artifactSha256(incoming);
+      if (!digest) return res.status(400).json({ error: '无法计算构建 SHA，请检查文件和烧录地址' });
+      const betaId = () => store.otherBetas(db, { gameId, deviceId, version })[0]?.id || '';
+      const expectedBeta = req.body.replaceBetaId ?? betaId();
+      // 对象存储和封面读取期间可能有并发上传。落库前再查一次，避免重复写入或撤错内测。
+      function stopUpload() {
+        if (ctx.releaseWriting) return res.status(409).json({ error: '固件发布正在保存，请稍后重试上传' });
+        const existing = store.findArtifact(db, gameId, deviceId, digest);
+        if (existing) return res.json({ ok: true, reused: true, id: existing.id, version: existing.version,
+          releaseStatus: existing.releaseStatus, artifactSha256: digest });
+        if (store.versionLocked(db, gameId, deviceId, version)) {
+          return res.status(409).json({ error: '此版本号已经正式发布，请使用新版本号' });
+        }
+        if (expectedBeta !== betaId()) return res.status(409).json({ error: '当前内测已变更，请刷新后重新确认' });
+      }
+      if (stopUpload()) return;
       // 封面按版本独立存储，删除旧固件不应破坏新版本。客户端仅提供来源版本 ID。
       const image = req.files.image?.[0];
       const coverFrom = String(req.body.coverFrom || '');
@@ -1345,10 +1369,6 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
         }
       }
 
-      const incoming = bundled || BIN_KEYS.filter(key=>req.files[key]).map(key=>{
-        const f = req.files[key][0];
-        return {key,offset:effectiveOffsets[key],file:`${key}.bin`,size:f.size,sha256:sha256File(f.path)};
-      });
       for (const entry of incoming) {
         const source = bundled ? path.join(staging,entry.file) : req.files[entry.key][0].path;
         if (storage) {
@@ -1371,9 +1391,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       }
 
       // 上传对象存储有异步等待；发布可能在上传中开始，落库前必须再次检查。
-      if (ctx.releaseWriting) {
-        return res.status(409).json({ error: '固件发布正在保存，请稍后重试上传' });
-      }
+      if (stopUpload()) return;
       const now = Date.now();
       db.exec('BEGIN');
       try {
@@ -1393,8 +1411,18 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
         throw error;
       }
       saved = true;
-      maybeBackup(ctx);
-      res.json({ ok: true, id });
+      const result = { ok: true, id, version, artifactSha256: digest, releaseStatus, reused: false };
+      if (expectedBeta) {
+        try {
+          await changeFirmwareState(ctx, store.getFirmware(db, id), 'beta');
+          result.releaseStatus = 'beta';
+        } catch (error) {
+          console.warn('[upload] 替换内测失败', error.message);
+          result.warning = '内测切换失败，已保留原内测。新包暂存为草稿，请检查备份后手动开启内测。';
+        }
+      }
+      if (result.releaseStatus === 'draft') maybeBackup(ctx);
+      res.json(result);
     } catch (error) {
       next(error);
     } finally {
@@ -1412,7 +1440,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     }
   });
 
-  /** 修改元数据（名称/版本/说明）。bin 文件不可替换，需换文件请删旧传新 */
+  /** 修改元数据（名称/版本/说明）。文件不可替换，正式发布后版本号锁定 */
   app.put('/api/admin/firmwares/:id', requireAdmin, (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
     if (!fw) return res.status(404).json({ error: 'not found' });
@@ -1420,6 +1448,15 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
     const version = String(req.body.version ?? fw.version).trim().slice(0, 32);
     const notes = String(req.body.notes ?? fw.notes).trim().slice(0, 2000);
     if (!name || !version) return res.status(400).json({ error: '名称与版本号必填' });
+    if (version !== fw.version) {
+      if (fw.publishedAt != null || fw.releaseStatus === 'published' ||
+          store.versionLocked(db, fw.gameId, fw.deviceId, version)) {
+        return res.status(409).json({ error: '正式发布过的版本号不可修改或复用' });
+      }
+      if (fw.releaseStatus === 'beta' && store.otherBetas(db, { ...fw, version }).length) {
+        return res.status(409).json({ error: '该版本号已有内测，请先撤回原内测' });
+      }
+    }
     store.updateFirmwareMeta(db, fw.id, { name, version, notes });
     maybeBackup(ctx);
     res.json({ ok: true });
@@ -1429,6 +1466,9 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
   app.delete('/api/admin/firmwares/:id', requireAdmin, async (req, res) => {
     const fw = store.getFirmware(db, req.params.id);
     if (!fw) return res.status(404).json({ error: 'not found' });
+    if (fw.publishedAt != null || fw.releaseStatus === 'published') {
+      return res.status(409).json({ error: '正式发布过的构建需保留记录，可撤回，不能删除' });
+    }
     if (db.prepare('SELECT 1 FROM ota_releases WHERE firmware_id=?').get(fw.id)) {
       return res.status(409).json({ error: '此固件被 OTA 发布引用，保留文件供已开始的下载完成；可撤回更新通道' });
     }

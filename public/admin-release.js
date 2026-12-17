@@ -1,5 +1,5 @@
 'use strict';
-/** 固件工作区：上传为草稿，自测与邀请通过后再选择正式分发范围。 */
+/** 固件工作区：按版本号组织构建，公开分发需单独确认。 */
 let releaseFirmwares = [];
 let releaseOta = { releases: [], channels: [] };
 let releaseFilter = 'pending';
@@ -88,7 +88,7 @@ function renderReleaseList() {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'release-version';
       button.setAttribute('aria-pressed', String(fw.id === releaseSelectedId));
       button.innerHTML = `<span class="release-version-top"><span class="release-version-number">${escHtml(fw.version)}</span>${releaseBadge(fw)}</span>
-        <span class="release-version-name">${escHtml(fw.name)}</span><span class="hint">${escHtml(fmtSize(fw.totalSize))} · ${escHtml(fmtDate(fw.createdAt))} · 自测${escHtml(releaseTestLabels[fw.testResult || 'none'])}</span>`;
+        <span class="release-version-name">${escHtml(fw.name)} · <code>${escHtml(releaseSha(fw))}</code></span><span class="hint">${escHtml(fmtSize(fw.totalSize))} · ${escHtml(fmtDate(fw.createdAt))} · 自测${escHtml(releaseTestLabels[fw.testResult || 'none'])}</span>`;
       button.onclick = () => { releaseSelectedId = fw.id; adminMobile.detail(); renderReleaseList(); };
       box.appendChild(button);
     }
@@ -103,6 +103,44 @@ function releaseAddButton(parent, text, run, style = 'secondary small') {
     finally { button.disabled = false; }
   };
   parent.appendChild(button); return button;
+}
+function releaseSha(fw) { return fw?.artifactSha256 ? 'SHA ' + fw.artifactSha256.slice(0, 8) : '暂无 SHA'; }
+function releaseLocked(fw) { return fw.publishedAt != null || fw.releaseStatus === 'published'; }
+function releaseBuilds(fw) {
+  return releaseFirmwares.filter(f => f.gameId === fw.gameId && f.deviceId === fw.deviceId && f.version === fw.version);
+}
+function renderReleaseBuilds(box, fw) {
+  const line = document.createElement('div');
+  line.className = 'release-build';
+  const label = document.createElement('code');
+  label.textContent = releaseSha(fw);
+  line.append(label);
+  if (fw.artifactSha256) {
+    const copy = releaseAddButton(line, '复制完整 SHA', async () => {
+      try {
+        await navigator.clipboard.writeText(fw.artifactSha256);
+        copy.textContent = '已复制';
+      } catch { window.prompt('请复制 SHA-256', fw.artifactSha256); }
+    }, 'release-text-btn');
+  }
+  box.append(line);
+  const builds = releaseBuilds(fw);
+  if (builds.length < 2) return;
+  const history = document.createElement('details');
+  history.className = 'release-build-history';
+  const title = document.createElement('summary');
+  title.textContent = '同版本构建记录（' + builds.length + '）';
+  history.append(title);
+  for (const build of builds) {
+    const button = releaseAddButton(history, [releaseSha(build), releaseStatusLabels[build.releaseStatus], fmtDate(build.createdAt)].join(' · '), () => {
+      releaseSelectedId = build.id;
+      releaseFilter = ['draft', 'beta'].includes(build.releaseStatus) ? 'pending' : build.releaseStatus;
+      renderReleaseList();
+      document.querySelector('.release-build-history').open = true;
+    });
+    button.disabled = build.id === fw.id;
+  }
+  box.append(history);
 }
 function renderReleaseDetail() {
   const box = document.getElementById('firmware-detail'); const fw = releaseSelected(); box.replaceChildren();
@@ -126,6 +164,7 @@ function renderReleaseDetail() {
   const notes = fw.notes ? `<p class="release-notes">${escHtml(fw.notes)}</p>` : '';
   box.innerHTML = `<div class="release-detail-top"><h3>版本 ${escHtml(fw.version)}</h3>${releaseBadge(fw)}</div>
     <p class="hint">${escHtml(subtitle)}</p>`;
+  renderReleaseBuilds(box, fw);
   if (mobile) {
     box.insertAdjacentHTML('beforeend', `
       ${fw.image ? `<img class="release-cover" loading="lazy" src="${escHtml(fw.image)}" alt="固件封面">` : ''}
@@ -154,7 +193,7 @@ function renderReleaseDetail() {
     if (fw.releaseStatus === 'draft') {
       releaseAddButton(actions, '编辑信息', () => doEdit(fw));
       releaseAddButton(actions, '开启内测', async () => {
-        await releaseRequest(`/api/admin/firmwares/${fw.id}/state`, 'PUT', {releaseStatus:'beta'});
+        if (!await activateRelease(fw, { releaseStatus: 'beta' })) return;
         await loadList(fw.id);
         releaseMessage('已开启内测，可邀请伙伴测试。');
       }, 'small');
@@ -169,7 +208,7 @@ function renderReleaseDetail() {
     }
   } else {
     releaseAddButton(actions, fw.releaseStatus === 'withdrawn' ? '查看版本' : '进入自测', () => openReleasePreview(fw), fw.testResult === 'pass' ? 'secondary small' : 'small');
-    if (fw.releaseStatus !== 'published') releaseAddButton(actions, '发布正式版', () => showReleasePublish(fw), fw.testResult === 'pass' ? 'small' : 'secondary small');
+    if (!['published', 'withdrawn'].includes(fw.releaseStatus)) releaseAddButton(actions, '发布正式版', () => showReleasePublish(fw), fw.testResult === 'pass' ? 'small' : 'secondary small');
   }
   if (fw.releaseStatus === 'published') {
     const link = document.createElement('a'); link.className = 'btn small'; link.textContent = '查看公开页';
@@ -182,6 +221,11 @@ function renderReleaseDetail() {
   box.appendChild(actions);
   if (mobile) return;
   const links = document.createElement('div'); links.className = 'release-links';
+  if (fw.releaseStatus === 'draft' && releaseBuilds(fw).some(f => f.releaseStatus === 'beta')) {
+    releaseAddButton(links, '替换内测', async () => {
+      if (await activateRelease(fw, {releaseStatus:'beta'})) await loadList(fw.id);
+    });
+  }
   if (['draft', 'beta'].includes(fw.releaseStatus)) releaseAddButton(links, '邀请内测', () => showReleaseInvites(fw), 'secondary small');
   releaseAddButton(links, '编辑信息', () => doEdit(fw), 'secondary small');
   if (fw.releaseStatus !== 'withdrawn') releaseAddButton(links, '撤回版本', () => showReleaseWithdraw(fw), 'secondary small');
@@ -189,7 +233,7 @@ function renderReleaseDetail() {
   box.appendChild(links);
   const ota = document.createElement('div'); ota.className = 'release-section release-links';
   releaseOtaActions(ota, fw, releases);
-  releaseAddButton(ota, '删除文件', () => doDelete(fw), 'danger small');
+  if (!releaseLocked(fw)) releaseAddButton(ota, '删除文件', () => doDelete(fw), 'danger small');
   box.appendChild(ota);
 }
 async function restoreRelease(fw) {
@@ -216,10 +260,19 @@ function showReleaseMenu(fw) {
     devicesCache.some(d => d.id === fw.deviceId && d.slug === releaseOta.deviceSlug);
   if (releases.length || otaTarget) releaseOtaActions(menu, fw, releases);
   if (fw.releaseStatus !== 'withdrawn') releaseAddButton(menu, '撤回版本', () => showReleaseWithdraw(fw), 'danger small');
-  releaseAddButton(menu, '删除文件', async () => { closeReleaseDialog(); await doDelete(fw); }, 'danger small');
+  if (!releaseLocked(fw)) releaseAddButton(menu, '删除文件', async () => { closeReleaseDialog(); await doDelete(fw); }, 'danger small');
+}
+// 老草稿可能与当前内测同号。手动切换时明确展示影响，并校验管理员看到的内测 ID。
+async function activateRelease(fw, body) {
+  const beta = releaseBuilds(fw).find(f => f.releaseStatus === 'beta' && f.id !== fw.id);
+  if (beta && !confirm('将撤回当前内测 ' + releaseSha(beta) + '，旧邀请和 OTA 推送将失效。继续使用 ' + releaseSha(fw) + ' 吗？')) return false;
+  await releaseRequest(`/api/admin/firmwares/${fw.id}/state`, 'PUT', { ...body, replaceBetaId: beta?.id || '' });
+  return true;
 }
 async function openReleasePreview(fw) {
-  if (fw.releaseStatus === 'draft') await releaseRequest(`/api/admin/firmwares/${fw.id}/state`, 'PUT', { releaseStatus: 'beta' });
+  if (fw.releaseStatus === 'draft' && !releaseBuilds(fw).some(f => f.releaseStatus === 'beta' || releaseLocked(f))) {
+    await activateRelease(fw, { releaseStatus: 'beta' });
+  }
   location.href = '/?' + new URLSearchParams({ preview: fw.id });
 }
 const releaseDialog = document.getElementById('release-dialog');
@@ -251,7 +304,7 @@ function showReleaseDialog(title, body, confirmText, run, danger = false) {
 }
 function showReleasePublish(fw) {
   const releases = (releaseOta.releases || []).filter(r => r.firmwareId === fw.id);
-  showReleaseDialog('发布正式版', `<div class="release-summary">${escHtml(fw.name)} ${escHtml(fw.version)}<p class="hint">${escHtml(releaseDeviceName(fw.deviceId))}</p></div>
+  showReleaseDialog('发布正式版', `<div class="release-summary">${escHtml(fw.name)} ${escHtml(fw.version)} · ${escHtml(releaseSha(fw))}<p class="hint">${escHtml(releaseDeviceName(fw.deviceId))}</p></div>
     <div class="release-key-value"><span>自测结果</span><span>${releaseTestLabels[fw.testResult || 'none']}</span></div>
     <label class="release-check"><input type="checkbox" checked disabled><span>公开网页刷机<small class="hint">所有访客可在主页看到并刷入。</small></span></label>
     <label class="release-check"><input id="release-sync-ota" type="checkbox" ${releases.length ? '' : 'disabled'}><span>同步推送正式 OTA<small class="hint">${releases.length ? '替换所选正式通道，普通设备检查更新时可收到。' : '尚未导入匹配的 OTA 签名。'}</small></span></label>
@@ -259,18 +312,18 @@ function showReleasePublish(fw) {
   '确认发布', async () => {
     const body = { releaseStatus: 'published' };
     if (document.getElementById('release-sync-ota').checked) body.otaReleaseId = document.getElementById('release-ota-select').value;
-    await releaseRequest(`/api/admin/firmwares/${fw.id}/state`, 'PUT', body);
+    if (!await activateRelease(fw, body)) return;
     await loadList(fw.id); loadOta(); releaseMessage('已正式发布。');
   });
 }
 function showReleaseWithdraw(fw) {
-  showReleaseDialog('撤回版本', `<div class="release-summary">${escHtml(fw.name)} ${escHtml(fw.version)}</div><p>停止提供此版本的新刷机入口，撤回指向它的 OTA 更新及内测链接。</p><p class="hint">已经安装的设备保持当前版本。</p>`, '确认撤回', async () => {
+  showReleaseDialog('撤回版本', `<div class="release-summary">${escHtml(fw.name)} ${escHtml(fw.version)} · ${escHtml(releaseSha(fw))}</div><p>停止提供此版本的新刷机入口，撤回指向它的 OTA 更新及内测链接。</p><p class="hint">已经安装的设备保持当前版本。</p>`, '确认撤回', async () => {
     await releaseRequest(`/api/admin/firmwares/${fw.id}/state`, 'PUT', { releaseStatus: 'withdrawn' });
     await loadList(fw.id); loadOta(); releaseMessage('已撤回版本。');
   }, true);
 }
 function showReleaseBeta(fw, releases) {
-  showReleaseDialog('推送内测 OTA', `<div class="release-summary">${escHtml(fw.name)} ${escHtml(fw.version)}</div>
+  showReleaseDialog('推送内测 OTA', `<div class="release-summary">${escHtml(fw.name)} ${escHtml(fw.version)} · ${escHtml(releaseSha(fw))}</div>
     <p>仅更新内测通道，正式 OTA 保持原版本。</p><p class="hint">设备内测 OTA 暂未开放，请先通过网页连接 USB 自测。</p>
     <div class="field"><label for="release-beta-select">OTA 版本</label><select id="release-beta-select">${releases.map(r => `<option value="${escHtml(r.id)}">${escHtml(r.flavor)} · build ${r.build}</option>`).join('')}</select></div>`, '确认推送', async () => {
     const body = { releaseStatus: fw.releaseStatus === 'published' ? 'published' : 'beta' };
@@ -279,14 +332,14 @@ function showReleaseBeta(fw, releases) {
     if (fw.releaseStatus === 'published') {
       const r = releases.find(x => x.id === releaseId);
       await releaseRequest(`/api/admin/ota/channels/${r.flavor}/beta`, 'PUT', { releaseId });
-    } else { body.otaReleaseId = releaseId; await releaseRequest(`/api/admin/firmwares/${fw.id}/state`, 'PUT', body); }
+    } else if (!await activateRelease(fw, { ...body, otaReleaseId: releaseId })) return;
     await loadList(fw.id); loadOta(); releaseMessage('内测 OTA 已推送，正式通道保持原版本。');
   });
 }
 async function showReleaseInvites(fw) {
   const endpoint = `/api/admin/firmwares/${fw.id}/test-links`;
   const {testLinks = []} = await releaseRequest(endpoint);
-  const content = `<div class="release-summary">${escHtml(fw.name)} · ${escHtml(fw.version)}</div>
+  const content = `<div class="release-summary">${escHtml(fw.name)} · ${escHtml(fw.version)} · ${escHtml(releaseSha(fw))}</div>
     <fieldset class="invite-expiry"><legend>链接有效期</legend>
       ${[1,3,7].map(days => `<label><input type="radio" name="expiry" value="${days}" ${days === 7 ? 'checked' : ''}><span>${days} 天</span></label>`).join('')}
     </fieldset>
@@ -340,9 +393,9 @@ async function showReleaseInvites(fw) {
     try {
       const expiresInDays = Number(releaseDialog.querySelector('input[name="expiry"]:checked').value);
       if (fw.releaseStatus === 'draft') {
-        await releaseRequest(`/api/admin/firmwares/${fw.id}/state`, 'PUT', {releaseStatus:'beta'});
+        if (!await activateRelease(fw, { releaseStatus: 'beta' })) return;
         fw.releaseStatus = 'beta';
-        renderReleaseList();
+        await loadList(fw.id);
       }
       const link = await releaseRequest(endpoint, 'POST', {expiresInDays});
       current = link.id;

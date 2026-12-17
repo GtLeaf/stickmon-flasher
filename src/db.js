@@ -3,6 +3,7 @@
 
 const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
+const { artifactSha256, backfillArtifacts } = require('./firmware-artifact');
 
 function initDb(dbPath) {
   const db = new DatabaseSync(dbPath);
@@ -151,6 +152,10 @@ function initDb(dbPath) {
     CREATE INDEX IF NOT EXISTS idx_firmware_test_links_firmware ON firmware_test_links(firmware_id);
     CREATE INDEX IF NOT EXISTS idx_firmware_test_links_expiry ON firmware_test_links(expires_at);
   `);
+  if (!fwCols.includes('artifact_sha256')) db.exec('ALTER TABLE firmwares ADD COLUMN artifact_sha256 TEXT');
+  // 已有相同构建可能有独立的链接、统计和 OTA 记录，迁移只补指纹，保留所有 ID。
+  db.exec('CREATE INDEX IF NOT EXISTS idx_firmware_artifact ON firmwares(game_id,device_id,artifact_sha256)');
+  backfillArtifacts(db);
   require('./installs').init(db);
   require('./ota').initOtaSchema(db);
   // 定期清理过期 session
@@ -171,6 +176,7 @@ function rowToFirmware(row) {
     version: row.version,
     notes: row.notes,
     image: row.image,
+    artifactSha256: row.artifact_sha256,
     chip: row.chip,
     gameId: row.game_id || null,
     deviceId: row.device_id || null,
@@ -186,7 +192,7 @@ function rowToFirmware(row) {
 }
 
 function listFirmwares(db) {
-  const rows = db.prepare('SELECT * FROM firmwares ORDER BY created_at DESC').all();
+  const rows = db.prepare('SELECT * FROM firmwares ORDER BY created_at DESC, rowid DESC').all();
   return rows.map(rowToFirmware);
 }
 
@@ -212,12 +218,12 @@ function getFirmware(db, id) {
 
 function insertFirmware(db, fw) {
   db.prepare(`
-    INSERT INTO firmwares (id, name, version, notes, image, files, chip, game_id, device_id, release_status, created_at, updated_at, published_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO firmwares (id, name, version, notes, image, files, chip, game_id, device_id, release_status, created_at, updated_at, published_at, artifact_sha256)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(fw.id, fw.name, fw.version, fw.notes, fw.image, JSON.stringify(fw.files),
     fw.chip || 'ESP32-S3', fw.gameId || null, fw.deviceId || null,
     fw.releaseStatus || 'published', fw.createdAt, fw.updatedAt,
-    (fw.releaseStatus || 'published') === 'published' ? fw.publishedAt ?? fw.createdAt : null);
+    (fw.releaseStatus || 'published') === 'published' ? fw.publishedAt ?? fw.createdAt : null, artifactSha256(fw.files));
 }
 
 function updateFirmwareMeta(db, id, { name, version, notes, releaseStatus }) {
@@ -268,19 +274,49 @@ function bumpDownloads(db, id, n) {
   db.prepare('UPDATE firmwares SET downloads = downloads + ? WHERE id = ?').run(n, id);
 }
 
-/** 依据最新固件版本号推算下一个建议版本（semver patch +1）；传 gameId/deviceId 时按组合维度推算 */
+function findArtifact(db, gameId, deviceId, digest) {
+  if (!digest) return null;
+  return rowToFirmware(db.prepare(`SELECT * FROM firmwares
+    WHERE game_id=? AND device_id=? AND artifact_sha256=?
+    ORDER BY CASE release_status WHEN 'published' THEN 0 WHEN 'beta' THEN 1 WHEN 'draft' THEN 2 ELSE 3 END,
+      created_at DESC, rowid DESC LIMIT 1`).get(gameId,deviceId,digest));
+}
+
+function versionLocked(db, gameId, deviceId, version, exceptId = '') {
+  return !!db.prepare(`SELECT 1 FROM firmwares WHERE game_id=? AND device_id=? AND version=? AND id<>?
+    AND (published_at IS NOT NULL OR release_status='published') LIMIT 1`).get(gameId,deviceId,version,exceptId);
+}
+
+function otherBetas(db, {gameId, deviceId, version, id = ''}) {
+  return db.prepare(`SELECT * FROM firmwares WHERE game_id=? AND device_id=? AND version=?
+    AND id<>? AND release_status='beta' ORDER BY created_at DESC, rowid DESC`)
+    .all(gameId,deviceId,version,id).map(rowToFirmware);
+}
+
+/** 曾正式发布的版本即使撤回也不复用。内测与草稿不推动版本号。 */
 function suggestNextVersion(db, gameId, deviceId) {
-  const row = (gameId && deviceId)
-    ? db.prepare('SELECT version FROM firmwares WHERE game_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT 1').get(gameId, deviceId)
-    : db.prepare('SELECT version FROM firmwares ORDER BY created_at DESC LIMIT 1').get();
-  if (!row) return '0.1.0';
-  const m = /^(\d+)\.(\d+)\.(\d+)(.*)$/.exec(row.version.trim());
-  if (!m) return row.version;
-  return `${m[1]}.${m[2]}.${Number(m[3]) + 1}${m[4] || ''}`;
+  const scoped = gameId && deviceId;
+  const releases = db.prepare(`SELECT version FROM firmwares
+    WHERE (published_at IS NOT NULL OR release_status='published')
+    ${scoped ? 'AND game_id=? AND device_id=?' : ''}
+    ORDER BY COALESCE(published_at,created_at) DESC, created_at DESC, rowid DESC`)
+    .all(...(scoped ? [gameId,deviceId] : []));
+  const taken = new Set(releases.map(row => row.version));
+  if (!taken.size) return '0.1.0';
+  // 恢复较早的正式版本后，跳过已经用过的版本号。
+  for (const version of taken) {
+    const match = /^(\d+\.\d+\.)(\d+)(.*)$/.exec(version.trim());
+    if (!match) continue;
+    let patch = BigInt(match[2]);
+    let next;
+    do { next = match[1] + (++patch) + match[3]; } while (taken.has(next));
+    return next.length <= 32 ? next : '';
+  }
+  return '';
 }
 
 module.exports = {
-  initDb, listFirmwares, listFirmwaresByCombo, listPublicReleaseImages, getFirmware, insertFirmware,
+  initDb, findArtifact, versionLocked, otherBetas, listFirmwares, listFirmwaresByCombo, listPublicReleaseImages, getFirmware, insertFirmware,
   updateFirmwareMeta, updateFirmwareStatus, listFirmwareTestLinks, getFirmwareTestLinkByTokenHash,
   insertFirmwareTestLink, revokeFirmwareTestLink, deleteFirmware, bumpDownloads, suggestNextVersion,
   listSlides, insertSlide, getSlide, deleteSlide, swapSlideOrder,
