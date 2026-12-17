@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>GtLeaf 的小屋 · 管理</title>
 <link rel="stylesheet" href="/assets/style.css?v=12">
 <link rel="stylesheet" href="/assets/admin-release.css?v=1">
@@ -45,6 +45,7 @@
 .detect-detail p { margin:5px 0; }
 @media(max-width:640px){ .detect-row {grid-template-columns:1fr 1fr;} }
 </style>
+<link rel="stylesheet" href="/assets/admin-mobile.css?v=1">
 </head>
 <body>
 <div class="wrap">
@@ -75,6 +76,20 @@
   <!-- 管理台 -->
   <div id="dash" class="hidden">
 
+    <header class="mobile-only mobile-bar">
+      <button id="mobile-nav" aria-label="打开菜单" aria-controls="admin-drawer">☰</button>
+      <h1 id="mobile-title">固件管理</h1>
+      <button id="mobile-action" class="hidden"></button>
+    </header>
+    <dialog id="admin-drawer" aria-label="管理菜单">
+      <header><strong>GtLeaf 的小屋</strong><button aria-label="关闭菜单" onclick="this.closest('dialog').close()">×</button></header>
+      <nav aria-label="后台功能"></nav>
+      <footer>
+        <a href="/">返回主页</a>
+        <button onclick="doDbExport();this.closest('dialog').close()">导出站点数据（不含账号）</button>
+        <button onclick="doLogout()">退出登录</button>
+      </footer>
+    </dialog>
     <nav class="tabs" id="tabs">
       <button class="tab-btn active" data-tab="firmware">固件</button>
       <button class="tab-btn" data-tab="ota">OTA 更新</button>
@@ -99,6 +114,7 @@
     <div class="tab-page hidden" id="tab-ota">
       <div class="panel">
         <h2>微雪 V2 系统更新</h2>
+        <div id="ota-channels" class="mobile-only"></div>
         <p>先上传完整 V2 固件，再选择匹配的签名文件。设备仅更新应用，保留素材与存档。Lite 和 Claw 使用各自的更新通道。</p>
         <div class="field"><label>已上传固件</label><select id="ota-firmware"></select></div>
         <div class="field"><label>签名发布文件 ota-release.json</label><input id="ota-file" type="file" accept=".json"></div>
@@ -117,29 +133,29 @@
       </div>
       <div class="panel hidden" id="firmware-upload-panel">
         <h2>上传新固件</h2>
-        <div class="field">
-          <label>目标组合（游戏 × 设备，固件归属决定烧录参数与展示位置）</label>
+        <div class="field upload-target">
+          <label>游戏与设备</label>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <select id="f-game" style="flex:1; min-width:160px;" onchange="onUploadGameChange()"></select>
-            <select id="f-device" style="flex:1; min-width:160px;" onchange="fillNextVersion()"></select>
+            <select aria-label="上传游戏" id="f-game" style="flex:1; min-width:160px;" onchange="onUploadGameChange()"></select>
+            <select aria-label="上传设备" id="f-device" style="flex:1; min-width:160px;" onchange="fillNextVersion()"></select>
           </div>
           <div class="hint">游戏未适配某设备？先到「游戏」页为其勾选适配设备建立组合。</div>
         </div>
         <div class="field">
-          <label>固件名称</label>
-          <input type="text" id="f-name" placeholder="StickMon 电子宠物机">
+          <label for="f-name">固件名称</label>
+          <input type="text" id="f-name" maxlength="64" placeholder="StickMon 电子宠物机">
         </div>
         <div class="field">
-          <label>版本号（已自动填入下一版本，可修改）</label>
-          <input type="text" id="f-version">
+          <label for="f-version">版本号</label>
+          <input type="text" id="f-version" maxlength="32">
         </div>
         <div class="field">
-          <label>更新说明（显示在主页卡片上）</label>
-          <textarea id="f-notes" placeholder="- 新增 xx 精灵&#10;- 修复 xx 问题"></textarea>
+          <label for="f-notes">更新日志</label>
+          <textarea id="f-notes" maxlength="2000" placeholder="- 新增 xx 精灵&#10;- 修复 xx 问题"></textarea>
         </div>
 
         <div class="field">
-          <label>固件文件（完整 ZIP 或旧版 BIN）</label>
+          <label>固件文件</label>
           <div class="drop-zone" id="drop-zone">
             <div class="dz-icon">⇩</div>
             <div>拖入一个固件 ZIP，或选择旧版 BIN 文件</div>
@@ -148,17 +164,28 @@
           <input type="file" id="dz-input" accept=".bin,.zip" multiple hidden>
           <p class="hint">微雪 V2 Lite 新分区和谷仓请直接上传与测试站相同的 ZIP，包含分区表和配套的存档预检程序。旧版散装文件需包含 firmware.bin。</p>
           <div id="file-rows"></div>
+          <details id="legacy-files"><summary>高级设置 · 旧版 BIN</summary></details>
+          <button type="button" class="release-text-btn hidden" id="clear-files">清空所选固件文件</button>
         </div>
 
         <div class="field">
           <label>封面图（PNG / JPEG / WebP，≤ 5MB，主页卡片展示用）</label>
+          <div id="cover-option" class="hidden">
+            <img alt="上版封面" id="previous-cover" loading="lazy">
+            <label><input type="checkbox" id="reuse-cover"> 沿用上版封面</label>
+          </div>
           <input type="file" id="f-image" accept="image/png,image/jpeg,image/webp">
         </div>
 
         <button class="btn" id="upload-btn" onclick="doUpload()">上传并保存草稿</button>
-        <div id="upload-msg" class="msg"></div>
+        <progress id="upload-progress" aria-label="上传进度" class="hidden" max="100"></progress>
+        <div id="upload-msg" role="status" class="msg"></div>
       </div>
 
+      <div class="mobile-only mobile-filters">
+        <select id="filter-game" aria-label="筛选游戏"></select>
+        <select id="filter-device" aria-label="筛选设备"></select>
+      </div>
       <div class="release-filters" id="release-filters" aria-label="固件状态">
         <button type="button" class="release-filter" data-state="pending" aria-pressed="true">待发布</button>
         <button type="button" class="release-filter" data-state="published" aria-pressed="false">已上线</button>
@@ -254,7 +281,8 @@
           <label>按键说明（展示用，如 A=确认 B=返回 摇杆=方向）</label>
           <input type="text" id="d-buttons" maxlength="300">
         </div>
-        <div class="field">
+        <details id="device-advanced" class="field" open>
+          <summary>高级设置 · 烧录偏移</summary>
           <label>烧录偏移模板（hex 或十进制；上传固件时以该次上传的 partitions.bin 为准）</label>
           <div class="offset-grid">
             <div class="field"><label>bootloader</label><input id="off-bootloader" value="0x0"></div>
@@ -269,7 +297,7 @@
           </div>
           <input type="file" id="d-partition-file" accept=".bin,.csv" hidden onchange="importDevicePartitions(this.files)">
           <div id="d-partition-msg" class="msg" role="status" aria-live="polite"></div>
-        </div>
+        </details>
         <div class="field">
           <label>设备图（PNG / JPEG / WebP，≤ 5MB，主页设备卡片用）</label>
           <input type="file" id="d-image" accept="image/png,image/jpeg,image/webp">
@@ -342,6 +370,7 @@
           <div class="hint" id="mobile-ad-style-msg"></div>
         </div>
         <div id="ad-list" class="slide-list"></div>
+        <div id="ad-editor">
         <div class="field" id="ad-image-field" style="margin-top: 14px;">
           <label>二维码图片（PNG / JPEG / WebP，≤ 5MB）</label>
           <input type="file" id="ad-image" accept="image/png,image/jpeg,image/webp">
@@ -369,6 +398,7 @@
         <button class="btn" id="ad-save-btn" onclick="doAdSave()">添 加 广 告</button>
         <button class="btn secondary hidden" id="ad-cancel-btn" onclick="resetAdForm()">取消编辑</button>
         <div id="ad-msg" class="msg"></div>
+        </div>
       </div>
     </div>
 
@@ -403,12 +433,14 @@ for (const key of UPLOAD_KEYS) {
   row.className = 'file-row';
   row.innerHTML = `
     <span class="k">${key === 'package' ? '完整 ZIP' : key + '.bin'}</span>
-    <input type="file" id="file-${key}" accept="${key === 'package' ? '.zip' : '.bin'}">
+    <input type="file" aria-label="${key === 'package' ? '选择 ZIP 文件' : key + '.bin'}" id="file-${key}" accept="${key === 'package' ? '.zip' : '.bin'}">
     <span class="hint mono" id="sz-${key}"></span>`;
-  rowsEl.appendChild(row);
+  (key === 'package' ? rowsEl : document.getElementById('legacy-files')).appendChild(row);
   document.getElementById('file-' + key).addEventListener('change', (e) => {
     const f = e.target.files[0];
     document.getElementById('sz-' + key).textContent = f ? fmtSize(f.size) : '';
+    if (key !== 'package' && f) document.getElementById('legacy-files').open = true;
+    document.getElementById('clear-files').classList.toggle('hidden', !UPLOAD_KEYS.some(k => document.getElementById('file-' + k).files.length));
   });
 }
 const hint = document.createElement('div');
@@ -431,8 +463,13 @@ document.getElementById('tabs').addEventListener('click', (e) => {
   document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
   document.querySelectorAll('.tab-page').forEach((p) => p.classList.add('hidden'));
   show('tab-' + btn.dataset.tab);
+  adminMobile.tabChanged(btn.dataset.tab);
   if (btn.dataset.tab === 'diagnostics') window.loadDeviceDiagnostics();
-  if (btn.dataset.tab === 'ota') loadOta();
+  if (btn.dataset.tab === 'ota') {
+    loadOta(btn.dataset.firmware);
+    delete btn.dataset.firmware;
+  }
+  if (btn.dataset.tab === 'firmware') renderReleaseList();
 });
 
 async function checkSession() {
@@ -442,11 +479,12 @@ async function checkSession() {
 }
 
 async function initDash() {
-  await loadGames();           // 游戏缓存先行：固件分组/下拉/设备组合勾选都依赖
-  await loadDevices();
+  // 游戏和设备独立读取，两个缓存到齐后再渲染筛选和上传选项。
+  await Promise.all([loadGames(),loadDevices()]);
   renderUploadGameSelect();
-  loadOta(); loadList(); loadSlides(); loadAds(); loadMobileAdStyle(); loadSimMatrix();
+  loadList(); loadSlides(); loadAds(); loadMobileAdStyle(); loadSimMatrix();
   renderGameList(); renderDeviceList();
+  adminMobile.init();
 }
 
 async function doLogin() {
@@ -456,7 +494,7 @@ async function doLogin() {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...H },
     body: JSON.stringify({ password: document.getElementById('pw').value }),
   });
-  if (res.ok) { hide('login-panel'); show('dash'); await initDash(); }
+  if (res.ok) { document.getElementById('pw').value = ''; hide('login-panel'); show('dash'); await initDash(); }
   else {
     const { error } = await res.json().catch(() => ({ error: '登录失败' }));
     msg.className = 'msg err'; msg.textContent = error;
@@ -491,12 +529,30 @@ async function doDbExport() {
 }
 
 /** 下一个建议版本号：按当前上传表单选中的组合维度推算 */
+let versionRequest = 0;
 async function fillNextVersion() {
+  const request = ++versionRequest;
   const gameId = document.getElementById('f-game').value;
   const deviceId = document.getElementById('f-device').value;
-  const qs = (gameId && deviceId) ? `?gameId=${gameId}&deviceId=${deviceId}` : '';
-  const { version } = await (await fetch('/api/admin/next-version' + qs, { headers: H })).json();
-  document.getElementById('f-version').value = version;
+  const input = document.getElementById('f-version');
+  const target = gameId + '/' + deviceId;
+  if (input.dataset.target && input.dataset.target !== target) {
+    const hasFiles = UPLOAD_KEYS.some(key => document.getElementById('file-'+key).files.length) || uploadImage.files.length;
+    if (hasFiles) {
+      clearUploadFiles();
+      uploadImage.value = '';
+      toast('已切换游戏或设备，请重新选择固件和封面。');
+    }
+    document.getElementById('upload-msg').textContent = '';
+  }
+  input.dataset.target = target;
+  input.value = '';
+  prepareUploadTarget();
+  if (!gameId || !deviceId) return;
+  try {
+    const {version} = await releaseRequest('/api/admin/next-version?' + new URLSearchParams({gameId,deviceId}));
+    if (request === versionRequest && !input.value) input.value = version;
+  } catch (err) { if (request === versionRequest) toast('版本号获取失败，请手动填写'); }
 }
 
 // ---- Toast 提示 ----
@@ -524,7 +580,7 @@ function fillFile(key, file) {
   const dt = new DataTransfer();
   dt.items.add(file);
   document.getElementById('file-' + key).files = dt.files;
-  document.getElementById('sz-' + key).textContent = fmtSize(file.size);
+  document.getElementById('file-' + key).dispatchEvent(new Event('change'));
 }
 
 function handleDroppedFiles(files) {
@@ -588,16 +644,20 @@ async function compressImage(file, maxWidth, quality = 0.82) {
 // ---- 上传表单：游戏/设备联动下拉 ----
 function renderUploadGameSelect() {
   const sel = document.getElementById('f-game');
+  const previousGame = sel.value;
+  const previousDevice = document.getElementById('f-device').value;
   sel.innerHTML = '';
   for (const g of gamesCache.filter((x) => x.enabled)) {
     const opt = document.createElement('option');
     opt.value = g.id; opt.textContent = g.name;
     sel.appendChild(opt);
   }
-  onUploadGameChange();
+  if ([...sel.options].some(o => o.value === previousGame)) sel.value = previousGame;
+  onUploadGameChange(previousDevice);
+  adminMobile.refreshFilters();
 }
 
-function onUploadGameChange() {
+function onUploadGameChange(preferredDevice) {
   const gameId = document.getElementById('f-game').value;
   const game = gamesCache.find((g) => g.id === gameId);
   const devSel = document.getElementById('f-device');
@@ -608,78 +668,132 @@ function onUploadGameChange() {
     opt.value = c.deviceId; opt.textContent = c.deviceName;
     devSel.appendChild(opt);
   }
+  if ([...devSel.options].some(o => o.value === preferredDevice)) devSel.value = preferredDevice;
   if (game) document.getElementById('f-name').placeholder = game.name;
   fillNextVersion();
 }
 
-async function doUpload() {
-  const msg = document.getElementById('upload-msg');
-  const btn = document.getElementById('upload-btn');
-  msg.className = 'msg'; msg.textContent = '';
+function clearUploadFiles() {
+  for (const key of UPLOAD_KEYS) {
+    document.getElementById('file-' + key).value = '';
+    document.getElementById('sz-' + key).textContent = '';
+  }
+  document.getElementById('legacy-files').open = !adminMobile.active;
+  hide('clear-files');
+}
+document.getElementById('clear-files').onclick = clearUploadFiles;
+const reuseCover = document.getElementById('reuse-cover');
+const uploadImage = document.getElementById('f-image');
+uploadImage.onchange = () => { if (uploadImage.files.length) reuseCover.checked = false; };
+reuseCover.onchange = () => { if (reuseCover.checked) uploadImage.value = ''; };
+
+function prepareUploadTarget() {
   const gameId = document.getElementById('f-game').value;
   const deviceId = document.getElementById('f-device').value;
-  if (!gameId || !deviceId) {
-    msg.className = 'msg err'; msg.textContent = '请先选择目标组合（游戏 × 设备）'; return;
+  const previous = releaseFirmwares.find(f => f.gameId === gameId && f.deviceId === deviceId && f.releaseStatus !== 'withdrawn');
+  const name = document.getElementById('f-name');
+  if (!name.value || name.value === name.dataset.suggested) {
+    name.value = previous?.name || gamesCache.find(g => g.id === gameId)?.name || '';
+    name.dataset.suggested = name.value;
   }
+  const from = previous?.image ? previous.id : '';
+  if (reuseCover.value !== from) {
+    reuseCover.value = from;
+    reuseCover.checked = Boolean(from && !uploadImage.files.length);
+  }
+  document.getElementById('cover-option').classList.toggle('hidden', !from);
+  const preview = document.getElementById('previous-cover');
+  if (!from) preview.removeAttribute('src');
+  else if (preview.getAttribute('src') !== previous.image) preview.src = previous.image;
+}
+
+function sendFirmware(form, progress, msg) {
+  // 只显示浏览器上报的字节进度。传完后仍需等待主站校验与保存。
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/admin/firmwares');
+    xhr.setRequestHeader('X-Requested-With', 'fetch');
+    xhr.responseType = 'json';
+    xhr.upload.onprogress = e => {
+      if (!e.lengthComputable || !e.total) return;
+      progress.value = Math.floor(100 * e.loaded / e.total);
+      msg.textContent = '正在上传 · ' + progress.value + '%';
+    };
+    xhr.upload.onload = () => {
+      progress.removeAttribute('value');
+      msg.textContent = '上传完成，正在校验并保存…';
+    };
+    xhr.onerror = xhr.onabort = () => reject(new Error('连接中断，请核对草稿后重试。'));
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300 && xhr.response?.id) resolve(xhr.response.id);
+      else reject(new Error(xhr.response?.error || '上传失败（'+xhr.status+'）'));
+    };
+    xhr.send(form);
+  });
+}
+async function doUpload() {
+  const panel = document.getElementById('firmware-upload-panel');
+  const msg = document.getElementById('upload-msg');
+  const progress = document.getElementById('upload-progress');
+  const btn = document.getElementById('upload-btn');
+  if (btn.disabled) return;
+  msg.className = 'msg err'; msg.textContent = '';
   const fd = new FormData();
-  fd.append('gameId', gameId);
-  fd.append('deviceId', deviceId);
-  fd.append('name', document.getElementById('f-name').value);
-  fd.append('version', document.getElementById('f-version').value);
-  fd.append('notes', document.getElementById('f-notes').value);
+  for (const [key, id] of Object.entries({gameId:'game',deviceId:'device',name:'name',version:'version',notes:'notes'})) {
+    fd.append(key,document.getElementById('f-'+id).value.trim());
+  }
+  if (!fd.get('gameId') || !fd.get('deviceId')) { msg.textContent = '请先选择游戏和设备'; return; }
   for (const key of UPLOAD_KEYS) {
     const f = document.getElementById('file-' + key).files[0];
     if (f) fd.append(key, f);
   }
   if (fd.has('package') && BIN_KEYS.some(k=>fd.has(k))) {
-    msg.className='msg err'; msg.textContent='请只上传完整 ZIP，或只上传旧版 BIN。'; return;
+    msg.textContent='请只上传完整 ZIP，或只上传旧版 BIN。'; return;
   }
-  const img = document.getElementById('f-image').files[0];
-  if (img) fd.append('image', await compressImage(img, 800));
-
-  btn.disabled = true; btn.textContent = '上传中…';
+  if (!fd.has('package') && !fd.has('firmware')) { msg.textContent = '请选择完整 ZIP 或旧版固件'; return; }
+  const controls = panel.querySelectorAll('input,select,textarea,button');
+  controls.forEach(control => control.disabled = true);
+  msg.className = 'msg'; btn.textContent = '保存中…';
   try {
-    const res = await fetch('/api/admin/firmwares', { method: 'POST', headers: H, body: fd });
-    const data = await res.json();
-    if (res.ok) {
-      msg.className = 'msg ok'; msg.textContent = '草稿已保存，可进入自测。';
-      document.getElementById('f-notes').value = '';
-      for (const key of UPLOAD_KEYS) {
-        document.getElementById('file-' + key).value = '';
-        document.getElementById('sz-' + key).textContent = '';
-      }
-      document.getElementById('f-image').value = '';
-      fillNextVersion(); await loadList(data.id);
-    } else {
-      msg.className = 'msg err'; msg.textContent = data.error || '上传失败';
-    }
+    const img = uploadImage.files[0];
+    if (img) fd.append('image', await compressImage(img, 800));
+    else if (reuseCover.checked && reuseCover.value) fd.append('coverFrom', reuseCover.value);
+    progress.value = 0;
+    show('upload-progress');
+    const id = await sendFirmware(fd,progress,msg);
+    clearUploadFiles();
+    document.getElementById('f-notes').value = '';
+    uploadImage.value = '';
+    msg.className = 'msg ok'; msg.textContent = '草稿已保存，可进入自测。';
+    const loaded = await loadList(id);
+    if (loaded && adminMobile.uploading) adminMobile.detail();
+    else if (adminMobile.active) toast('草稿已保存，请在待发布列表查看。', 'ok');
+    fillNextVersion();
   } catch (error) {
     msg.className = 'msg err'; msg.textContent = error.message || '上传失败';
   } finally {
-    btn.disabled = false; btn.textContent = '上传并保存草稿';
+    hide('upload-progress');
+    controls.forEach(control => control.disabled = false);
+    btn.textContent = '上传并保存草稿';
   }
 }
-
-// 固件列表与发布操作由 admin-release.js 管理。
-async function doEdit(fw) {
-  const name = prompt('固件名称', fw.name);
-  if (name === null) return;
-  const version = prompt('版本号', fw.version);
-  if (version === null) return;
-  const notes = prompt('更新说明', fw.notes);
-  if (notes === null) return;
-  const res = await fetch(`/api/admin/firmwares/${fw.id}`, {
-    method: 'PUT', headers: { 'Content-Type': 'application/json', ...H },
-    body: JSON.stringify({ name, version, notes }),
+function doEdit(fw) {
+  showReleaseDialog('编辑固件', `
+    <div class="field"><label for="edit-name">固件名称</label><input id="edit-name" type="text" maxlength="64" value="${escHtml(fw.name)}"></div>
+    <div class="field"><label for="edit-version">版本号</label><input id="edit-version" type="text" maxlength="32" value="${escHtml(fw.version)}"></div>
+    <div class="field"><label for="edit-notes">更新日志</label><textarea id="edit-notes" maxlength="2000" rows="6">${escHtml(fw.notes || '')}</textarea></div>`,
+  '保存修改', async () => {
+    const body = {};
+    for (const key of ['name','version','notes']) body[key] = document.getElementById('edit-'+key).value.trim();
+    if (!body.name || !body.version) throw new Error('请填写固件名称和版本号。');
+    await releaseRequest('/api/admin/firmwares/'+fw.id, 'PUT', body);
+    await loadList(fw.id);
   });
-  if (res.ok) loadList();
-  else alert((await res.json()).error || '保存失败');
 }
-
 async function doDelete(fw) {
   if (!confirm(`确认删除 v${fw.version}（${fw.name}）？\n磁盘上的固件文件与封面图会一并删除，不可恢复。`)) return;
   const res = await fetch(`/api/admin/firmwares/${fw.id}`, { method: 'DELETE', headers: H });
-  if (res.ok) loadList();
+  if (res.ok) await loadList();
   else alert((await res.json()).error || '删除失败');
 }
 
@@ -711,6 +825,7 @@ function renderGameList() {
     const editBtn = document.createElement('button');
     editBtn.className = 'btn secondary small'; editBtn.textContent = '编辑';
     editBtn.onclick = () => fillGameForm(g);
+    item.querySelector('.meta').onclick = () => { if (adminMobile.active) editBtn.click(); };
 
     const combosBtn = document.createElement('button');
     combosBtn.className = 'btn secondary small'; combosBtn.textContent = '适配设备';
@@ -768,6 +883,8 @@ function toggleComboPicker(item, game) {
 }
 
 function fillGameForm(g) {
+  document.getElementById('g-cover').value = '';
+  adminMobile.edit('编辑游戏');
   document.getElementById('g-edit-id').value = g.id;
   document.getElementById('g-slug').value = g.slug;
   document.getElementById('game-slug-field').style.display = 'none'; // slug 创建后锁定
@@ -783,6 +900,7 @@ function fillGameForm(g) {
 }
 
 function resetGameForm() {
+  adminMobile.finishEdit();
   document.getElementById('g-edit-id').value = '';
   document.getElementById('g-slug').value = '';
   document.getElementById('game-slug-field').style.display = '';
@@ -874,6 +992,7 @@ function renderDeviceList() {
     const editBtn = document.createElement('button');
     editBtn.className = 'btn secondary small'; editBtn.textContent = '编辑';
     editBtn.onclick = () => fillDeviceForm(d);
+    item.querySelector('.meta').onclick = () => { if (adminMobile.active) editBtn.click(); };
     const toggleBtn = document.createElement('button');
     toggleBtn.className = 'btn secondary small'; toggleBtn.textContent = d.enabled ? '停用' : '启用';
     toggleBtn.onclick = () => toggleDevice(d);
@@ -962,6 +1081,8 @@ function readOffsetsForm() {
 }
 
 function fillDeviceForm(d) {
+  document.getElementById('d-image').value = '';
+  adminMobile.edit('编辑设备');
   resetPartitionImport();
   document.getElementById('d-edit-id').value = d.id;
   document.getElementById('d-slug').value = d.slug;
@@ -985,6 +1106,7 @@ function fillDeviceForm(d) {
 }
 
 function resetDeviceForm() {
+  adminMobile.finishEdit();
   document.getElementById('d-edit-id').value = '';
   document.getElementById('d-slug').value = '';
   document.getElementById('device-slug-field').style.display = '';
@@ -1057,7 +1179,7 @@ async function toggleDevice(d) {
 async function deleteDevice(d) {
   if (!confirm(`确认删除设备「${d.name}」？设备图会一并删除。\n（存在组合或固件时将被拒绝，只能停用）`)) return;
   const res = await fetch(`/api/admin/devices/${d.id}`, { method: 'DELETE', headers: H });
-  if (res.ok) { await loadDevices(); renderDeviceList(); }
+  if (res.ok) { await loadDevices(); renderDeviceList(); adminMobile.refreshFilters(); }
   else alert((await res.json()).error || '删除失败');
 }
 
@@ -1067,7 +1189,20 @@ async function loadSimMatrix() {
   const { matrix } = await (await fetch('/api/admin/simulators', { headers: H })).json();
   const tbody = document.getElementById('sim-tbody');
   tbody.innerHTML = '';
+  // 游戏排序相同时，服务端返回的设备可能交错；按首次出现次序归组。
+  const groups = new Map();
   for (const row of matrix || []) {
+    if (!groups.has(row.gameId)) groups.set(row.gameId, []);
+    groups.get(row.gameId).push(row);
+  }
+  let previousGame;
+  for (const row of Array.from(groups.values()).flat()) {
+    if (previousGame !== row.gameId) {
+      const header = tbody.insertRow();
+      header.className = 'mobile-only sim-heading';
+      header.insertCell().textContent = row.gameName;
+      previousGame = row.gameId;
+    }
     const tr = document.createElement('tr');
     const sim = row.simulator;
     tr.innerHTML = `
@@ -1082,6 +1217,9 @@ async function loadSimMatrix() {
       const btn = document.createElement('button');
       btn.className = 'btn secondary small';
       btn.textContent = sim.enabled ? '停用' : '启用';
+      btn.setAttribute('role','switch');
+      btn.setAttribute('aria-checked', String(sim.enabled));
+      btn.setAttribute('aria-label',row.deviceName+' 模拟器');
       btn.onclick = async () => {
         const res = await fetch(`/api/admin/simulators/${row.gameId}/${row.deviceId}`, {
           method: 'PUT', headers: { 'Content-Type': 'application/json', ...H },
@@ -1231,6 +1369,9 @@ async function loadAds() {
 
     const toggle = document.createElement('button');
     toggle.className = 'btn secondary small'; toggle.textContent = a.enabled ? '停用' : '启用';
+    toggle.setAttribute('role','switch');
+    toggle.setAttribute('aria-label',a.title+' 广告');
+    toggle.setAttribute('aria-checked',String(a.enabled));
     toggle.onclick = () => toggleAd(a);
 
     const del = document.createElement('button');
@@ -1244,6 +1385,7 @@ async function loadAds() {
 }
 
 function fillAdForm(a) {
+  adminMobile.edit('编辑广告');
   document.getElementById('ad-edit-id').value = a.id;
   document.getElementById('ad-title').value = a.title;
   document.getElementById('ad-note').value = a.note;
@@ -1256,6 +1398,7 @@ function fillAdForm(a) {
 }
 
 function resetAdForm() {
+  adminMobile.finishEdit();
   document.getElementById('ad-edit-id').value = '';
   document.getElementById('ad-title').value = '';
   document.getElementById('ad-note').value = '';
@@ -1329,9 +1472,10 @@ async function deleteAd(a) {
 }
 
 </script>
-<script src="/assets/admin-release.js?v=3"></script>
-<script src="/assets/admin-ota.js?v=2"></script>
-<script src="/assets/admin-diagnostics.js?v=1"></script>
+<script src="/assets/admin-release.js?v=4"></script>
+<script src="/assets/admin-ota.js?v=3"></script>
+<script src="/assets/admin-diagnostics.js?v=2"></script>
+<script src="/assets/admin-mobile.js?v=1"></script>
 <script>checkSession();</script>
 </body>
 </html>

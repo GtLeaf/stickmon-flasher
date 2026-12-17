@@ -1317,6 +1317,34 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
           return res.status(400).json({ error: `上传分区表或镜像无效：${error.message}` });
         }
       }
+      // 封面按版本独立存储，删除旧固件不应破坏新版本。客户端仅提供来源版本 ID。
+      const image = req.files.image?.[0];
+      const coverFrom = String(req.body.coverFrom || '');
+      let cover;
+      if (image && coverFrom) return res.status(400).json({error:'更换封面和沿用封面只能选择一种。'});
+      if (coverFrom) {
+        const previous = store.getFirmware(db,coverFrom);
+        if (!previous?.image || previous.gameId !== gameId || previous.deviceId !== deviceId) {
+          return res.status(400).json({error:'找不到同一游戏和设备的上版封面，请重新选择。'});
+        }
+        try {
+          const data = storage ? await storage.readFirmwareImage(previous.image)
+            : fs.readFileSync(path.join(imgRoot,path.basename(previous.image)));
+          cover = {data, mime:Object.keys(IMAGE_TYPES).find(key => data.subarray(0,4).equals(Buffer.from(IMAGE_TYPES[key].magic)))};
+        } catch {
+          return res.status(409).json({error:'读取上版封面失败，请重试或取消沿用。'});
+        }
+      } else if (image) {
+        if (image.size > MAX_IMG_SIZE) return res.status(400).json({error:'封面图不能超过 5MB'});
+        cover = {data:fs.readFileSync(image.path), mime:image.mimetype};
+      }
+      if (cover) {
+        const type = IMAGE_TYPES[cover.mime];
+        if (!type || cover.data.length > MAX_IMG_SIZE || !cover.data.subarray(0,4).equals(Buffer.from(type.magic))) {
+          return res.status(400).json({error:'封面图仅支持 PNG / JPEG / WebP，且不超过 5MB'});
+        }
+      }
+
       const incoming = bundled || BIN_KEYS.filter(key=>req.files[key]).map(key=>{
         const f = req.files[key][0];
         return {key,offset:effectiveOffsets[key],file:`${key}.bin`,size:f.size,sha256:sha256File(f.path)};
@@ -1333,19 +1361,12 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
         files.push(entry);
       }
 
-      const imgArr = req.files.image;
-      if (imgArr && imgArr.length) {
-        const img = imgArr[0];
-        const type = IMAGE_TYPES[img.mimetype];
-        if (!type || img.size > MAX_IMG_SIZE || !hasMagic(img.path, type.magic)) {
-          return res.status(400).json({ error: '封面图仅支持 PNG / JPEG / WebP，且不超过 5MB' });
-        }
+      if (cover) {
         if (storage) {
-          imageName = await storage.uploadFirmwareImage(id, img.path, img.mimetype);
-          fs.rmSync(img.path, { force: true });
+          imageName = await storage.uploadFirmwareImage(id, cover.data, cover.mime);
         } else {
-          imageName = `${id}${type.ext}`;
-          fs.renameSync(img.path, path.join(imgRoot, imageName));
+          imageName = id + IMAGE_TYPES[cover.mime].ext;
+          fs.writeFileSync(path.join(imgRoot,imageName),cover.data,{flag:'wx'});
         }
       }
 

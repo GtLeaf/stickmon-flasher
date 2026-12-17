@@ -40,6 +40,28 @@
       }
       partitions.append(table); detail.append(partitions);
     }
+    const copy = el('button','复制检测记录');
+    copy.className = 'btn secondary small';
+    copy.onclick = async () => {
+      const lines = [Array.from(row.children, node => node.textContent).join(' · '),
+        ...Array.from(detail.querySelectorAll('p'), node => node.textContent),
+        ...Array.from(detail.querySelectorAll('tr'), tr => Array.from(tr.cells, td => td.textContent).join('  '))];
+      const text = lines.join('\n');
+      try { await navigator.clipboard.writeText(text); copy.textContent = '已复制'; }
+      catch {
+        let field = detail.querySelector('textarea');
+        if (!field) {
+          field = el('textarea');
+          field.readOnly = true;
+          field.setAttribute('aria-label','检测记录');
+          field.value = text;
+          detail.append(field);
+        }
+        field.select();
+        copy.textContent = '请长按复制';
+      }
+    };
+    detail.append(copy);
     item.append(detail); return item;
   }
   let next=null, seq=0, timer;

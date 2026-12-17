@@ -62,9 +62,8 @@ async function uploadFirmwareBin(fwId, fileName, filePath, contentType = 'applic
 }
 
 /** 上传固件封面图，返回存储的 key */
-async function uploadFirmwareImage(fwId, filePath, contentType) {
+async function uploadFirmwareImage(fwId, buffer, contentType) {
   const storage = getStorage();
-  const buffer = fs.readFileSync(filePath);
   const ext = contentType === 'image/png' ? '.png'
     : contentType === 'image/jpeg' ? '.jpg'
     : contentType === 'image/webp' ? '.webp' : '.bin';
@@ -82,8 +81,8 @@ async function getFirmwareBinUrl(relKey, expireSeconds = PRESIGN_TTL) {
   return storage.generatePresignedUrl({ key: withPrefix(relKey), expireTime: expireSeconds });
 }
 
-/** 仅供服务端校验原始分区表；固件大文件仍通过预签名 URL 直接下载。 */
-async function readFirmwarePartition(relKey) {
+/** 仅供服务端校验原始分区表及复制封面；固件大文件仍通过预签名 URL 直接下载。 */
+async function readFirmwareAsset(relKey) {
   return getStorage().readFile({ fileKey: withPrefix(relKey) });
 }
 
@@ -394,8 +393,8 @@ module.exports = {
   isAvailable,
   PRESIGN_TTL,
   // firmware
-  uploadFirmwareBin, uploadFirmwareImage,
-  getFirmwareBinUrl, getFirmwareImageUrl, readFirmwarePartition,
+  uploadFirmwareBin, uploadFirmwareImage, readFirmwareImage: readFirmwareAsset,
+  getFirmwareBinUrl, getFirmwareImageUrl, readFirmwarePartition: readFirmwareAsset,
   deleteFirmwareFiles,
   // slides
   uploadSlide, getSlideUrl, deleteSlide,

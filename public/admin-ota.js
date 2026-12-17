@@ -1,6 +1,8 @@
 'use strict';
 /** 管理端 OTA 发布：显示签名中的版本，不能编辑目标或文件哈希。 */
-async function loadOta() {
+let otaRequest = 0;
+async function loadOta(selectedId) {
+  const request = ++otaRequest;
   const message = document.getElementById('ota-message');
   try {
     const [otaRes, firmwareRes] = await Promise.all([
@@ -8,8 +10,9 @@ async function loadOta() {
     ]);
     if (!otaRes.ok || !firmwareRes.ok) throw new Error('加载失败');
     const ota = await otaRes.json(), list = await firmwareRes.json();
+    if (request !== otaRequest) return;
     const select = document.getElementById('ota-firmware');
-    const previous = select.value; select.replaceChildren();
+    const previous = selectedId || select.value; select.replaceChildren();
     const device = devicesCache.find(d => d.slug === ota.deviceSlug);
     const game = gamesCache.find(g => g.slug === 'stickmon');
     const firmwares = (list.firmwares || []).filter(f => f.deviceId === device?.id && f.gameId === game?.id && f.releaseStatus !== 'withdrawn');
@@ -23,6 +26,22 @@ async function loadOta() {
       select.appendChild(option);
     }
     if ([...select.options].some(o => o.value === previous)) select.value = previous;
+    const channels = document.getElementById('ota-channels');
+    channels.replaceChildren();
+    const title = document.createElement('strong');
+    title.textContent = (device?.name || '微雪 V2') + ' · 当前通道';
+    channels.append(title);
+    for (const flavor of ['lite','claw']) {
+      for (const channel of ['stable','beta']) {
+        const active = ota.releases.find(r => r.flavor === flavor && ota.channels.some(c => c.release_id === r.id && c.channel === channel));
+        const row = document.createElement('div');
+        row.className = 'release-key-value';
+        const label = document.createElement('span'), version = document.createElement('span');
+        label.textContent = (flavor === 'lite' ? 'Lite' : 'Claw') + (channel === 'stable' ? ' 正式' : ' 内测');
+        version.textContent = active ? active.version+' · '+active.build : '未推送';
+        row.append(label,version); channels.append(row);
+      }
+    }
     const box = document.getElementById('ota-list'); box.replaceChildren();
     for (const r of ota.releases) {
       const item = document.createElement('div'); item.className = 'entity-item';

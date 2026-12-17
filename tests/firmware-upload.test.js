@@ -447,3 +447,45 @@ test('对象存储的迁移包上传遇到发布锁时回收全部文件，预�
   assert.equal(res.headers.get('location'),null);
   assert.doesNotMatch(JSON.stringify(store.getFirmware(db,id).files),/signature=short/);
 });
+
+for (const remote of [false,true]) {
+  test('沿用封面只允许同一组合，删除原版不影响新草稿 · '+(remote?'对象存储':'本地'),async t=>{
+    const images = new Map();
+    const storage = remote ? {
+      uploadFirmwareBin:async (id,name)=>'firmwares/'+id+'/'+name,
+      uploadFirmwareImage:async (id,bytes,mime)=>{
+        assert.equal(mime,'image/png');
+        const key = 'firmware-images/'+id+'.png';
+        images.set(key,Buffer.from(bytes));
+        return key;
+      },
+      readFirmwareImage:async key=>images.get(key),
+      deleteFirmwareFiles:async (_,key)=>images.delete(key),
+    } : undefined;
+    const {db,dir,request}=await v2Fixture(t,'waves-amoled-1.8',storage);
+    store.insertDevice(db,{id:'other',slug:'other',name:'Other',flashMb:16,offsets:V2_OFFSETS});
+    store.upsertCombo(db,{gameId:'g',deviceId:'other'});
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
+    async function save(coverFrom,deviceId='d',image=false) {
+      const body=new FormData();
+      for(const [key,value] of Object.entries({gameId:'g',deviceId,name:'V2',version:'1'})) body.set(key,value);
+      body.set('firmware',new Blob([APP]),'firmware.bin');
+      if (coverFrom) body.set('coverFrom',coverFrom);
+      if (image) body.set('image',new Blob([png],{type:'image/png'}),'cover.png');
+      return request('/api/admin/firmwares',{method:'POST',body});
+    }
+    const first=await save(null,'d',true);
+    assert.equal(first.status,200);
+    const {id}=await first.json();
+    assert.equal((await save(id,'other')).status,400);
+    assert.equal((await save(id,'d',true)).status,400);
+    const next=await save(id);
+    assert.equal(next.status,200);
+    const copy=store.getFirmware(db,(await next.json()).id);
+    assert.equal(copy.releaseStatus,'draft');
+    assert.notEqual(copy.image,store.getFirmware(db,id).image);
+    assert.equal((await request('/api/admin/firmwares/'+id,{method:'DELETE'})).status,200);
+    assert.deepEqual(remote ? images.get(copy.image) : fs.readFileSync(path.join(dir,'images',copy.image)),png);
+    assert.equal((await save(id)).status,400);
+  });
+}
