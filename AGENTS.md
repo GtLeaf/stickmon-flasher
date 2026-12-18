@@ -194,7 +194,17 @@ error_code 归类：user_cancelled / serial_timeout / serial_busy（串口被占
 
 ## 测试
 
-新增测试通过 `pnpm test`（`node --test tests/*.test.js`）执行，覆盖 OTA、模拟器校验/登记/API/哈希发布及实体设备备份；仍需浏览器验证与设备实测。改动后的验证方式：
+测试分三层（分层脚本 `scripts/run-tests.js`，按各文件实测耗时与改动相关性划分，不是用例价值高低）：
+
+- `pnpm test:smoke`：沙箱实测约 15 秒（86 用例），18 个纯函数/轻 API 文件（分区偏移、manifest、备份校验、NVS 解析、静态产物）。**沙箱日常验证首选**，前端文案/样式/小逻辑改动后随手跑
+- `pnpm test:fast`：smoke + 账号、内测发布状态机、OTA 签名、刷机链路（`accounts`/`firmware-release`/`ota`/`debug-save`/`debug-publish`/`debug-flash`/`device-backup-driver`），156 用例。正常多核机器约 1 分钟；沙箱持续负载下降速可能需数分钟。`firmware-upload` 不在此层，**上传链路改动请单独跑 `node --test tests/firmware-upload.test.js`**
+- `pnpm test`：全量 `node --test tests/*.test.js`（227 用例），额外含断电恢复与设备迁移矩阵（`migration`/`brainfs-migration`/`sdgoods-migration`/`sdgoods-blank-recovery`）及 `firmware-upload`。**发布前必跑**；改动涉及断电恢复、设备迁移、上传时也不要只跑 fast
+
+新增测试文件无需登记，自动进入全量层；覆盖高频改动面且耗时短的文件可追加进 `scripts/run-tests.js` 的 fast/smoke 清单（清单内文件被改名/删除会报错，防止分层漏测）。
+
+**不要用沙箱耗时评估分层或用例价值**：沙箱为 1 核 CPU，持续负载会降速（实测长跑后 CPU 基准比空闲时慢 8 倍以上），单独跑只需 1 秒的用例在套件里可能计时膨胀到几十秒，且每次落在不同文件上。沙箱内推荐 `test:smoke` + 按需单文件；fast/full 的耗时以正常开发机为准。
+
+仍需浏览器验证与设备实测。改动后的验证方式：
 
 1. `pnpm run dev` 启动，确认控制台无报错、DB 恢复日志符合预期
 2. 公开链路：浏览器打开 `http://localhost:7100`，检查固件列表/轮播/在线人数；管理链路：`/admin` 登录后走一遍上传/编辑/删除（需 `ADMIN_PASSWORD`）

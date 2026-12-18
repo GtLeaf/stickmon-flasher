@@ -9,6 +9,8 @@
     "dev": "set -a; [ -f .env.local ] && . ./.env.local; set +a; TRUST_PROXY=${TRUST_PROXY:-1} ADMIN_PASSWORD=cen1357 node server.js",
     "start": "set -a; [ -f .env.local ] && . ./.env.local; set +a; TRUST_PROXY=${TRUST_PROXY:-1} NODE_ENV=production ADMIN_PASSWORD=cen1357 node server.js",
     "test": "node --test tests/*.test.js",
+    "test:smoke": "node scripts/run-tests.js smoke",
+    "test:fast": "node scripts/run-tests.js fast",
     "vendor:backup": "node scripts/vendor-backup-driver.js"
   },
   "engines": {
