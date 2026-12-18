@@ -22,6 +22,15 @@ export async function connect(log,journal,port,probe){
     async migrationStatus(){return {state:window.stateForTest||'normal'}},
     async flash(url,progress,selection){
       await fetch(url);
+      if (window.foreign) {
+        const ok=await selection.confirmInstall({backup:async progress=>{
+          progress(100);
+          return new Blob(['device image']);
+        }});
+        if (!ok) throw new DOMException('取消','InstallCancelled');
+        window.written={url};
+        return {bootVerified:true};
+      }
       window.written={url,...selection};
       progress({stage:'backup-ready',blob:new Blob(['original'])});
       if (window.unconfirmed) return {bootVerified:false,bootFailure:'等待首次启动'};
@@ -276,6 +285,30 @@ class MainUsbTest(unittest.TestCase):
         }''')
         expect(p.locator('#game-total b')).to_have_text('411')
         self.assertEqual(self.installs,[('/api/firmwares/abc/installed',{'receipt':'test-ticket'})])
+
+    def test_first_install_consent(self):
+        p=self.page
+        p.goto(SITE+'?g=stickmon')
+        p.evaluate('window.foreign=true')
+        start=p.get_by_role('button',name='初始化并刷入')
+        p.locator('.flash-btn').first.click()
+        expect(start).to_be_disabled()
+        self.click('取消')
+        expect(p.locator('#usb-title')).to_have_text('已取消安装')
+        self.assertFalse(p.evaluate('!!window.written'))
+        p.locator('.usb-panel footer button').click()
+        p.locator('.flash-btn').first.click()
+        expect(start).to_be_disabled()
+        with p.expect_download() as download:
+            self.click('备份整个设备')
+        self.assertTrue(download.value.suggested_filename.endswith('.bin'))
+        self.assertEqual(download.value.path().read_bytes(),b'device image')
+        expect(start).to_be_disabled()
+        p.locator('.usb-panel input[type=checkbox]').check()
+        expect(start).to_be_enabled()
+        start.click()
+        expect(p.locator('#usb-title')).to_have_text('刷入完成')
+        self.assertEqual(p.evaluate('window.written.url'),'/files/abc/manifest.json')
 
     def test_manual_recovery(self):
         p=self.page

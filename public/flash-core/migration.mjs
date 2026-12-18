@@ -4,6 +4,7 @@ import * as usb from '../usb-partition-table.js';
 import {recognizeLayout, decodeBackup, validateChip} from './save-core.mjs';
 import {openMigrationJournal} from './migration-journal.mjs';
 import {hasRelocationEvidence} from './migration-state.mjs';
+import {confirmFirstInstall} from './first-install.mjs';
 import {isPhotoConfig} from './preflight-extract.mjs';
 
 const core = shared.default || globalThis.DeviceBackupCore;
@@ -260,7 +261,7 @@ async function validatePlayer(original,validateSource) {
 }
 
 export async function prepareFlash({io,device,project='stickmon',images,md5,report=()=>{},
-    journal=openMigrationJournal(),packageId,runningResources,targetResources,validateSource,onBackup=noop,recoveryFile,finishBlankInstall=false}) {
+    journal=openMigrationJournal(),packageId,runningResources,targetResources,validateSource,onBackup=noop,recoveryFile,finishBlankInstall=false,confirmInstall}) {
   const chip = await io.identity();
   const tableImage = images.find(image => image.address === TABLE);
   const target = recognizeLayout(tableImage?.data,md5);
@@ -305,12 +306,19 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   let phase = pending && await journal.phase(chip.mac);
   // 只有持久记录还在首次写入之前，才可以释放这次采集，下次总是以实机当前存档为准。
   if (phase === 'backed-up') {
+    if (!current && !freshTable && target === 'new' && confirmInstall) {
+      throw Error('设备仍有其他布局的迁移备份，请核对原设备后再操作。');
+    }
     await journal.finish(chip.mac,pending.sha256,'backed-up');
     pending = phase = undefined;
   }
   const previousTarget = pending && await journal.target?.(chip.mac);
   if (previousTarget && previousTarget !== packageId) throw Error('请选回上次迁移的同一个固件包，再继续迁移。');
-  if (pending && phase !== 'legacy' && !phases.includes(phase)) throw Error('本机迁移记录发生变化，请重新连接。');
+  const firstRecord = pending?.format === 'stickmon-blank-install' && Boolean(pending.initialTable);
+  if (firstRecord && (target !== 'new' || !packageId || previousTarget !== packageId ||
+      recoveryFile || (current && current !== target))) throw Error('请用原设备和上次选择的固件继续首次安装。');
+  const initializing = firstRecord && phase === 'initializing-install';
+  if (pending && !initializing && phase !== 'legacy' && !phases.includes(phase)) throw Error('本机迁移记录发生变化，请重新连接。');
   if (pending && !alignedLayout(target)) throw Error('此设备有待完成的 Lite 迁移，请先重试对应的迁移固件。');
   if (legacyLayout(current,device) && !pending && !recoveryFile && await hasRelocationEvidence(io,md5,current)) {
     throw Error('发现未完成的分区迁移，请回到原浏览器，或选择原机迁移前备份后继续刷入新版固件。');
@@ -326,7 +334,21 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   if (current && current !== target && !(legacyLayout(current,device) && alignedLayout(target))) {
     throw Error('固件布局会覆盖或丢失当前存档，已停止刷入。');
   }
-  if (!current && !freshTable && (!(pending || recoveryFile) || !targetPrefix(table,tableImage.data))) {
+  // 首次安装与迁移恢复互斥。只有本次确认过的原表，才可在写固件中断后继续。
+  const sameSource = firstRecord && pending.initialTable === await core.sha256(table);
+  if (firstRecord && ((!sameSource && !['writing-table','table-verified'].includes(phase)) ||
+      (sameSource && !['initializing-install','writing-firmware','firmware-verified','writing-table'].includes(phase)))) {
+    throw Error('首次安装记录与设备分区不符，请核对设备。');
+  }
+  const firstInstall = !current && !freshTable && target === 'new' && !recoveryFile &&
+    typeof confirmInstall === 'function' && packageId && (!continuing || initializing);
+  if (firstInstall) {
+    if (initializing) await decodeOriginal(pending,chip,device,md5);
+    report('正在检查原有固件和存档');
+    await confirmFirstInstall({io,chip,table,md5,confirm:confirmInstall,resuming:initializing,
+      read:(at,size,progress)=>readVerified(io,at,size,md5,progress)});
+  } else if (initializing || (!current && !freshTable && !sameSource &&
+      (!(pending || recoveryFile) || !targetPrefix(table,tableImage.data)))) {
     throw Error('设备分区表不符合目标写入前缀，需要核对原机迁移状态。');
   }
   if (!alignedLayout(target)) {
@@ -375,7 +397,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
     report(label,0);
     return percent => report(label,Math.floor(percent));
   };
-  const nvs = await readVerified(io,NVS,NVS_SIZE,md5,stage('校验原机 NVS'));
+  let nvs = await readVerified(io,NVS,NVS_SIZE,md5,stage('校验原机 NVS'));
   let file = pending || recoveryFile;
   const collected = !file;
   if (collected) {
@@ -388,8 +410,17 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
       progress(100);
       file = await makeBackup(device,chip,table,nvs,label,userData);
     } else {
-      await requireErased(io,playerRegions(device),md5);
+      if (!firstInstall) {
+        if (target === 'new' && confirmInstall) {
+          const empty = blank(MB);
+          for (let at=0;at<chip.flashSize;at+=MB) {
+            report('正在确认空白设备',Math.floor(at*100/chip.flashSize));
+            if (!await matches(io,at,empty,md5)) throw Error('设备缺少分区表但仍有数据，已停止安装。');
+          }
+        } else await requireErased(io,playerRegions(device),md5);
+      }
       const body = {format:'stickmon-blank-install',version:1,chip,createdAt:new Date().toISOString()};
+      if (firstInstall) body.initialTable = await core.sha256(table);
       file = {...body,sha256:await checksum(body)};
     }
   }
@@ -404,7 +435,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
     return stored;
   }
   if (collected) {
-    file = await persist('backed-up');
+    file = await persist(firstInstall ? 'initializing-install' : 'backed-up');
     // 只要读回的原始字节校验正确，即便后面的 NVS / 存档解码失败，也可供玩家下载。
     if (file.format === core.FORMAT) await onBackup(new Blob([JSON.stringify(file)],{type:'application/octet-stream'}));
   }
@@ -414,8 +445,23 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
     if (!collected && original.blob) await onBackup(original.blob);
     if (!imported) await validatePlayer(original,validateSource);
   } catch (error) {
-    if (collected) await journal.finish(chip.mac,file.sha256,'backed-up');
+    if (collected) await journal.finish(chip.mac,file.sha256,phase);
     throw error;
+  }
+  if (firstInstall) {
+    if (await journal.target(chip.mac) !== packageId || await journal.phase(chip.mac) !== 'initializing-install') {
+      throw Error('首次安装记录校验失败。');
+    }
+    // 只初始化目标布局需要的区域。旧相册地址归入资源包，先置空以复用空板续刷校验。
+    // 保留原表直到固件全部写完，旧备用应用的首扇区失效后无法被误启动。
+    for (const [at,size] of [[NVS,NVS_SIZE],[0x11000,4096],[GAME,GAME_SIZE+PHOTO_SIZE],
+        [OLD_PHOTOS,PHOTO_SIZE],[0xff0000,0x10000],[0x320000,4096]]) {
+      const empty = blank(size);
+      if (!await matches(io,at,empty,md5)) await writeChecked(at,empty,'初始化设备存储');
+    }
+    nvs = await readVerified(io,NVS,NVS_SIZE,md5);
+    await journal.mark(chip.mac,file.sha256,'writing-firmware');
+    phase = 'writing-firmware';
   }
   if (!core.equal(nvs,original.nvs) || (legacyLayout(current,device) && (!original.table || !core.equal(table,original.table)))) {
     throw Error('原机 NVS 或分区表与迁移备份不符。');
@@ -456,7 +502,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
     }
     if (!oldMatches) resumeAt = 'writing-firmware';
     // 从有旧表的设备采集的原件，必须在所有镜像完整写入后才可能出现空表或残表。
-    if (!current && (original.table || !freshTable || reached('writing-table'))) {
+    if (!current && (original.table || (!freshTable && !sameSource) || reached('writing-table'))) {
       if (!relocated || !gameReady || !mayHaveWrittenFirmware ||
           (pending && phase !== 'legacy' && !reached('writing-table'))) {
         throw Error('设备状态与分区表提交阶段不符。');

@@ -576,3 +576,17 @@ body.ad-preview-on { overflow: hidden; }
 .save-panel button { font:inherit; padding:8px 14px; cursor:pointer; background:var(--panel-2); color:var(--text); border:1px solid var(--line); }
 .save-panel button.primary { background:var(--accent); color:var(--bg); font-weight:bold; }
 .usb-panel .warning, .usb-panel a { color:var(--accent); font-size:14px; }
+.usb-panel .warning:empty { display:none; }
+.usb-panel .warning { color:#ffbb87; font-weight:600; }
+.usb-panel .usb-backup, .usb-panel summary { color:var(--accent); cursor:pointer; margin-top:12px; }
+.usb-panel .usb-backup { padding:8px 0; background:none; border:0; font:inherit; font-weight:600; }
+.usb-options small { display:block; color:var(--dim); }
+.usb-options .backup-check { border-top:1px solid var(--line); padding-top:16px; }
+.usb-panel pre { padding:12px; margin-top:8px; max-height:28dvh; overflow:auto; font:13px/1.65 var(--mono); background:var(--bg); }
+@media(max-width:540px) {
+  .usb-panel { margin:auto 0 0; width:100%; max-width:100%; border-radius:18px 18px 0 0; padding-bottom:calc(20px + env(safe-area-inset-bottom)); }
+  .usb-panel footer .btn { min-height:48px; flex:1 1 auto; }
+  .usb-panel footer .btn.secondary { flex-grow:0; }
+  .usb-panel .backup-check { font-size:14px; min-height:44px; }
+  .usb-panel .backup-check input { width:20px; height:20px; margin-top:1px; }
+}

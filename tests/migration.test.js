@@ -491,3 +491,144 @@ test('外部原件与旧地址相同但新相册已变化，没有 WL 标记也�
   assert.equal(f.journal.pending,undefined);
   assert.deepEqual(f.writes,[]);
 });
+
+function factoryBoard() {
+  const f = fixture('unknown');
+  const rows = [
+    {label:'nvs',type:1,subtype:2,offset:NVS,size:0x5000},
+    {label:'factory',type:0,subtype:0,offset:0x10000,size:0x300000},
+    {label:'storage',type:1,subtype:0x82,offset:0x310000,size:0xcf0000},
+  ];
+  f.flash.set(table(rows),TABLE);
+  f.flash[0x10000]=0xe9;
+  f.flash[0x320000]=1;
+  f.flash[0xff0000]=3;
+  f.args.packageId='firmware-1';
+  const create=f.journal.create;
+  f.journal.create=async function(mac,file,phase,id){
+    await create.call(this,mac,file,phase);
+    this.packageId=id;
+  };
+  f.journal.target=async function(){return this.packageId;};
+  f.confirmations=0;
+  f.args.confirmInstall=async()=>{f.confirmations++;return true;};
+  return {...f,rows,get count(){return f.confirmations;}};
+}
+
+test('微雪首次安装：整机原始镜像逐段校验，取消不留写入和迁移记录',async()=>{
+  const f=factoryBoard();
+  f.args.confirmInstall=async({backup})=>{
+    const progress=[];
+    const blob=await backup(p=>progress.push(p));
+    assert.deepEqual(new Uint8Array(await blob.arrayBuffer()),f.flash);
+    assert.equal(blob.size,16*1048576);
+    assert.equal(progress.at(-1),100);
+    return false;
+  };
+  await assert.rejects(f.install(),/取消/);
+  assert.deepEqual(f.writes,[]);
+  assert.equal(f.journal.pending,undefined);
+});
+
+test('微雪首次安装：仅在确认和持久化成功后初始化，原表最后替换',async()=>{
+  const f=factoryBoard();
+  const write=f.io.write;
+  f.io.write=async(at,data)=>{
+    assert.equal(f.count,1);
+    assert.ok(f.journal.pending.initialTable);
+    assert.equal(f.journal.packageId,f.args.packageId);
+    assert.deepEqual(f.flash.slice(TABLE,TABLE+4096),table(f.rows));
+    await write(at,data);
+  };
+  const plan=await f.install();
+  assert.equal(plan.migrated,false);
+  assert.equal(f.writes.at(-1),TABLE);
+  assert.deepEqual(f.flash.slice(TABLE,TABLE+4096),layout('new'));
+  assert.ok(f.flash.slice(NVS,0xf000).every(b=>b===255));
+  assert.ok(f.flash.slice(SAVE,RESOURCE).every(b=>b===255));
+  assert.equal(f.flash[OLD],21);
+  assert.equal(f.journal.pending,undefined);
+});
+
+test('微雪首次安装：存档痕迹、坏表、手动恢复、不同目标或未接入的入口均不能触发初始化',async()=>{
+  for (const change of [
+    f=>f.flash.set(Buffer.from('stickmon'),NVS+72),
+    f=>f.flash.set(Buffer.from('state_a\0'),SAVE+0x1f048),
+    f=>f.flash.set(Buffer.from('SAVE-B  BIN'),OLD+32),
+    f=>f.flash.set(Buffer.from('StickMon'),0x20000+48),
+    f=>f.flash.set(table([...f.rows.slice(0,2),{...f.rows[2],label:'gamesave'}]),TABLE),
+    f=>f.flash.set(table(f.rows.slice(0,1)),TABLE),
+    f=>{ f.flash[0x10000]=255; },
+    f=>{ f.flash[TABLE+111]^=1; },
+    f=>{ f.flash[TABLE+4095]=7; },
+    f=>{ f.args.recoveryFile={format:'stickmon-device-backup'}; },
+    f=>{ f.args.device='sdgoods'; },
+    f=>{ f.args.images[1].data=layout('old'); },
+    f=>{ delete f.args.confirmInstall; },
+    f=>{ f.args.images.pop(); },
+    f=>{ f.flash.fill(255,TABLE,TABLE+4096); },
+  ]) {
+    const f=factoryBoard();
+    change(f);
+    await assert.rejects(f.install());
+    assert.equal(f.count,0);
+    assert.deepEqual(f.writes,[]);
+  }
+});
+
+test('微雪首次安装：弹窗期间更换设备、读取备份损坏或无法持久化均禁止写入',async()=>{
+  for (const change of [
+    f=>{ f.args.confirmInstall=async()=>{f.flash[SAVE]^=1;return true;}; },
+    f=>{ f.args.confirmInstall=async()=>{f.flash[TABLE]^=1;return true;}; },
+    f=>{ f.args.confirmInstall=async()=>{f.io.identity=async()=>({mac:'aa:bb:cc:dd:ee:ff'});return true;}; },
+    f=>{ f.args.confirmInstall=async({backup})=>{f.io.digest=async()=>'';await backup(()=>{});return true;}; },
+    f=>{ f.journal.create=async()=>{throw Error('存储已满');}; },
+    f=>{ f.journal.target=async()=>undefined; },
+  ]) {
+    const f=factoryBoard();
+    change(f);
+    await assert.rejects(f.install());
+    assert.deepEqual(f.writes,[]);
+  }
+});
+
+test('微雪首次安装：初始化断线重新确认，固件或分区表写到一半只允许同一包续刷',async()=>{
+  for (const at of [SAVE,0x20000,RESOURCE,TABLE]) {
+    const f=factoryBoard();
+    const write=f.io.write;
+    f.io.write=async(addr,data)=>{
+      if (addr!==at) return write(addr,data);
+      if (at===TABLE) f.flash.fill(255,TABLE,TABLE+4096);
+      await write(addr,data.slice(0,at===RESOURCE?0x830000:19));
+      throw Error('断线');
+    };
+    await assert.rejects(f.install(),/断线/);
+    f.io.write=write;
+    f.writes.length=0;
+    f.args.packageId='firmware-2';
+    await assert.rejects(f.install(),/同一个固件包/);
+    assert.deepEqual(f.writes,[]);
+    f.args.packageId='firmware-1';
+    await f.install();
+    assert.equal(f.count,at===SAVE?2:1);
+    assert.equal(f.writes.at(-1),TABLE);
+    assert.equal(f.journal.pending,undefined);
+  }
+});
+
+test('微雪首次安装：普通更新、旧档迁移、空白板均不会出现清除确认，无表残留数据停止',async()=>{
+  for (const source of ['old','new','blank','no-table']) {
+    const f=fixture(source==='no-table'?'blank':source);
+    f.args.confirmInstall=assert.fail;
+    f.args.packageId='firmware-1';
+    if (source==='no-table') {
+      f.flash[0x20000]=0xe9;
+      await assert.rejects(f.install(),/仍有数据/);
+      assert.deepEqual(f.writes,[]);
+    } else {
+      await f.install();
+      assert.equal(f.flash[NVS],source==='blank'?255:nvs()[0]);
+      assert.equal(f.flash[PHOTOS],{new:30,old:19,blank:255}[source]);
+    }
+  }
+});

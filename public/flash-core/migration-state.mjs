@@ -23,7 +23,7 @@ async function isBlank(io,address,size,md5) {
 
 // 旧资源镜像启用了 SPIFFS 的位置签名，每块的签名都与容量、块号有关。
 // 即使待搬移的相册尚未格式化，也能识别旧资源被局部替换的情况。
-function oldResourceBlock(bytes,address,layout) {
+export function oldResourceBlock(bytes,address,layout) {
   const blocks = (layout === 'claw' ? 0x400000 : 0x900000) / SECTOR;
   const index = (address - GAME) / SECTOR;
   return (bytes[252] | bytes[253] << 8) === ((0x0529 ^ 256 ^ (blocks - index)) & 0xffff);
@@ -58,7 +58,7 @@ export async function inspectMigrationState(io,md5,journal) {
   const file = phase === undefined ? undefined : await journal.get(mac);
   const sha256 = file?.sha256;
   if (phase && !file) throw Error('迁移记录已变化，请重新连接。');
-  if (phase && phase !== 'backed-up') return {state:'pending',mac,phase,sha256};
+  if (phase && phase !== 'backed-up') return {state:'pending',mac,phase,sha256,firstInstall:Boolean(file.initialTable)};
 
   const table = await read(io,core.TABLE_OFFSET,core.TABLE_SIZE);
   const layout = recognizeLayout(table,md5);
@@ -77,6 +77,6 @@ export async function inspectMigrationState(io,md5,journal) {
     try { core.parsePartitions(table,md5,chip.flashSize); }
     catch { uncertain = true; }
   }
-  if (uncertain) return {state:'uncertain',mac,sha256};
+  if (uncertain) return {state:'uncertain',mac,sha256,table};
   return {state:phase === 'backed-up' ? 'backed-up' : 'normal',mac,sha256};
 }

@@ -613,3 +613,33 @@ test('整包写入等待持久阶段和每个镜像的校验，提交表中断�
   await reconnect.close();
   assert.equal(board.resets,0);
 });
+
+test('微雪首次安装：USB 会话先核对全部镜像，取消不写入，坏包不显示确认框',async t=>{
+  const board=await migrationBoard(t);
+  board.memory.set(table([
+    {label:'nvs',type:1,subtype:2,offset:0x9000,size:0x5000},
+    {label:'factory',type:0,subtype:0,offset:0x10000,size:0x300000},
+  ]),0x8000);
+  board.memory[0x10000]=0xe9;
+  const {resource}=serveLitePackage(t);
+  const session=await board.connect();
+  const verified=new Set();
+  const progress=e=>{ if(e.stage==='verify') verified.add(e.file); };
+  let prompts=0;
+  const selection={project:'stickmon',device:'waveshare-v2',confirmInstall:async({backup})=>{
+    assert.equal(typeof backup,'function');
+    assert.ok(verified.has('resource.bin'));
+    prompts++;
+    return false;
+  }};
+  resource[0]^=1;
+  await assert.rejects(session.flash('manifest.json',progress,selection),/SHA-256/);
+  assert.equal(prompts,0);
+  resource[0]^=1;
+  verified.clear();
+  await assert.rejects(session.flash('manifest.json',progress,selection),{name:'InstallCancelled'});
+  assert.equal(prompts,1);
+  await session.close();
+  assert.deepEqual(board.writes,[]);
+  assert.equal(board.resets,1);
+});
