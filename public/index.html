@@ -171,7 +171,7 @@
     <div class="dbg-modal">
       <div class="dbg-head">
         <b id="dbg-title"></b>
-        <span id="dbg-status" class="hint"></span>
+        <span id="dbg-status" class="hint" role="status"></span>
         <span class="dbg-ops">
           <button class="btn secondary small" id="dbg-conn"></button>
           <button class="btn secondary small" id="dbg-clear"></button>
@@ -203,6 +203,7 @@
 <script>window.STICKMON_PAGE_VERSION = location.hostname.includes('.dev.') ? 'dev' : 'prod';</script>
 <script type="module">
 import '/assets/flasher-i18n.js';
+import {isSupported as supportsUsbPort} from '/assets/flash-core/usb-port.mjs';
 import '/assets/flasher-manifest.js';
 import '/assets/analytics.js';
 import '/assets/online.js';
@@ -466,7 +467,7 @@ function renderFirmwares(firmwares, combo) {
   historyBox.hidden=firmwares.length<2;
   historyBox.querySelector('summary span').textContent='共 '+(firmwares.length-1)+' 个版本';
   byId('save-toggle').hidden=true;
-  byId('detect-shortcut').hidden=!navigator.serial?.requestPort;
+  byId('detect-shortcut').hidden=!supportsUsbPort();
   const cover = firmwares.find(fw => fw.image)?.image;
   document.querySelector('.game-picture').innerHTML = artwork(cover, combo.game.coverUrl);
   document.body.classList.toggle('has-dock', Boolean(firmwares.length));
@@ -1117,7 +1118,7 @@ document.addEventListener('click', event => { if (!menu.contains(event.target)) 
 menu.addEventListener('keydown', event => {
   if (event.key === 'Escape') { menu.open=false; menu.querySelector('summary').focus(); }
 });
-byId('dbg-entry').disabled = !('serial' in navigator);
+byId('dbg-entry').disabled = !supportsUsbPort();
 for (const id of ['dbg-entry','detect-entry']) {
   const entry = byId(id);
   entry.onclick = async () => {

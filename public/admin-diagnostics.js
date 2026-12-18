@@ -22,7 +22,8 @@
     summary.append(row); item.append(summary);
     const detail = el('div'); detail.className='detect-detail';
     detail.append(el('p',browser.name+' · '+browser.os+' · '+(browser.secure?'安全上下文':'非安全上下文')+
-      ' · Web Serial '+(browser.serial?'可用':'不可用')+(browser.policy===false?' · 权限策略禁止串口':'')));
+      (browser.transport === 'usb' ? ' · WebUSB' : ' · Web Serial '+(browser.serial?'可用':'不可用'))+
+      (browser.policy===false?' · 权限策略禁止串口':'')));
     if (record.chip) detail.append(el('p',[record.chip,record.bytes && record.bytes/1048576+' MiB',record.checksum].filter(Boolean).join(' · ')));
     if (record.status !== 'read') detail.append(el('p','检测阶段：'+stages[record.stage]));
     if (record.error) detail.append(el('p',record.error));

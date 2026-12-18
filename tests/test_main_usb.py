@@ -178,6 +178,64 @@ class MainUsbTest(unittest.TestCase):
         self.assertEqual(p.evaluate('window.written.url'),'/files/old/manifest.json')
         self.assertEqual(self.installs,[('/api/firmwares/old/installed',{'receipt':'test-ticket'})])
 
+    def test_mobile_usb_tools_and_quiet_connection_failures(self):
+        p=self.page
+        reports=[]
+        def report(route):
+            reports.append(route.request.post_data_json)
+            route.fulfill(json={'id':'D7'})
+        p.route(SITE+'api/device-diagnostics',report)
+        p.add_init_script("""
+          Object.defineProperty(navigator,'userAgent',{value:'Android'});
+          Object.defineProperty(navigator,'serial',{value:undefined});
+          Object.defineProperty(navigator,'usb',{value:{async requestDevice({filters}){
+            if(filters[0].classCode!==2 || filters[0].subclassCode!==2) throw Error('wrong filter');
+            window.prompts=(window.prompts||0)+1;
+            return {vendorId:0x303a,productId:0x1001};
+          }}});
+        """)
+        p.goto(SITE+'games/stickmon')
+        p.locator('#detect-shortcut').click()
+        expect(p.locator('#detect-select')).to_be_visible()
+        p.evaluate("""() => {
+          window.connectDeviceDiagnostics=async port=>{
+            if(window.prompts===1 || port.getInfo().usbVendorId!==0x303a) throw Error('connect failed');
+            return {chip:'ESP32-S3',capacity:async()=>16777216,readTable:async()=>{
+              const table=new Uint8Array(4096).fill(255);
+              table.fill(0,0,32);
+              table.set([0xaa,0x50,1,2,0,0x90,0,0,0,0x60,0,0,110,118,115],0);
+              return table;
+            },close:async()=>({resetFailed:false})};
+          };
+        }""")
+        p.locator('#detect-select').click()
+        expect(p.locator('#detect-result')).to_contain_text('设备连接失败')
+        expect(p.locator('#detect-upload')).to_be_empty()
+        p.locator('#detect-select').click()
+        expect(p.locator('#detect-upload')).to_contain_text('D7')
+        p.locator('#detect-close').click()
+        self.assertEqual([(r['status'],r['browser']['transport']) for r in reports],[('read','usb')])
+
+        p.locator('#tools-menu summary').click()
+        p.locator('#dbg-entry').click()
+        expect(p.locator('#dbg-overlay')).to_be_visible()
+        p.evaluate("""async () => {
+          const {CdcPort}=await import('/assets/flash-core/cdc.mjs');
+          CdcPort.prototype.open=async function({baudRate}){
+            this.readable=new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('log '+baudRate))}});
+          };
+          CdcPort.prototype.close=async function(){window.closedCount++};
+        }""")
+        p.locator('#dbg-conn').click()
+        expect(p.locator('#dbg-log')).to_contain_text('log 115200')
+        p.locator('#dbg-conn').click()
+        expect(p.locator('#dbg-status')).to_have_text('未连接')
+        p.locator('#dbg-conn').click()
+        expect(p.locator('#dbg-status')).to_contain_text('已连接')
+        p.locator('#dbg-close').click()
+        p.wait_for_function('window.closedCount===2 && !StickMonDeviceBackup.serialInUse()')
+        self.assertEqual(p.evaluate('window.prompts'),4)
+
     def test_mobile_usb_and_desktop_handoff(self):
         p=self.page
         p.add_init_script("Object.defineProperty(navigator,'userAgent',{value:'Android'})")

@@ -8,7 +8,8 @@ const root = path.resolve(__dirname, '..');
 const source = path.join(root, 'public');
 const pages = { home: 'index.html', account: 'account.html' };
 const entries = {
-  esptool: 'vendor/esptool-0.7.0.js', save: 'save.mjs',
+  esptool: 'vendor/esptool-0.7.0.js', transport: 'flash-core/esp-transport.mjs',
+  save: 'save.mjs',
   flash: 'main-flash.mjs', tools: 'tools.mjs',
   simulator: 'simulator.js', 'legacy-flash': 'vendor/esp-web-tools/install-button.js',
 };

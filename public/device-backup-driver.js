@@ -11,7 +11,7 @@
     };
     root.DeviceBackupMd5 = md5;
     root.connectDeviceBackup = async port => api.connect(port,await import('/assets/vendor/esptool-0.7.0.js'),md5);
-    root.connectDeviceDiagnostics = async port => api.connect(port,await import('/assets/vendor/esptool-0.7.0.js'),md5,'diagnostics');
+    root.connectDeviceDiagnostics = async port => api.connect(port,await import('/assets/flash-core/esp-transport.mjs'),md5,'diagnostics');
     root.connectDevicePhotoRepair = async port => api.connect(port,await import('/assets/vendor/esptool-0.7.0.js'),md5,'repair');
   }
 })(typeof globalThis === 'object' ? globalThis : this,function(C, R) {

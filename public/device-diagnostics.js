@@ -1,4 +1,6 @@
 'use strict';
+import {portApi, isSupported, selectPort, withPortLock} from './flash-core/usb-port.mjs';
+
 export const openDiagnostics = (() => {
   const byId = id => document.getElementById(id);
   const menu = byId('tools-menu'), dialog = byId('detect-dialog'), retry = byId('detect-retry');
@@ -16,8 +18,9 @@ export const openDiagnostics = (() => {
       /Windows/.test(ua) ? 'Windows' : /Macintosh/.test(ua) ? 'macOS' : /CrOS/.test(ua) ? 'ChromeOS' : /Linux/.test(ua) ? 'Linux' : '未知系统';
     const policy = document.permissionsPolicy || document.featurePolicy;
     const serial = typeof navigator.serial?.requestPort === 'function';
-    const known = policy?.allowsFeature && (policy.features?.().includes('serial') || serial);
-    return {name,os,secure:window.isSecureContext,serial,policy:known ? policy.allowsFeature('serial') : null};
+    const transport = portApi();
+    const known = transport && policy?.allowsFeature && (!policy.features || policy.features().includes(transport));
+    return {name,os,secure:window.isSecureContext,serial,transport,policy:known ? policy.allowsFeature(transport) : null};
   }
   async function send(report) {
     const response = await fetch('/api/device-diagnostics', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -74,7 +77,10 @@ export const openDiagnostics = (() => {
     line('detect-warning', report.resetWarning && T.manualReset);
     select.textContent = T.reselect;
     select.hidden = !['failed','busy','cancelled'].includes(report.status);
-    void submit(report);
+    // 选择、授权或连接失败时没有实机信息，不上报，也不生成空编号。
+    if (report.status === 'read' || (report.status === 'failed' && ['identity','table'].includes(report.stage))) {
+      void submit(report);
+    }
   }
   async function inspect(port, report) {
     report.stage = 'connect';
@@ -111,7 +117,7 @@ export const openDiagnostics = (() => {
     dialog.showModal();
     if (!browser.secure) current.status = 'insecure';
     else if (browser.policy === false) current.status = 'policy';
-    else if (!browser.serial) current.status = 'unsupported';
+    else if (!isSupported()) current.status = 'unsupported';
     if (current.status !== 'pending') finish(current);
     else select.focus();
   };
@@ -130,22 +136,16 @@ export const openDiagnostics = (() => {
         report.status = 'busy';
       } else {
         // 直接在点击事件中请求串口，保留浏览器要求的用户激活状态。
-        const choice = navigator.serial.requestPort();
-        void send(report).catch(() => {});
-        const port = await choice;
+        const port = await selectPort();
         if (!port) report.status = 'cancelled';
         else {
           result.textContent = T.pending;
-          if (navigator.locks) {
-            await navigator.locks.request('stickmon-device-backup-serial',{ifAvailable:true},async lock => {
-              if (lock) entries = await inspect(port, report);
-              else report.status = 'busy';
-            });
-          } else entries = await inspect(port, report);
+          const acquired = await withPortLock(async () => { entries = await inspect(port, report); });
+          if (!acquired) report.status = 'busy';
         }
       }
     } catch (error) {
-      report.status = report.stage === 'select' && error.name === 'NotFoundError' ? 'cancelled' : 'failed';
+      report.status = report.stage === 'select' && ['NotFoundError','AbortError'].includes(error.name) ? 'cancelled' : 'failed';
       if (report.status === 'failed') {
         report.error = String(error.message || error.name).replace(/^partitions\.bin\s*/, '').replace(/，请重新上传.*$/, '')
           .replace(/https?:\/\/\S+/gi, '[URL]').replace(/\b(?:[\da-f]{2}:){5}[\da-f]{2}\b/gi, '[MAC]').slice(0,240);
@@ -156,10 +156,8 @@ export const openDiagnostics = (() => {
   retry.onclick = () => { if (current && !retry.hidden) void submit(current); };
   close.onclick = () => {
     if (close.disabled) return;
-    const report = current;
     current = null;
     dialog.close();
-    if (report?.status === 'pending') void submit({...report,status:'cancelled',stage:'select'});
   };
   dialog.addEventListener('cancel', event => event.preventDefault());
   return open;

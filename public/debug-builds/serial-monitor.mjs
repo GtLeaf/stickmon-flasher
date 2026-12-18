@@ -1,5 +1,5 @@
 // 只读取应用串口。打开、读循环和关闭共用同一次任务，交出端口前等待它结束。
-export function createSerialReader(onText, onState) {
+export function createSerialReader(onText, onState, onConnected) {
   let active;
   async function read(job, port) {
     let opened = false;
@@ -11,6 +11,7 @@ export function createSerialReader(onText, onState) {
       if (job.stopping) return;
       job.reader = port.readable.getReader();
       onState('已连接，等待设备日志');
+      onConnected?.();
       while (!job.stopping) {
         const {value, done} = await job.reader.read();
         if (done) break;
@@ -40,6 +41,7 @@ export function createSerialReader(onText, onState) {
       const job = active = {stopping:false};
       onState('正在打开串口…');
       job.done = read(job, port);
+      return job.done;
     },
     async stop() {
       const job = active;

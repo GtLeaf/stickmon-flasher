@@ -25,17 +25,22 @@ test('报告按点击去重、管理员编号搜索、保留真实容量与校�
   const post=data=>fetch(root+'/device-diagnostics',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...base,...data})});
   const list=async query=>(await fetch(root+'/admin/device-diagnostics'+query,{headers:{authorization:'test'}})).json();
   assert.equal((await fetch(root+'/admin/device-diagnostics')).status,401);
-  assert.equal((await (await post({})).json()).id,'D1');
+  for (const [status,stage] of [['pending','select'],['cancelled','select'],['busy','select'],
+      ['failed','select'],['failed','connect'],['policy','browser'],['unsupported','browser']]) {
+    assert.deepEqual(await (await post({status,stage})).json(),{ignored:true});
+  }
+  assert.equal(backups,0);
+  assert.deepEqual((await list('')).records,[]);
   const bytes=table([{label:'resources',type:1,subtype:0x82,offset:0x620000,size:0x900000},
     {label:'photos',type:1,subtype:0x81,offset:0xf20000,size:0xd0000},
     {label:'extra',type:1,subtype:1,offset:0x1000000,size:4096}]).subarray(0,0xc00);
   const read={chip:'ESP32-S3',bytes:32*1048576,status:'read',stage:'table',table:Buffer.from(bytes).toString('base64')};
-  for (const update of [read,{},read]) {
+  for (const update of [read,read]) {
     assert.deepEqual(await (await post(update)).json(),{id:'D1',status:'read'});
   }
   const [record]=(await list('?number=d1')).records;
   assert.equal(record.layout,'独立 photos 分区');assert.equal(record.checksum,'MD5 已验证');
-  assert.equal(record.entries[2].offset,0x1000000);assert.equal(backups,2);assert.equal(record.key,undefined);
+  assert.equal(record.entries[2].offset,0x1000000);assert.equal(backups,1);assert.equal(record.key,undefined);
   const key=()=>randomBytes(16).toString('hex');
   const noDigest=bytes.slice();noDigest.fill(255,96);
   await post({...read,key:key(),table:Buffer.from(noDigest).toString('base64')});
@@ -49,13 +54,18 @@ test('报告按点击去重、管理员编号搜索、保留真实容量与校�
   assert.equal((await post({key:'invalid'})).status,400);
   const session = key();
   const submit = async data => (await post({...data,key:session})).json();
-  const cancelled = await submit({status:'cancelled',attempt:1});
-  const retry = await submit({...read,table:Buffer.from(noDigest).toString('base64'),attempt:2});
-  assert.deepEqual(retry,{id:cancelled.id,status:'read'});
-  assert.deepEqual(await submit({status:'failed',attempt:1}),retry);
-  assert.deepEqual(await submit({status:'cancelled',attempt:2}),retry);
+  const browser = {...base.browser,os:'Android',serial:false,transport:'usb'};
+  const failed = await submit({status:'failed',stage:'table',attempt:1,browser,error:'MD5'});
+  assert.equal(failed.status,'failed');
+  const retry = await submit({...read,table:Buffer.from(noDigest).toString('base64'),attempt:2,browser});
+  assert.deepEqual(retry,{id:failed.id,status:'read'});
+  assert.deepEqual(await submit({status:'failed',stage:'identity',attempt:1}),retry);
+  assert.deepEqual(await submit({status:'failed',stage:'connect',attempt:3}),{ignored:true});
+  const [saved]=(await list('?number='+retry.id)).records;
+  assert.equal(saved.status,'read');
+  assert.equal(saved.browser.transport,'usb');
   assert.equal((await post({attempt:-1})).status,400);
-  for (let i=0;i<101;i++) await post({key:key(),status:'unsupported',stage:'browser'});
+  for (let i=0;i<101;i++) await post({key:key(),status:'failed',stage:'table',error:'MD5'});
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM device_diagnostics').get().n,100);
   assert.deepEqual((await list('?number=D1')).records,[]);
   const pages = [];

@@ -17,6 +17,7 @@ function normalize(body) {
       ![true,false,null].includes(browser.policy)) throw Error('invalid browser');
   const report = {browser:{name:bounded(browser.name,64), os:bounded(browser.os,40),
     secure:browser.secure, serial:browser.serial, policy:browser.policy}, stage};
+  if (['usb','serial'].includes(browser.transport)) report.browser.transport = browser.transport;
   if (body.error) report.error = bounded(body.error,240);
   if (body.resetWarning === true) report.resetWarning = true;
   if (body.chip) report.chip = bounded(body.chip,32);
@@ -45,6 +46,10 @@ function register(app, db, {apiLimiter, requireAdmin, backup}) {
     try { record = normalize(req.body); }
     catch { return res.status(400).json({error:'检测报告格式无效'}); }
     const {key,attempt,status,report} = record;
+    // 兼容旧页面的预上报、用户取消和连接失败，不占用检测编号与最近 100 条名额。
+    if (status !== 'read' && !(status === 'failed' && ['identity','table'].includes(report.stage))) {
+      return res.json({ignored:true});
+    }
     // 同一弹窗按尝试序号更新，迟到的请求和重复上报不能覆盖结果。
     const result = db.prepare(`INSERT INTO device_diagnostics(request_key,created_at,status,report,attempt) VALUES(?,?,?,?,?)
       ON CONFLICT(request_key) DO UPDATE SET status=excluded.status, report=excluded.report, attempt=excluded.attempt

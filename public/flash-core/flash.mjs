@@ -1,6 +1,6 @@
 // 调试包的 USB 烧录入口。下载与布局校验全部完成后才开始擦写已声明的地址。
 import {migrationProtocol} from './migration-protocol.mjs';
-import { ESPLoader, Transport } from '../vendor/esptool-0.7.0.js';
+import { ESPLoader, Transport as FlashTransport } from './esp-transport.mjs';
 import * as spark from '../vendor/spark-md5-3.0.2.js';
 import { validateManifest, resolveParts } from './package-v2.mjs';
 import * as saves from './save-core.mjs';
@@ -10,7 +10,8 @@ import { inspectMigrationState } from './migration-state.mjs';
 import { prepareFlash } from './migration.mjs';
 import { verifyFirstBoot } from './boot-check.mjs';
 import { queryResourceIdentity, targetResourceIdentity } from './sdgoods-resources.mjs';
-import { CdcPort } from './cdc.mjs';
+import { selectPort } from './usb-port.mjs';
+export { selectPort, isSupported } from './usb-port.mjs';
 
 // 每条读命令只请求一个 stub 数据包，等摘要核对完才请求下一包。
 const READ_BLOCK = 4096;
@@ -24,43 +25,6 @@ function md5(bytes) {
 }
 
 export const decodeBackup = (file, device) => saves.decodeBackup(file, device, md5);
-
-function useWebUSB() {
-  const android = navigator.userAgentData?.platform === 'Android' || /Android/i.test(navigator.userAgent);
-  return !!navigator.usb?.requestDevice && (android || !navigator.serial?.requestPort);
-}
-
-export function isSupported() {
-  return !!(globalThis.isSecureContext && globalThis.crypto?.subtle &&
-    (navigator.serial?.requestPort || navigator.usb?.requestDevice));
-}
-
-class FlashTransport extends Transport {
-  async connect(...args) {
-    await super.connect(...args);
-    this.opened = true;
-  }
-
-  async write(data) {
-    // 固定版 Transport.write 在拔线异常时会遗留 writer 锁，使下一次连接永久等待。
-    const writer = this.device.writable?.getWriter();
-    if (!writer) throw Error('USB 串口已断开。');
-    try { await writer.write(this.slipWriter(data)); }
-    finally { writer.releaseLock(); }
-  }
-
-  async disconnect() {
-    if (!this.opened) return;
-    // 读取失败时 cancel() 可能拒绝，但仍需等待 readLoop 的 finally 释放锁并关闭串口。
-    if (this.device.readable?.locked) {
-      try { await this.reader?.cancel(); } catch { /* 拔线或读取器已释放 */ }
-    }
-    await this.waitForUnlock(20);
-    await this.device.close();
-    this.opened = false;
-    this.reader = undefined;
-  }
-}
 
 function imageLabel(file) {
   const names = {'@bootloader':'引导程序','@partitions':'分区表',otadata:'启动配置',
@@ -104,14 +68,6 @@ async function readRecoveryFile(blob) {
   catch { throw Error('无法读取迁移原件，请选择原机的备份文件。'); }
   if (!file || typeof file !== 'object' || Array.isArray(file)) throw Error('迁移原件格式无效。');
   return file;
-}
-
-export async function selectPort() {
-  if (!isSupported()) throw Error('请在 HTTPS 页面使用支持 USB 串口的浏览器。');
-  // 必须直接在点击事件中打开授权框；Android 即使提供蓝牙 Web Serial 也使用 USB 选择器。
-  return useWebUSB()
-    ? new CdcPort(await navigator.usb.requestDevice({ filters: [{ classCode: 2, subclassCode: 2 }] }))
-    : await navigator.serial.requestPort();
 }
 
 export async function connect(log = () => {}, journal = openMigrationJournal(), selectedPort, probeSdgoods = false) {

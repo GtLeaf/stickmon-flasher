@@ -368,6 +368,15 @@ body.ad-preview-on { overflow: hidden; }
   color: var(--text); white-space: pre-wrap; word-break: break-all;
 }
 
+@media (max-width: 580px) {
+  .dbg-modal { width: 94vw; height: 85dvh; }
+  .dbg-head { flex-wrap: wrap; gap: 8px; padding: 12px; }
+  .dbg-ops { width: 100%; margin: 0; flex-wrap: wrap; }
+  .dbg-ops .btn { flex: 1 0 auto; min-height: 44px; padding: 8px; }
+  .dbg-log { min-height: 0; padding: 10px; overscroll-behavior: contain; }
+  #detect-select, #detect-retry { width: 100%; min-height: 44px; }
+}
+
 /* ---- 拖拽上传区 ---- */
 .drop-zone {
   border: 2px dashed var(--line);

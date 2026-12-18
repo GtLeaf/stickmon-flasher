@@ -147,6 +147,8 @@ async function handleEvents(req, res) {
 
   const duplicates = [];
   const events = body.events.filter((event) => {
+    // 旧页面仍可能混发串口连接失败事件，只丢弃这一项，保留同批的其他事件。
+    if (event.event === 'serial_connect_failed') return false;
     if (seenEventIds.has(event.event_id)) {
       duplicates.push(event.event_id);
       return false;
