@@ -142,7 +142,8 @@ export async function connect(log = () => {}, journal = openMigrationJournal(), 
     safeToReset = undefined;
     const plan = await prepareFlash({
       io:storage, device:selection.device, project:selection.project, images:pkg.images, md5, report, journal, recoveryFile, finishBlankInstall:selection.finishBlankInstall,
-      confirmInstall:pkg.manifest.saveMigration === 'v2-lite-1' ? selection.confirmInstall : undefined,
+      confirmInstall:pkg.manifest.saveMigration && pkg.manifest.saveMigration === migrationProtocol(selection.device)
+        ? selection.confirmInstall : undefined,
       runningResources, targetResources:runningResources && await targetResourceIdentity(pkg),
       packageId:[pkg.url.pathname,...pkg.manifest.files.map(file => file.sha256)].join('/'),
       onBackup:blob => progress({stage:'backup-ready',blob}),

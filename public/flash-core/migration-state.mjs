@@ -1,6 +1,7 @@
 // 仅检查设备现状。刷入、备份、恢复和断开连接共用这个判断。
 import * as shared from '../device-backup-core.js';
 import {recognizeLayout,validateChip} from './save-core.mjs';
+import {sdgoodsDynamicSlots} from './sdgoods-slots.mjs';
 import {isPhotoConfig} from './preflight-extract.mjs';
 
 const core = shared.default || globalThis.DeviceBackupCore;
@@ -75,7 +76,7 @@ export async function inspectMigrationState(io,md5,journal) {
     }
   } else if (!layout) {
     try { core.parsePartitions(table,md5,chip.flashSize); }
-    catch { uncertain = true; }
+    catch { uncertain = capacity !== 32 || !sdgoodsDynamicSlots(table,md5); }
   }
   if (uncertain) return {state:'uncertain',mac,sha256,table};
   return {state:phase === 'backed-up' ? 'backed-up' : 'normal',mac,sha256};

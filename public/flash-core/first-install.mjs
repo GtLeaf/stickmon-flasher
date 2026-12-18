@@ -1,7 +1,8 @@
-// 微雪首次安装只接受可完整校验的其他布局。这里仅读取设备，不使用原表提供的写入地址。
+// 首次安装只接受可完整校验的其他布局。这里仅读取设备，不使用原表提供的写入地址。
 import * as shared from '../device-backup-core.js';
 import * as usb from '../usb-partition-table.js';
 import {isPhotoConfig} from './preflight-extract.mjs';
+import {sdgoodsDynamicSlots} from './sdgoods-slots.mjs';
 import {oldResourceBlock} from './migration-state.mjs';
 
 const core = shared.default || globalThis.DeviceBackupCore;
@@ -11,7 +12,7 @@ const sector = 4096;
 const scanBlock = 256 * 1024;
 const photoEnds = [[0x710000,0xd0000],[0xff0000,0xd0000],[0x1000000,0x5d0000]];
 const decoder = new TextDecoder('latin1');
-const marker = /stickmon|state_[ab]\0|save_archive|room_photo|SAVE-[AB]  BIN|save-[ab]\.bin/i;
+const marker = /stickmon|SVC2[\s\S]{12}NOMS|SMPH\x01\x00\x2c\x00|state_[ab]\0|save_archive|room_photo|SAVE-[AB]  BIN|save-[ab]\.bin/i;
 
 // 仅供弹窗展示，不输出 NVS 内容、MAC 或整机镜像。
 export function partitionSummary(table) {
@@ -31,13 +32,15 @@ function unsafeEntry({type,subtype,flags,label,offset}) {
   // 其他固件也常用 resources 等通用名称，结合已发布布局的地址判断。
   return /stickmon|gamesave|brainfs|resmeta/i.test(label) ||
     (/resources/i.test(label) && [0x620000,0x710000].includes(offset)) ||
-    (/photos|userdata/i.test(label) && [0x640000,0xf20000].includes(offset));
+    (/photos|userdata/i.test(label) && [0x640000,0xf20000,0x1e20000].includes(offset));
 }
 
-function inspectionRanges(entries) {
+function inspectionRanges(entries,sdgoods) {
   // 除原表声明的全部 NVS 和应用头，还要查旧表被替换后可能残留的游戏数据。
   const areas = [[0x9000,0x6000],[0x620000,0x20000],[0x20000,sector],[0x320000,sector],
     [0x640000,sector],[0x710000,sector],[0xf20000,sector],[0xa30000,sector]];
+  // 谷仓历史两种布局的 userdata 和 resmeta 都在新资源范围内，整段检查。
+  if (sdgoods) areas.push([0xf20000,0xd0000],[0x1e20000,0x1d0000]);
   for (const [end] of photoEnds) areas.push([end-sector,sector]);
   for (const e of entries) {
     if (e.type === 1 && e.subtype === 2) areas.push([e.offset,e.size]);
@@ -60,17 +63,23 @@ export async function confirmFirstInstall({io,chip,table,md5,read,confirm,resumi
     throw error;
   };
   // 同时要求 MD5、唯一标签、合法地址/边界和完整的结束填充。无校验的表可能只是写入前缀。
+  const sdgoods = chip.flashSize === 32*MB;
   let entries;
   try {
     entries = core.parsePartitions(table,md5,chip.flashSize);
-    parser.parse(table,16,core.TABLE_OFFSET,md5);
-  } catch { blocked(); }
+    parser.parse(table,chip.flashSize/MB,core.TABLE_OFFSET,md5);
+  } catch {
+    entries = sdgoods && sdgoodsDynamicSlots(table,md5);
+    if (!entries) blocked();
+  }
   const apps = entries.filter(e=>e.type === 0 && (e.subtype === 0 || (e.subtype >= 16 && e.subtype <= 31)));
   if (!apps.length || entries.some(unsafeEntry)) blocked();
 
-  const ranges = inspectionRanges(entries);
+  const ranges = inspectionRanges(entries,sdgoods);
   const total = ranges.reduce((sum,[start,end])=>sum+end-start,0);
   const inspected = [];
+  // 谷仓历史用户区合计超过 2 MiB。整块为空时用设备摘要确认，避免通过串口传输空数据。
+  const blankHash = sdgoods && io.digest ? md5(new Uint8Array(scanBlock).fill(255)) : null;
   let appFound = false;
   let done = 0, lastPercent = 0;
   function advance(bytes) {
@@ -84,11 +93,18 @@ export async function confirmFirstInstall({io,chip,table,md5,read,confirm,resumi
     let tail = '';
     for (let at=start; at<end; at+=scanBlock) {
       const size = Math.min(scanBlock,end-at);
+      if (blankHash && size===scanBlock && await io.digest(at,size)===blankHash) {
+        inspected.push([at,size,blankHash]);
+        tail = '';
+        done += size;
+        advance(done);
+        continue;
+      }
       const data = await read(at,size,p=>advance(done+size*p/100));
       const text = tail + decoder.decode(data);
       if (marker.test(text)) blocked();
       // 保留超过最长存档标记的尾部，避免漏掉跨块、跨相邻分区的标记。
-      tail = text.slice(-16);
+      tail = text.slice(-32);
       const contains = address => address >= at && address < at+size;
       if (apps.some(e=>contains(e.offset) && data[e.offset-at] === 0xe9)) appFound = true;
       // 分块边界和检测位置都按扇区对齐，合并后仍按原绝对地址检查。

@@ -306,7 +306,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   let phase = pending && await journal.phase(chip.mac);
   // 只有持久记录还在首次写入之前，才可以释放这次采集，下次总是以实机当前存档为准。
   if (phase === 'backed-up') {
-    if (!current && !freshTable && target === 'new' && confirmInstall) {
+    if (!current && !freshTable && alignedLayout(target) && confirmInstall) {
       throw Error('设备仍有其他布局的迁移备份，请核对原设备后再操作。');
     }
     await journal.finish(chip.mac,pending.sha256,'backed-up');
@@ -315,7 +315,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   const previousTarget = pending && await journal.target?.(chip.mac);
   if (previousTarget && previousTarget !== packageId) throw Error('请选回上次迁移的同一个固件包，再继续迁移。');
   const firstRecord = pending?.format === 'stickmon-blank-install' && Boolean(pending.initialTable);
-  if (firstRecord && (target !== 'new' || !packageId || previousTarget !== packageId ||
+  if (firstRecord && (!alignedLayout(target) || !packageId || previousTarget !== packageId ||
       recoveryFile || (current && current !== target))) throw Error('请用原设备和上次选择的固件继续首次安装。');
   const initializing = firstRecord && phase === 'initializing-install';
   if (pending && !initializing && phase !== 'legacy' && !phases.includes(phase)) throw Error('本机迁移记录发生变化，请重新连接。');
@@ -340,7 +340,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
       (sameSource && !['initializing-install','writing-firmware','firmware-verified','writing-table'].includes(phase)))) {
     throw Error('首次安装记录与设备分区不符，请核对设备。');
   }
-  const firstInstall = !current && !freshTable && target === 'new' && !recoveryFile &&
+  const firstInstall = !current && !freshTable && alignedLayout(target) && !recoveryFile &&
     typeof confirmInstall === 'function' && packageId && (!continuing || initializing);
   const stage = label => {
     report(label,0);
@@ -411,7 +411,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
       file = await makeBackup(device,chip,table,nvs,label,userData);
     } else {
       if (!firstInstall) {
-        if (target === 'new' && confirmInstall) {
+        if (alignedLayout(target) && confirmInstall) {
           const empty = blank(MB);
           for (let at=0;at<chip.flashSize;at+=MB) {
             report('正在确认空白设备',Math.floor(at*100/chip.flashSize));
@@ -455,7 +455,7 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
     // 只初始化目标布局需要的区域。旧相册地址归入资源包，先置空以复用空板续刷校验。
     // 保留原表直到固件全部写完，旧备用应用的首扇区失效后无法被误启动。
     for (const [at,size] of [[NVS,NVS_SIZE],[0x11000,4096],[GAME,GAME_SIZE+PHOTO_SIZE],
-        [OLD_PHOTOS,PHOTO_SIZE],[0xff0000,0x10000],[0x320000,4096]]) {
+        [OLD_PHOTOS,PHOTO_SIZE],[chip.flashSize-0x10000,0x10000],[0x320000,4096]]) {
       const empty = blank(size);
       if (!await matches(io,at,empty,md5)) await writeChecked(at,empty,'初始化设备存储');
     }

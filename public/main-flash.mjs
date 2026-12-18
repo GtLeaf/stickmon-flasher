@@ -139,8 +139,9 @@ export function install(fw,device,track) {
   function confirmInstall({backup:readImage,resuming}) {
     return new Promise((resolve,reject)=>{
       title.textContent = T.firstInstall;
-      show(resuming ? T.repeatInit : T.foreign);
-      warning.textContent = T.clearWarning;
+      const sdgoods = device === 'sdgoods';
+      show(resuming ? T.repeatInit : (sdgoods ? T.foreignSdgoods : T.foreign));
+      warning.textContent = sdgoods ? T.clearSdgoods : T.clearWarning;
       bar.hidden = true;
       const options = document.createElement('div');
       options.className = 'usb-options';
@@ -180,7 +181,7 @@ export function install(fw,device,track) {
       if (readImage) {
         const save = document.createElement('button');
         save.className = 'usb-backup';
-        save.textContent = T.backupDevice;
+        save.textContent = T.backupDevice.replace('{size}',sdgoods ? '32' : '16');
         const note = document.createElement('small');
         note.textContent = T.rawNote;
         options.prepend(save,note);
@@ -297,7 +298,7 @@ export function install(fw,device,track) {
       title.textContent = T.preparing;
       const result = await io.flash(fw.usbManifestUrl,progress,
         {project:'stickmon',device,recoveryFile:original,finishBlankInstall,
-          confirmInstall:device === 'waveshare-v2' ? confirmInstall : undefined});
+          confirmInstall:['waveshare-v2','sdgoods'].includes(device) ? confirmInstall : undefined});
       if (result.bootVerified === false) {
         title.textContent = T.unverified;
         show(result.bootFailure);

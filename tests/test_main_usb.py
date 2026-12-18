@@ -1,5 +1,7 @@
 """使用真实主站页面和模拟 USB 会话，不接触设备或线上服务。"""
+import hashlib
 import json
+import subprocess
 import shutil
 import unittest
 from pathlib import Path
@@ -285,6 +287,83 @@ class MainUsbTest(unittest.TestCase):
         }''')
         expect(p.locator('#game-total b')).to_have_text('411')
         self.assertEqual(self.installs,[('/api/firmwares/abc/installed',{'receipt':'test-ticket'})])
+
+    def start_official_board(self, device, layout='factory'):
+        # 走真实主站与 flash-core，只替代硬件和固件下载。原机表与目标表都来自 Node 测试夹具。
+        self.fake = False
+        self.target = device
+        sd = device == 'sdgoods'
+        helpers = Path(__file__).resolve().parent / 'helpers'
+        board = json.loads(subprocess.check_output(['node', helpers / 'official-boards.js', device, layout]))
+        board.update(flashMB=32 if sd else 16, writes=[])
+        p = self.page
+        p.add_init_script('window.testBoard=' + json.dumps(board) + """;
+          Object.defineProperty(navigator,'serial',{value:{requestPort:async()=>({})}});
+        """)
+        p.route('**/flash-core/esp-transport.mjs', lambda r: r.fulfill(
+            path=helpers / 'official-transport.mjs', content_type='text/javascript'))
+        images = {
+            'loader.bin': (['@bootloader'], b'loader'),
+            'table.bin': (['@partitions'], bytes(board['target'])),
+            'ota.bin': (['otadata'], b'ota'),
+            'app.bin': (['ota_0', 'ota_1'] if sd else ['ota_0'], b'app'),
+            'resource.bin': (['resources'], b'R' * board['resourceSize']),
+        }
+        manifest = dict(schema=2, flashMB=board['flashMB'], bootloaderOffset=0, partitionsOffset=0x8000,
+                        saveMigration='sdgoods-lite-1' if sd else 'v2-lite-1', saveSchema=1, saveVersion=1,
+                        files=[dict(name=name, targets=targets, size=len(data), sha256=hashlib.sha256(data).hexdigest())
+                               for name, (targets, data) in images.items()])
+
+        def package(route):
+            name = urlparse(route.request.url).path.split('/')[-1]
+            if name == 'manifest.json':
+                return route.fulfill(json=manifest, headers={'X-Install-Receipt':'test-ticket'})
+            route.fulfill(body=images[name][1], content_type='application/octet-stream')
+
+        p.route('**/files/abc/*', package)
+        p.goto(SITE+'games/stickmon')
+        p.locator('.flash-btn').first.click()
+
+    def check_official_install(self, device, layout='factory'):
+        self.start_official_board(device, layout)
+        sd = device == 'sdgoods'
+        p = self.page
+        expect(p.locator('#usb-title')).to_have_text('首次安装 StickMon', timeout=15000)
+        expect(p.locator('.usb-panel [role=status]')).to_contain_text('谷仓' if sd else '微雪')
+        expect(p.get_by_role('button', name='备份整个设备')).to_contain_text('32 MB' if sd else '16 MB')
+        if sd:
+            expect(p.locator('.usb-panel .warning')).to_contain_text('插件')
+        start = p.get_by_role('button', name='初始化并刷入')
+        expect(start).to_be_disabled()
+        self.click('取消')
+        expect(p.locator('#usb-title')).to_have_text('已取消安装')
+        self.assertEqual(p.evaluate('testBoard.writes'), [])
+        self.assertEqual(self.installs, [])
+        self.click('关闭')
+        p.locator('.flash-btn').first.click()
+        expect(start).to_be_disabled(timeout=15000)
+        p.locator('.usb-panel input[type=checkbox]').check()
+        start.click()
+        expect(p.locator('#usb-title')).to_have_text('刷入完成', timeout=15000)
+        expect(p.locator('.usb-panel [role=status]')).to_have_text('设备已确认存档可读。')
+        writes = p.evaluate('testBoard.writes')
+        expected = [0, 0xf000, 0x20000] + ([0x320000] if sd else []) + [0x710000, 0x8000]
+        self.assertEqual(writes[-len(expected):], expected)
+        self.assertEqual(writes.count(0x8000), 1)
+        expect(p.locator('#game-total b')).to_have_text('411')
+        self.assertEqual(self.installs, [('/api/firmwares/abc/installed', {'receipt':'test-ticket'})])
+
+    def test_official_waveshare_install(self):
+        self.check_official_install('waveshare-v2')
+
+    def test_official_sdgoods_factory_install(self):
+        self.check_official_install('sdgoods')
+
+    def test_official_sdgoods_fixed_plugin_install(self):
+        self.check_official_install('sdgoods', 'fixed')
+
+    def test_official_sdgoods_dynamic_plugin_install(self):
+        self.check_official_install('sdgoods', 'dynamic')
 
     def test_first_install_consent(self):
         p=self.page

@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { waveshareFactory } = require('./helpers/official-boards');
 const { table, md5, nvs } = require('./helpers/device-backup-fixtures');
 
 const TABLE = 0x8000, NVS = 0x9000, SAVE = 0x620000, PHOTOS = 0x640000, RESOURCE = 0x710000, OLD = 0xf20000;
@@ -514,17 +515,8 @@ function factoryBoard(rows = [
   return {...f,rows,get count(){return f.confirmations;}};
 }
 
-// 用户反馈的微雪出厂布局。分区摘要没有 flags，覆盖普通和只读两种 NVS。
 function largeFactory(flags=0) {
-  return factoryBoard([
-    {label:'nvsfactory',type:1,subtype:2,offset:NVS,size:200*1024,flags},
-    {label:'nvs',type:1,subtype:2,offset:0x3b000,size:840*1024},
-    {label:'otadata',type:1,subtype:0,offset:0x10d000,size:8192},
-    {label:'phy_init',type:1,subtype:1,offset:0x10f000,size:4096},
-    {label:'model',type:1,subtype:0x82,offset:0x110000,size:960*1024},
-    {label:'factory',type:0,subtype:0,offset:0x200000,size:8192*1024},
-    {label:'storage',type:1,subtype:0x82,offset:0xa00000,size:6144*1024},
-  ]);
+  return factoryBoard(waveshareFactory(flags));
 }
 
 test('微雪首次安装：200 + 840 KiB 出厂 NVS 分块预检，确认前不写入',async()=>{
