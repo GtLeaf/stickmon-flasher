@@ -233,7 +233,9 @@ test('OTA 检查原始分区表，地址元数据正确也不能发布不兼容�
   // 历史数据库中已有的签名记录也必须在设置通道时重新核对表。
   db.prepare('INSERT INTO ota_releases VALUES (?,?,?,?,?,?,?)').run('old', 'fw', baseMeta.target, 'lite', 100, JSON.stringify(signed()), 1);
   assert.equal((await api('/api/admin/ota/channels/lite/stable', 'PUT', { releaseId: 'old' })).status, 400);
-  assert.equal((await api('/api/admin/firmwares/fw/state', 'PUT', { releaseStatus: 'beta', otaReleaseId: 'old' })).status, 400);
+  // 状态机按 err.status 透传：布局冲突与 manifest 链路一致为 409，拒绝与回滚语义不变。
+  const stateResponse = await api('/api/admin/firmwares/fw/state', 'PUT', { releaseStatus: 'beta', otaReleaseId: 'old' });
+  assert.equal(stateResponse.status, 409); assert.match((await stateResponse.json()).error, /OTA 分区表不兼容/);
   assert.equal(store.getFirmware(db, 'fw').releaseStatus, 'published');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM ota_channels').get().n, 0);
   // 即使旧数据库已经有指针，查询更新和直接下载也不能绕过布局检查。

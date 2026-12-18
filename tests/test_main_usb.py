@@ -265,6 +265,10 @@ class MainUsbTest(unittest.TestCase):
     def test_generic_success_counts_once(self):
         p=self.page
         self.target='stick'
+        # 点击后组件才懒加载真实弹窗 chunk，与下方 mock define 形成竞态。
+        # 拦截为空模块：真实 define 永不执行，mock 独占注册，控制台无重复定义错误。
+        p.route('**/vendor/esp-web-tools/install-dialog-*',
+                lambda route: route.fulfill(content_type='application/javascript',body='export {}'))
         p.goto(SITE+'games/stickmon')
         p.locator('esp-web-install-button .flash-btn').click()
         p.evaluate('''async () => {
