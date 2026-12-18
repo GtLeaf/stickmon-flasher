@@ -12,7 +12,7 @@ function registerDevices(app, router, db, { current, write, handle, reject, dige
   const attempts = new Map();
   const one = (sql, ...args) => db.prepare(sql).get(...args);
   const byId = id => one('SELECT * FROM player_devices WHERE id=?', id);
-  const byKey = key => one(`SELECT d.id, a.username FROM player_devices d
+  const byKey = key => one(`SELECT d.id, d.account_id, d.name, a.username FROM player_devices d
     JOIN player_accounts a ON a.id=d.account_id WHERE d.token_hash=?`, key);
   const limited = slidingWindow({ windowMs: TTL, max: 12, message: '尝试过于频繁，请稍后重试' });
   const starts = slidingWindow({ windowMs: TTL, max: 15, message: '请稍后重新配对' });
@@ -147,6 +147,7 @@ function registerDevices(app, router, db, { current, write, handle, reject, dige
     if (byKey(key)) write(() => db.prepare('DELETE FROM player_devices WHERE token_hash=?').run(key));
     res.json({ state: 'unbound' });
   }));
+  require('./player-teams').registerTeams(router, device, db, { current, write, handle, reject, byKey });
   app.use('/api/device', device);
 }
 

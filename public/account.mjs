@@ -1,6 +1,7 @@
 /** 小屋账号页。表单不加载第三方脚本，用户填写的内容只通过 DOM 属性展示。 */
 import { account, avatar, updateEntry } from './account-api.mjs';
 
+import { battleTeam } from './battle-team.mjs';
 import { gameDevices, pairSuffix, loginUrl } from './game-devices.mjs';
 
 const main = document.querySelector('main');
@@ -82,6 +83,10 @@ function renderProfile() {
     <div class="who">${avatar(user.avatar)}<div><h1></h1><p></p></div>
       <button data-open="profile">${icon('edit')}编辑资料</button>
     </div>
+    <section class="battle-team">
+      <h2>我的队伍<button type="button">刷新</button></h2>
+      <div class="settings" aria-live="polite"><p>正在读取队伍…</p></div>
+    </section>
     <h2>我的设备</h2>
     <div class="settings">${row('devices', 'phone', '游戏设备')}</div>
     <h2>账号与安全</h2>
@@ -92,6 +97,7 @@ function renderProfile() {
     </div>
     <button class="signout" data-open="logout">${icon('exit')}退出登录</button>
   </section>`;
+  battleTeam(main.querySelector('.battle-team'), dialog, show);
   main.querySelector('h1').textContent = user.nickname;
   main.querySelector('.who p').textContent = '@' + user.username;
 }

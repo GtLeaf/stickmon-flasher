@@ -44,6 +44,16 @@ function initDb(dbPath) {
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_player_devices_owner ON player_devices(account_id);
+    -- 一名玩家保留一支队伍，解绑掌机不删除账号里的队伍。
+    CREATE TABLE IF NOT EXISTS player_teams (
+      account_id TEXT PRIMARY KEY REFERENCES player_accounts(id) ON DELETE CASCADE,
+      revision TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      device_name TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '我的对战队伍',
+      members TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS player_sessions (
       id TEXT PRIMARY KEY,
       account_id TEXT NOT NULL REFERENCES player_accounts(id) ON DELETE CASCADE,

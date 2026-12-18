@@ -118,3 +118,26 @@ fieldset { border:none; min-width:0; }
 .device-secondary { width:100%; }
 .device-name { overflow-wrap:anywhere; }
 .input-box .pair-code { letter-spacing:.35em; font:bold 24px var(--mono); text-align:center; }
+
+/* 掌机上传的对战队伍 */
+.battle-team h2 button { margin:-10px 0 -10px auto; font-size:14px; color:var(--dim); font-weight:400; }
+.battle-team .settings > p { padding:20px 0; color:var(--dim); font-size:14px; }
+.squad { width:100%; text-align:left; justify-content:space-between; padding:16px 0; gap:12px; }
+.squad > span:first-child { flex:1; min-width:0; overflow-wrap:anywhere; }
+.squad small { display:block; margin-top:4px; font-size:13px; color:var(--dim); }
+.squad .details { color:var(--accent); font-size:14px; }
+.portraits { display:flex; gap:4px; }
+.portraits img, .team-info img { object-fit:contain; image-rendering:pixelated; }
+.team-info h3 { overflow-wrap:anywhere; font-size:17px; }
+.team-info .note { margin:4px 0 14px; }
+.team-info li { display:flex; gap:12px; padding:9px 0; align-items:center; border-top:1px solid var(--line); }
+.team-info li p { color:var(--dim); font-size:14px; }
+.team-actions { display:flex; margin-top:18px; gap:12px; }
+.team-actions button { flex:1; border-radius:8px; background:#30323c; }
+.team-actions button:last-child { color:#ffa69d; }
+.team-cancel { width:100%; margin-top:6px; }
+@media (max-width:640px) {
+  .squad { display:grid; grid-template-columns:1fr auto; gap:10px; }
+  .portraits { grid-row:2; grid-column:1/-1; justify-content:space-between; }
+  .portraits img { width:23%; max-width:64px; height:auto; aspect-ratio:1; }
+}

@@ -243,3 +243,76 @@ test('游戏设备配对在取消、超时后不能再确认', async t => {
     assert.equal((await device('status')).data.state, 'unbound');
   }
 });
+
+test('对战登记要求绑定和四种合法精灵，跨设备更新需核对版本，支持改名撤下', async t => {
+  const { base, db, call } = await fixture(t);
+  const { cookie } = await call('register', signup);
+  const other = (await call('register', { ...signup, username: 'Another' })).cookie;
+  const account = (action = '', data) => call('team' + action, data, cookie);
+  const devices = [];
+  for (const [model, key] of [['waveshare-v2', 'e'], ['sdgoods', 'f']]) {
+    const device = handheld(base, key.repeat(64));
+    assert.equal((await device('team/preview')).data.state, 'unbound');
+    const { id, code } = (await device('start', { model })).data;
+    const username = signup.username;
+    await call('devices/claim', { id, code, username }, cookie);
+    assert.equal((await device('confirm', { id, username })).data.state, 'bound');
+    const preview = (await device('team/preview')).data;
+    assert.deepEqual(preview, { state:'ready', username, binding:id, revision:'' });
+    devices.push(device);
+  }
+  const [a,b] = devices;
+  // 由固件 Payload::prepare 生成，选自随行队伍和伙伴各两只。
+  const members = [[1,33,45,402],[4,10,45,517],[7,33,39,56],[25,84,39,87]].map(([species,...moves], i) => ({
+    species, level:100-i, moves, iv:0x3fffffff, ev:[252,252,6,0,0,0],
+    nature:24, affection:255, proficiency:[100,100,100], gender:2,
+  }));
+  const preview = async device => {
+    const { revision, binding } = (await device('team/preview')).data;
+    return { revision, binding, level:50, members };
+  };
+  const first = await preview(a);
+  const second = await preview(b);
+  const upload = async (device, body) => (await device('team', body)).data.state;
+  for (const invalid of [null, ...[151,380,381,9999].map(species => ({ ...members[0], species })),
+    members[1], { ...members[0], level:101 }, { ...members[0], ev:[252,252,7,0,0,0] },
+    { ...members[0], moves:[33,65535,0] }, { ...members[0], proficiency:[101,0,0] }]) {
+    assert.equal(await upload(a, { ...first, members:[invalid,...members.slice(1)] }), 'invalid');
+  }
+  assert.equal(await upload(a, { ...first, level:30 }), 'invalid');
+  assert.equal(await upload(a, { ...first, members:members.slice(1) }), 'invalid');
+  assert.equal(await upload(a, second), 'changed');
+  assert.equal((await account()).data.team, null);
+  assert.equal(await upload(a, first), 'registered');
+  assert.equal(await upload(b, second), 'changed');
+  const team = (await account()).data.team;
+  assert.equal(team.level, 50);
+  assert.equal(team.members[0].level, 100);
+  assert.equal(team.members[0].name, '妙蛙种子');
+  assert.equal(team.members[0].moves.length, 3);
+  assert.deepEqual(JSON.parse(db.prepare('SELECT members FROM player_teams').get().members), members);
+  assert.equal((await call('team')).status, 401);
+  assert.equal((await call('team', undefined, other)).data.team, null);
+  assert.equal((await call('team/withdraw', { revision:team.revision }, other)).status, 409);
+  const stale = await preview(b);
+  assert.equal((await account('/rename', { revision:team.revision, name:' ' })).status, 400);
+  assert.equal((await account('/rename', { revision:team.revision, name:'松果队' })).status, 200);
+  assert.equal(await upload(b, stale), 'changed');
+  const replacement = await preview(b);
+  replacement.members = members.map(m => ({ ...m, ignored:'不应存储' }));
+  assert.equal(await upload(b, replacement), 'registered');
+  assert.deepEqual(JSON.parse(db.prepare('SELECT members FROM player_teams').get().members), members);
+  const updated = (await account()).data.team;
+  assert.equal(updated.name, '松果队');
+  assert.equal(updated.deviceName, '谷仓');
+  const snapshot = await fetch(base + 'admin/db-export');
+  assert.equal(snapshot.status, 200);
+  assert.ok(!Buffer.from(await snapshot.arrayBuffer()).includes(Buffer.from('松果队')));
+  const pending = await preview(b);
+  await b('unlink');
+  assert.equal(await upload(b, pending), 'unbound');
+  assert.deepEqual((await account()).data.team, updated);
+  assert.equal((await account('/withdraw', { revision:team.revision })).status, 409);
+  assert.equal((await account('/withdraw', { revision:updated.revision })).status, 200);
+  assert.equal((await account()).data.team, null);
+});
