@@ -137,7 +137,7 @@ async function bootstrap() {
   if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
 
   // 账号请求单独限长，解析失败时不能将包含密码的请求体写入日志。
-  app.use('/api/account', express.json({ limit: '4kb' }), (err, req, res, next) => {
+  app.use(['/api/account', '/api/device'], express.json({ limit: '4kb' }), (err, req, res, next) => {
     res.status(err.status === 413 ? 413 : 400).json({ error: '请检查提交的内容' });
   });
   app.use(express.json({ limit: '256kb' }));

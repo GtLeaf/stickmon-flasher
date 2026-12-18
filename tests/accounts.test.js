@@ -165,3 +165,81 @@ test('重复错误注册会触发账号独立限流', async t => {
   for (let i = 0; i < 15; i++) assert.equal((await call('register', {})).status, 400);
   assert.equal((await call('register', {})).status, 429);
 });
+
+function handheld(base, key) {
+  return async (action, body = {}) => {
+    const response = await fetch(base + 'device/' + action, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, data: await response.json() };
+  };
+}
+
+test('游戏设备扫码和配对码均需掌机确认，凭据隔离，双方可解绑', async t => {
+  const { db, base, call } = await fixture(t);
+  const { cookie } = await call('register', signup);
+  const other = (await call('register', { ...signup, username: 'Another' })).cookie;
+  const web = (action, data, who = cookie) => call('devices' + action, data, who);
+  const devices = [];
+  for (const [model, key, scan] of [['sdgoods', 'a'.repeat(64), false], ['waveshare-v2', 'b'.repeat(64), true]]) {
+    const device = handheld(base, key);
+    const { id, code, ttl } = (await device('start', { model })).data;
+    assert.match(id, /^[a-f0-9]{16}$/);
+    assert.match(code, /^\d{6}$/);
+    assert.equal(ttl, 180);
+    assert.equal((await web('/lookup', { code }, '')).status, 401);
+    assert.equal((await web('/lookup', { code, id: 'invalid' })).status, 400);
+    const item = (await web('/lookup', scan ? { id, code } : { code })).data;
+    assert.equal(item.model, model);
+    assert.equal(item.id, id);
+    const request = { id, username: credentials.username };
+    assert.equal((await device('confirm', request)).status, 409);
+    assert.equal((await web('/claim', { ...request, code })).status, 200);
+    assert.equal((await web('/claim', { ...request, username: 'Another', code }, other)).status, 400);
+    assert.equal((await web('/result', { id })).data.state, 'claimed');
+    assert.deepEqual((await device('poll', { id })).data, { state: 'claimed', username: request.username });
+    assert.equal((await handheld(base, 'c'.repeat(64))('confirm', request)).data.state, 'expired');
+    assert.equal((await device('confirm', { ...request, username: 'Another' })).status, 409);
+    assert.equal((await web('')).data.devices.length, devices.length);
+    assert.equal((await device('confirm', request)).data.state, 'bound');
+    assert.equal((await device('confirm', request)).data.state, 'bound');
+    assert.equal((await device('start', { model })).status, 409);
+    assert.equal((await device('status')).data.username, request.username);
+    assert.equal((await web('/result', { id })).data.state, 'bound');
+    assert.equal((await web('/lookup', { id, code })).status, 400);
+    assert.equal((await web('/unlink', { id }, other)).status, 404);
+    assert.equal((await web('/rename', { id, name: '我的' + model })).status, 200);
+    assert.notEqual(db.prepare('SELECT token_hash FROM player_devices WHERE id=?').get(id).token_hash, key);
+    devices.push({ id, device });
+  }
+  const list = (await web('')).data.devices;
+  assert.equal(list.length, 2);
+  assert.ok(list.every(d => d.name === '我的' + d.model && !('token_hash' in d)));
+  assert.equal((await web('', undefined, other)).data.devices.length, 0);
+  assert.equal((await web('/unlink', { id: devices[0].id })).status, 200);
+  assert.equal((await devices[0].device('status')).data.state, 'unbound');
+  assert.equal((await devices[1].device('unlink')).data.state, 'unbound');
+  assert.equal((await web('')).data.devices.length, 0);
+});
+
+test('游戏设备配对在取消、超时后不能再确认', async t => {
+  const { base, call } = await fixture(t);
+  const { cookie } = await call('register', signup);
+  const device = handheld(base, 'd'.repeat(64));
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  assert.equal((await handheld(base, 'invalid')('status')).status, 401);
+  assert.equal((await device('start', { model: 'unknown' })).status, 400);
+  for (const mode of ['website', 'device', 'timeout']) {
+    const { id, code } = (await device('start', { model: 'sdgoods' })).data;
+    const request = { id, username: credentials.username };
+    assert.equal((await call('devices/claim', { ...request, code }, cookie)).status, 200);
+    if (mode === 'website') await call('devices/cancel', { id }, cookie);
+    if (mode === 'device') await device('cancel', { id });
+    if (mode === 'timeout') t.mock.timers.tick(180001);
+    assert.equal((await device('confirm', request)).data.state, 'expired');
+    assert.equal((await call('devices/result', { id }, cookie)).data.state, 'expired');
+    assert.equal((await device('status')).data.state, 'unbound');
+  }
+});

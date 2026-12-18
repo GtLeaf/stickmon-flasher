@@ -108,3 +108,13 @@ fieldset { border:none; min-width:0; }
   .who h1 { font-size:20px; }
   .auth form { padding:18px 16px 12px; }
 }
+
+.device-list,.device-summary { margin:0 0 18px; overflow-wrap:anywhere; }
+.device-list section { padding:14px 0; border-top:1px solid var(--line); }
+.device-list p,.device-summary p { color:var(--dim); margin:5px 0 10px; font-size:14px; }
+.device-list section div { display:flex; gap:24px; }
+.device-list button { font-size:14px; color:var(--accent); }
+.device-list button:last-child { color:#ffa39b; }
+.device-secondary { width:100%; }
+.device-name { overflow-wrap:anywhere; }
+.input-box .pair-code { letter-spacing:.35em; font:bold 24px var(--mono); text-align:center; }

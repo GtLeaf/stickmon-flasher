@@ -225,6 +225,7 @@ function register(app, db, { apiLimiter, backup }) {
     res.clearCookie(COOKIE, cookieOptions());
     res.json({ ok: true });
   }));
+  require('./player-devices').registerDevices(app, router, db, { current, write, handle, reject, digest, apiLimiter });
   app.use('/api/account', router);
 }
 

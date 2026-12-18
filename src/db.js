@@ -35,6 +35,15 @@ function initDb(dbPath) {
       recovery_hash TEXT NOT NULL UNIQUE,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS player_devices (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES player_accounts(id) ON DELETE CASCADE,
+      model TEXT NOT NULL,
+      name TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_player_devices_owner ON player_devices(account_id);
     CREATE TABLE IF NOT EXISTS player_sessions (
       id TEXT PRIMARY KEY,
       account_id TEXT NOT NULL REFERENCES player_accounts(id) ON DELETE CASCADE,

@@ -1,8 +1,11 @@
 /** 小屋账号页。表单不加载第三方脚本，用户填写的内容只通过 DOM 属性展示。 */
 import { account, avatar, updateEntry } from './account-api.mjs';
 
+import { gameDevices, pairSuffix, loginUrl } from './game-devices.mjs';
+
 const main = document.querySelector('main');
 const dialog = document.querySelector('dialog');
+const devices = gameDevices(dialog, show);
 const route = location.pathname.replace(/\/$/, '');
 const usernameHint = '6–20 位字母、数字或下划线';
 const names = ['嫩芽', '星球', '雪山', '篝火', '掌机'];
@@ -63,6 +66,7 @@ function authPage(register) {
       <p class="switch">${register ? '已有账号？ <a href="/login">去登录</a>' : '还没有账号？ <a href="/register">注册账号</a>'}</p>
     </form>
   </section>`;
+  if (pairSuffix) main.querySelector('.switch a').href += pairSuffix;
 }
 
 function row(action, symbol, title, info = '') {
@@ -78,6 +82,8 @@ function renderProfile() {
     <div class="who">${avatar(user.avatar)}<div><h1></h1><p></p></div>
       <button data-open="profile">${icon('edit')}编辑资料</button>
     </div>
+    <h2>我的设备</h2>
+    <div class="settings">${row('devices', 'phone', '游戏设备')}</div>
     <h2>账号与安全</h2>
     <div class="settings">
       ${row('password', 'lock', '修改密码')}
@@ -114,7 +120,7 @@ function showCode(code, next) {
     }
   };
   dialog.querySelector('#saved').onclick = () => {
-    if (next) location.replace(next);
+    if (next) location.replace(next + pairSuffix);
     else dialog.close();
   };
 }
@@ -153,7 +159,7 @@ function openPanel(action) {
       break;
     case 'reset':
       panel('找回密码', username + field('recoveryCode', '恢复码', '输入已保存的恢复码') + newPasswords() +
-        '<p class="note">重置后所有设备将退出登录，并生成新恢复码。</p>', '重置密码');
+        '<p class="note">重置后所有浏览器将退出登录，并生成新恢复码。</p>', '重置密码');
       dialog.querySelector('[name=username]').value = main.querySelector('[name=username]').value;
       break;
     case 'sessions':
@@ -173,6 +179,7 @@ document.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button || dialog.querySelector('[aria-busy="true"]')) return;
   if (button.hasAttribute('data-dismiss')) dialog.close();
+  if (button.dataset.open === 'devices') return devices.list();
   if (button.dataset.open === 'sessions') return loadSessions();
   if (button.dataset.open) openPanel(button.dataset.open);
   if (button.hasAttribute('data-eye')) {
@@ -217,13 +224,13 @@ document.addEventListener('submit', async event => {
     const result = await account(action, data);
     form.reset();
     if (result.recoveryCode) return showCode(result.recoveryCode, { register: '/account', reset: '/login' }[action]);
-    if (action === 'login') return location.replace('/account');
+    if (action === 'login') return location.replace('/account' + pairSuffix);
     if (action === 'logout') return location.replace('/');
     profile = await account('me');
     if (!profile.user) return location.replace('/login');
     renderProfile();
     if (action === 'revoke') openPanel('sessions');
-    else if (action === 'password') show('密码已修改', '<p class="note">其他设备已退出登录。</p><button class="go" data-dismiss>完成</button>');
+    else if (action === 'password') show('密码已修改', '<p class="note">其他浏览器已退出登录。</p><button class="go" data-dismiss>完成</button>');
     else dialog.close();
   } catch (err) {
     if (err.status === 401 && route === '/account') return location.replace('/login');
@@ -238,8 +245,9 @@ async function start() {
   if (route !== '/account') return authPage(route === '/register');
   try {
     profile = await account('me');
-    if (!profile.user) return location.replace('/login');
+    if (!profile.user) return location.replace(loginUrl());
     renderProfile();
+    devices.scan();
   } catch {
     main.innerHTML = '<p class="loading">账号加载失败，<a href="/account">重新加载</a></p>';
   }

@@ -581,6 +581,7 @@ function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, h
       const snapshot = new DatabaseSync(file);
       try {
         snapshot.exec(`PRAGMA journal_mode=DELETE;
+          DELETE FROM player_devices;
           DELETE FROM player_sessions;
           DELETE FROM player_accounts;
           DELETE FROM sessions;
