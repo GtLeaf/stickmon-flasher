@@ -132,6 +132,20 @@ fieldset { border:none; min-width:0; }
 .team-info .note { margin:4px 0 14px; }
 .team-info li { display:flex; gap:12px; padding:9px 0; align-items:center; border-top:1px solid var(--line); }
 .team-info li p { color:var(--dim); font-size:14px; }
+.team-info details { width:100%; min-width:0; }
+.team-info summary { display:flex; align-items:center; gap:10px; cursor:pointer; list-style:none; }
+.team-info summary::-webkit-details-marker { display:none; }
+.team-info summary::after { content:''; width:7px; height:7px; border:solid var(--dim); border-width:0 2px 2px 0; transform:rotate(45deg); margin:0 5px 3px auto; flex:none; }
+.team-info details[open] summary::after { transform:rotate(225deg); margin-bottom:-3px; }
+.team-info details > p { margin:10px 0 6px; }
+.team-info table, .team-info dl { font-size:14px; font-variant-numeric:tabular-nums; }
+.team-info table { width:100%; text-align:right; border-collapse:collapse; }
+.team-info th, .team-info td { padding:4px 6px; font-weight:normal; }
+.team-info th:first-child { text-align:left; }
+.team-info thead { color:var(--dim); }
+.team-info tbody tr:nth-child(odd) { background:#ffffff08; }
+.team-info dl { display:grid; grid-template-columns:1fr auto; gap:6px; padding:12px 6px 6px; margin:8px 0 0; border-top:1px solid var(--line); }
+.team-info dd { margin:0; color:var(--dim); text-align:right; }
 .team-actions { display:flex; margin-top:18px; gap:12px; }
 .team-actions button { flex:1; border-radius:8px; background:#30323c; }
 .team-actions button:last-child { color:#ffa69d; }

@@ -16,14 +16,20 @@ with tempfile.TemporaryDirectory() as temp:
                     src/'game/Species.cpp','-o',binary], check=True)
     lines = subprocess.check_output([binary],text=True).splitlines()
 
-result = dict(level=int(lines[0]),species={},moves={})
+result = dict(level=int(lines[0]),natures=[],species={},moves={})
 icons = root/'public/team-icons'
 icons.mkdir(exist_ok=True)
 for line in lines[1:]:
-    number, name, ability, *pairs = line.split('\t')
+    fields = line.split('\t')
+    if fields[0] == 'nature':
+        _, name, boost, lower = fields
+        result['natures'].append(dict(name=name,boost=int(boost),lower=int(lower)))
+        continue
+    number, name, ability, stats, *pairs = fields
     ids = [int(key) for key in pairs[::2]]
     result['moves'].update(zip(ids,pairs[1::2]))
-    result['species'][number] = dict(name=name,ability=int(ability),basic=ids[0],special=ids[1:])
+    result['species'][number] = dict(name=name,ability=int(ability),base=list(map(int,stats.split(','))),
+                                     basic=ids[0],special=ids[1:])
     # 复用项目已有正面图，网页无需加载模拟器资源。
     image = game/'origin_asset/source_sheets/spritecollab-expansion'/f'{int(number):04}'/'Front.png'
     if not image.is_file():

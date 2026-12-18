@@ -7,6 +7,24 @@ const revision = () => crypto.randomBytes(8).toString('hex');
 const integer = (value, max) => Number.isInteger(value) && value >= 0 && value <= max;
 const list = (items, count, max) => Array.isArray(items) && items.length === count && items.every(v => integer(v, max));
 
+// 与掌机 Species.cpp 的 statFor 同步，每一步都按整数截断。
+// 顺序为体力、攻击、防御、特攻、特防、速度。体力取上限。
+function statsFor(member, level) {
+  const base = catalog.species[member.species]?.base;
+  const nature = catalog.natures[member.nature];
+  if (!base || !nature) return null;
+  return base.map((value, index) => {
+    const iv = (member.iv >>> (index * 5)) & 31;
+    const raw = Math.floor((value * 2 + iv + Math.floor(member.ev[index] / 4)) * level / 100);
+    if (index === 0) return raw + level + 10;
+    const stat = raw + 5;
+    if (nature.boost === nature.lower) return stat;
+    if (index === nature.boost) return Math.floor(stat * 110 / 100);
+    if (index === nature.lower) return Math.floor(stat * 90 / 100);
+    return stat;
+  });
+}
+
 // 仅保存对战所需的字段，按固件图鉴校验种类、固定招式及可保留的特殊招式。
 function normalize(member) {
   if (!member || typeof member !== 'object') return null;
@@ -18,7 +36,11 @@ function normalize(member) {
       !integer(iv, 0x3fffffff) || !list(ev, 6, 252) || ev.reduce((a,b) => a+b) > 510 ||
       !integer(nature, 24) || !integer(affection, 255) || !list(proficiency, 3, 100) ||
       !integer(gender, 2)) return null;
-  return { species, level, moves, iv, ev, nature, affection, proficiency, gender };
+  // 兼容尚未发送能力值的旧固件，显式携带时必须与图鉴计算结果一致。
+  const stats = statsFor(member, level);
+  if (!stats || (member.stats !== undefined && (!list(member.stats, 6, 65535) ||
+      stats.some((v, i) => v !== member.stats[i])))) return null;
+  return { species, level, moves, iv, ev, nature, affection, proficiency, gender, stats };
 }
 
 function registerTeams(router, device, db, { current, write, handle, reject, byKey }) {
@@ -57,10 +79,16 @@ function registerTeams(router, device, db, { current, write, handle, reject, byK
     res.json({ team: {
       name: team.name, revision: team.revision, updatedAt: team.updated_at,
       deviceName: device?.name || team.device_name, level: LEVEL,
-      members: JSON.parse(team.members).map(({ species, level, moves }) => ({
-        species, name: catalog.species[species]?.name || '#' + species, level,
-        moves: moves.filter(Boolean).map(id => catalog.moves[id] || '#' + id),
-      })),
+      members: JSON.parse(team.members).map(member => {
+        const { species, level, moves, nature, proficiency } = member;
+        return {
+          species, name: catalog.species[species]?.name || '#' + species, level,
+          nature, natureName: catalog.natures[nature]?.name,
+          stats: member.stats ?? statsFor(member, level), battleStats: statsFor(member, LEVEL),
+          moves: moves.filter(Boolean).map(id => catalog.moves[id] || '#' + id),
+          proficiency: proficiency.filter((_, i) => moves[i]),
+        };
+      }),
     } });
   }));
 

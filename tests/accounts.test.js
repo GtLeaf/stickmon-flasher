@@ -263,9 +263,11 @@ test('对战登记要求绑定和四种合法精灵，跨设备更新需核对�
   }
   const [a,b] = devices;
   // 由固件 Payload::prepare 生成，选自随行队伍和伙伴各两只。
+  const stats = [[294,197,135,166,166,126],[279,201,121,154,134,164],
+    [286,191,163,133,160,119],[266,202,113,132,132,209]];
   const members = [[1,33,45,402],[4,10,45,517],[7,33,39,56],[25,84,39,87]].map(([species,...moves], i) => ({
     species, level:100-i, moves, iv:0x3fffffff, ev:[252,252,6,0,0,0],
-    nature:24, affection:255, proficiency:[100,100,100], gender:2,
+    nature:24, affection:255, proficiency:[100,100,100], gender:2, stats:stats[i],
   }));
   const preview = async device => {
     const { revision, binding } = (await device('team/preview')).data;
@@ -275,7 +277,8 @@ test('对战登记要求绑定和四种合法精灵，跨设备更新需核对�
   const second = await preview(b);
   const upload = async (device, body) => (await device('team', body)).data.state;
   for (const invalid of [null, ...[151,380,381,9999].map(species => ({ ...members[0], species })),
-    members[1], { ...members[0], level:101 }, { ...members[0], ev:[252,252,7,0,0,0] },
+    members[1], { ...members[0], stats:[999,197,135,166,166,126] },
+    { ...members[0], stats:[] }, { ...members[0], nature:3 }, { ...members[0], level:101 }, { ...members[0], ev:[252,252,7,0,0,0] },
     { ...members[0], moves:[33,65535,0] }, { ...members[0], proficiency:[101,0,0] }]) {
     assert.equal(await upload(a, { ...first, members:[invalid,...members.slice(1)] }), 'invalid');
   }
@@ -290,6 +293,10 @@ test('对战登记要求绑定和四种合法精灵，跨设备更新需核对�
   assert.equal(team.members[0].level, 100);
   assert.equal(team.members[0].name, '妙蛙种子');
   assert.equal(team.members[0].moves.length, 3);
+  assert.equal(team.members[0].natureName, '浮躁');
+  assert.deepEqual(team.members[0].proficiency, [100,100,100]);
+  assert.deepEqual(team.members[0].stats, stats[0]);
+  assert.deepEqual(team.members[0].battleStats, [152,101,70,85,85,65]);
   assert.deepEqual(JSON.parse(db.prepare('SELECT members FROM player_teams').get().members), members);
   assert.equal((await call('team')).status, 401);
   assert.equal((await call('team', undefined, other)).data.team, null);
@@ -299,7 +306,8 @@ test('对战登记要求绑定和四种合法精灵，跨设备更新需核对�
   assert.equal((await account('/rename', { revision:team.revision, name:'松果队' })).status, 200);
   assert.equal(await upload(b, stale), 'changed');
   const replacement = await preview(b);
-  replacement.members = members.map(m => ({ ...m, ignored:'不应存储' }));
+  // 旧设备不发送 stats，仍须兼容并正确推导。
+  replacement.members = members.map(({stats, ...m}) => ({ ...m, ignored:'不应存储' }));
   assert.equal(await upload(b, replacement), 'registered');
   assert.deepEqual(JSON.parse(db.prepare('SELECT members FROM player_teams').get().members), members);
   const updated = (await account()).data.team;
@@ -315,4 +323,23 @@ test('对战登记要求绑定和四种合法精灵，跨设备更新需核对�
   assert.equal((await account('/withdraw', { revision:team.revision })).status, 409);
   assert.equal((await account('/withdraw', { revision:updated.revision })).status, 200);
   assert.equal((await account()).data.team, null);
+});
+
+
+test('登记能力值兼容旧队伍并按技能位置显示熟练度', async t => {
+  const { call, db } = await fixture(t);
+  const { cookie } = await call('register', signup);
+  const { id } = db.prepare('SELECT id FROM player_accounts').get();
+  const old = { species:1, level:100, moves:[33,0,402], iv:0x3fffffff, ev:[252,252,6,0,0,0],
+    nature:3, affection:40, proficiency:[75,0,18], gender:1 };
+  db.prepare(`INSERT INTO player_teams(account_id,revision,device_id,device_name,members,updated_at)
+    VALUES(?,?,?,?,?,?)`).run(id, '1234567890abcdef', 'old', '谷仓', JSON.stringify([old]), Date.now());
+  const member = (await call('team', undefined, cookie)).data.team.members[0];
+  assert.equal(member.natureName, '固执');
+  assert.deepEqual(member.stats, [294,216,135,149,166,126]);
+  assert.deepEqual(member.battleStats, [152,111,70,76,85,65]);
+  assert.deepEqual(member.proficiency, [75,18]);
+  assert.equal(member.moves.length, 2);
+  assert.equal(member.iv, undefined);
+  assert.equal(member.ev, undefined);
 });

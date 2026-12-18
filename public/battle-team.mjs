@@ -7,6 +7,53 @@ function portrait(member) {
   return image;
 }
 
+function memberDetails(member, battleLevel) {
+  const item = document.createElement('li');
+  item.innerHTML = '<details><summary><span><strong></strong><p></p></span></summary></details>';
+  const details = item.querySelector('details');
+  const image = portrait(member);
+  image.alt = '';
+  item.querySelector('summary').prepend(image);
+  item.querySelector('strong').textContent = member.name + ' · Lv.' + member.level;
+  item.querySelector('p').textContent = member.moves.join(' / ');
+  // 允许旧版主站接口继续展示基本信息。
+  if (!member.stats || !member.battleStats || !member.proficiency) {
+    item.replaceChildren(...item.querySelector('summary').childNodes);
+    return item;
+  }
+  const nature = document.createElement('p');
+  nature.textContent = '性格 · ' + member.natureName;
+  const table = document.createElement('table');
+  const heading = table.createTHead().insertRow();
+  for (const label of ['能力', '原等级', '对战 Lv.' + battleLevel]) {
+    const cell = document.createElement('th');
+    cell.scope = 'col';
+    cell.textContent = label;
+    heading.append(cell);
+  }
+  const body = table.createTBody();
+  ['体力上限', '攻击', '防御', '特攻', '特防', '速度'].forEach((label, i) => {
+    const row = body.insertRow();
+    const key = document.createElement('th');
+    key.scope = 'row';
+    key.textContent = label;
+    row.append(key);
+    row.insertCell().textContent = member.stats[i];
+    row.insertCell().textContent = member.battleStats[i];
+  });
+  const moves = document.createElement('dl');
+  moves.setAttribute('aria-label', '技能熟练度');
+  member.moves.forEach((move, i) => {
+    const title = document.createElement('dt');
+    const value = document.createElement('dd');
+    title.textContent = move;
+    value.textContent = '熟练度 ' + member.proficiency[i] + '/100';
+    moves.append(title, value);
+  });
+  details.append(nature, table, moves);
+  return item;
+}
+
 export function battleTeam(container, dialog, show) {
   const refresh = container.querySelector('button');
   const panel = container.querySelector('.settings');
@@ -39,16 +86,7 @@ export function battleTeam(container, dialog, show) {
       '<div class="team-actions"><button>修改队名</button><button>撤下队伍</button></div></div>');
     dialog.querySelector('h3').textContent = team.name;
     dialog.querySelector('.note').textContent = '对战时统一为 ' + team.level + ' 级，掌机上的等级保持不变。';
-    for (const member of team.members) {
-      const item = document.createElement('li');
-      item.innerHTML = '<div><strong></strong><p></p></div>';
-      const image = portrait(member);
-      image.alt = '';
-      item.prepend(image);
-      item.querySelector('strong').textContent = member.name + ' · Lv.' + member.level;
-      item.querySelector('p').textContent = member.moves.join(' / ');
-      dialog.querySelector('ul').append(item);
-    }
+    dialog.querySelector('ul').append(...team.members.map(m => memberDetails(m, team.level)));
     const [rename, withdraw] = dialog.querySelectorAll('.team-actions button');
     rename.onclick = () => edit(team, false);
     withdraw.onclick = () => edit(team, true);
