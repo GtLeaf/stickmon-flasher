@@ -60,20 +60,62 @@ class DebugPublishingTest(unittest.TestCase):
         return {'id': i, 'tag_name': lib.tag_for(metadata), 'prerelease': True, 'draft': False,
                 'body': lib.notes_for(metadata), 'published_at': f'2026-11-{i:02}T19:00:00Z'}
 
+    def test_version_counts_tool_changes_only(self):
+        repo = self.root / 'repo'
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(['git', '-C', repo, '-c', 'user.name=Test',
+                                            '-c', 'user.email=test@example.org', *args], text=True).strip()
+
+        def commit(*paths):
+            for path in paths:
+                file = repo / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text('change')
+            git('add', '.')
+            git('commit', '-qm', 'change')
+
+        git('init', '-q', '-b', 'main')
+        commit('public/debug-builds/index.html')
+        base = git('rev-parse', 'HEAD')
+        self.assertEqual(self.site.tool_version(repo, base), 72)
+        commit('public/debug-builds/catalog.json', 'public/debug-builds/packages/a/manifest.json',
+               'public/admin.js', 'README.md')
+        self.assertEqual(self.site.tool_version(repo, base), 72)
+        commit('public/debug-builds/style.css', 'public/debug-builds/app.mjs')
+        self.assertEqual(self.site.tool_version(repo, base), 73)
+        commit('public/flash-core/flash.mjs')
+        self.assertEqual(self.site.tool_version(repo, base), 74)
+        git('checkout', '-qb', 'driver')
+        commit('public/usb-partition-table.js')
+        commit('public/device-backup-core.js')
+        git('checkout', '-q', 'main')
+        git('merge', '--no-ff', '-qm', 'merge driver', 'driver')
+        self.assertEqual(self.site.tool_version(repo, base), 75)
+
     def test_heading_and_loaded_driver_use_the_same_page_build(self):
         out = self.root / 'site'
-        with patch.dict('os.environ', {'GITHUB_RUN_NUMBER': '42'}):
-            self.site.assemble([], None, SCRIPTS.parent / 'public', out)
+        public = SCRIPTS.parent / 'public'
+        with patch.dict('os.environ', {'GITHUB_RUN_NUMBER': '81'}):
+            self.site.assemble([], None, public, out, version=72)
         page = out / 'debug-builds'
         html = (page / 'index.html').read_text()
-        self.assertRegex(html, r'调试固件 <small[^>]*>v42</small>')
-        self.assertIn('src="./app.mjs?v=42"', html)
+        with patch.dict('os.environ', {'GITHUB_RUN_NUMBER': '82'}):
+            self.site.assemble([self.release(1)], lambda tag, name, dest: shutil.copyfile(self.archive, dest),
+                               public, self.root / 'updated', version=72)
+        updated = self.root / 'updated' / 'debug-builds'
+        self.assertNotEqual((updated / 'catalog.json').read_bytes(), (page / 'catalog.json').read_bytes())
+        self.assertEqual((updated / 'index.html').read_text(), html)
+        self.assertRegex(html, r'调试固件 <small[^>]*>v72</small>')
+        self.assertIn('src="./app.mjs?v=72"', html)
+        self.assertIn('href="./style.css?v=72"', html)
         import re
         imports = json.loads(re.search(r'<script type="importmap">(.+?)</script>', html).group(1))['imports']
         for source in (SCRIPTS.parent / 'public' / 'flash-core').iterdir():
             self.assertEqual((page / source.name).read_bytes(), source.read_bytes())
-        self.assertEqual(imports['./save-core.mjs'], './save-core.mjs?v=42')
-        self.assertEqual(imports['../device-backup-core.js'], '../device-backup-core.js?v=42')
+        self.assertEqual(imports['./save-core.mjs'], './save-core.mjs?v=72')
+        self.assertEqual(imports['../device-backup-core.js'], '../device-backup-core.js?v=72')
         self.assertIn("import('./flash.mjs' + new URL(import.meta.url).search)", (page / 'app.mjs').read_text())
 
     def test_ten_groups_snapshot_and_scoped_prune(self):

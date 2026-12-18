@@ -101,6 +101,8 @@ python3 scripts/upload-debug-build.py --repo GtLeaf/stickmon-flasher \
 
 调试目录位于 `/stickmon-flasher/debug-builds/`。各项目合计保留最近 10 次构建，同一次上传中的多个设备共用一个名额。新站点部署成功后才会清理过期调试 Release 及其固件附件。
 
+页头的版本号标识刷机工具。以 `80946ab` 的 v72 为起点，默认分支上每次提交涉及调试页、共享刷机驱动或相关依赖时加 1，合并提交按第一父提交计算。只上传固件、修改固件说明或重新部署时保持原号。构建站点需要包含基线的 Git 历史。
+
 开发模式下，首页入口指向本地静态页面。生产模式指向 GitHub Pages，使用独立域名时可通过 `DEBUG_BUILDS_URL` 指定发布地址。
 
 ## 其他机型上传 BIN 前的准备

@@ -2,7 +2,6 @@
 """从已发布的调试构建生成独立 Pages 站点；部署成功后按同一份快照清理。"""
 import argparse
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,6 +10,24 @@ from debug_releases import download_asset, gh, managed_metadata, releases, requi
 
 PUBLIC = Path(__file__).resolve().parents[1] / 'public'
 KEEP = 10
+
+# 已部署的 v72。只沿默认分支计数，合入同一分支的多笔改动只记一次。
+TOOL_BASE_COMMIT = '80946ab67be144906c0fd1525ed308a4c86c2e43'
+TOOL_BASE_VERSION = 72
+TOOL_PATHS = (
+    'public/debug-builds', 'public/flash-core', 'public/vendor',
+    'public/usb-partition-table.js', 'public/device-backup-core.js',
+    ':(exclude)public/debug-builds/catalog.json', ':(exclude)public/debug-builds/packages',
+)
+
+
+def tool_version(repo, base=TOOL_BASE_COMMIT):
+    # 缺少基线历史时停止发布，避免把旧的缓存版本分给新驱动。
+    subprocess.run(['git', '-C', repo, 'merge-base', '--is-ancestor', base, 'HEAD'], check=True)
+    changes = subprocess.check_output([
+        'git', '-C', repo, 'rev-list', '--first-parent', '--count', f'{base}..HEAD', '--', *TOOL_PATHS,
+    ], text=True)
+    return TOOL_BASE_VERSION + int(changes)
 
 
 def attach_historical_preflight(manifest, archive_hash, slug, destination):
@@ -35,7 +52,7 @@ def attach_historical_preflight(manifest, archive_hash, slug, destination):
     shutil.copyfile(source, destination / name)
 
 
-def assemble(snapshot, download, public, output):
+def assemble(snapshot, download, public, output, *, version=None):
     if output.exists() and any(output.iterdir()):
         raise ValueError('输出目录须为空，以免混入已淘汰文件')
     groups = []
@@ -52,15 +69,14 @@ def assemble(snapshot, download, public, output):
                     ignore=shutil.ignore_patterns('catalog.json', 'packages'))
     # 将共享驱动原样放回 Pages 旧地址，旧标签页和版本化导入路径均保持兼容。
     shutil.copytree(public / 'flash-core', page, dirs_exist_ok=True)
-    # 用本次 Pages 工作流的编号标记工具，并让入口与 USB 驱动使用同一缓存版本。
-    run_number = os.environ.get('GITHUB_RUN_NUMBER')
-    if run_number is not None:
-        version = str(int(run_number))
+    if version is not None:
+        version = str(version)
         index = page / 'index.html'
         modules = ['./' + module.name for module in sorted(page.glob('*.mjs'))]
         modules.extend(['../device-backup-core.js', '../usb-partition-table.js'])
         imports = json.dumps({'imports': {path: f'{path}?v={version}' for path in modules}})
         html = index.read_text(encoding='utf-8').replace('0-dev', version)
+        html = html.replace('href="./style.css"', f'href="./style.css?v={version}"')
         index.write_text(html.replace('<!-- BUILD_IMPORT_MAP -->',
                                      f'<script type="importmap">{imports}</script>'), encoding='utf-8')
     shutil.copytree(public / 'vendor', output / 'vendor')
@@ -117,7 +133,8 @@ def main():
     if args.command == 'prune':
         prune(args.repo, json.loads(args.expired.read_text()))
     else:
-        expired = assemble(releases(args.repo), lambda *a: download_asset(args.repo, *a), PUBLIC, args.output)
+        expired = assemble(releases(args.repo), lambda *a: download_asset(args.repo, *a),
+                           PUBLIC, args.output, version=tool_version(PUBLIC.parent))
         args.expired.write_text(json.dumps(expired))
 
 

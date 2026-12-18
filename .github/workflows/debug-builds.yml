@@ -38,6 +38,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # 只用提交和目录历史计算刷机工具版本，跳过旧版固件等历史文件内容。
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/configure-pages@v5
       - name: 构建最近十组调试固件目录
