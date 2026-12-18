@@ -25,14 +25,19 @@ for line in lines[1:]:
         _, name, boost, lower = fields
         result['natures'].append(dict(name=name,boost=int(boost),lower=int(lower)))
         continue
-    number, name, ability, stats, *pairs = fields
+    number, name, types, ability, stats, *pairs = fields
     ids = [int(key) for key in pairs[::2]]
     result['moves'].update(zip(ids,pairs[1::2]))
-    result['species'][number] = dict(name=name,ability=int(ability),base=list(map(int,stats.split(','))),
+    result['species'][number] = dict(name=name,types=types.strip(",").split(","),ability=int(ability),base=list(map(int,stats.split(','))),
                                      basic=ids[0],special=ids[1:])
     # 复用项目已有正面图，网页无需加载模拟器资源。
     image = game/'origin_asset/source_sheets/spritecollab-expansion'/f'{int(number):04}'/'Front.png'
     if not image.is_file():
         image, = (game/'origin_asset/essentials_graphics/Graphics/Pokemon/Front').glob(f'{int(number):03}_*.png')
+    back = game/'origin_asset/source_sheets/spritecollab-expansion'/f'{int(number):04}'/'Back.png'
+    if not back.is_file():
+        back, = (game/'origin_asset/essentials_graphics/Graphics/Pokemon/Back').glob(f'{int(number):03}_*.png')
+    (icons/'back').mkdir(exist_ok=True)
+    shutil.copyfile(back,icons/'back'/(number+'.png'))
     shutil.copyfile(image,icons/(number+'.png'))
 (root/'src/team-catalog.json').write_text(json.dumps(result,ensure_ascii=False,separators=(',',':'))+'\n')

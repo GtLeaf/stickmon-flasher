@@ -141,7 +141,7 @@ function maybeBackup(ctx) {
 }
 
 function registerRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin, heavyGuard, circuitStats }) {
-  require('./accounts').register(app, ctx.db, { apiLimiter, backup: () => maybeBackup(ctx) });
+  require('./accounts').register(app, ctx.db, { apiLimiter, requireAdmin, backup: () => maybeBackup(ctx) });
   require('./device-diagnostics').register(app, ctx.db, { apiLimiter, requireAdmin, backup: () => maybeBackup(ctx) });
   const { db, dataDir, storage } = ctx;
   const fwRoot = path.join(dataDir, 'firmware');

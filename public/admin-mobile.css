@@ -207,3 +207,13 @@ summary { cursor:pointer; }
     .wrap .btn.small { padding:6px; }
   }
 }
+#battle-settings details{margin-top:14px;border-top:1px solid var(--line);padding:16px 0}
+#battle-settings summary{color:var(--text);font-weight:600}
+#battle-settings .field{margin:14px 0}
+#battle-settings textarea{min-height:72px;width:100%}
+#battle-settings ul{list-style:none;padding:0;max-height:320px;overflow:auto}
+#battle-settings li{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:7px 0;overflow-wrap:anywhere}
+#battle-settings li button{margin-left:auto;flex:none}
+#battle-settings img{width:32px;image-rendering:pixelated}
+#battle-settings select,#battle-settings input{max-width:100%}
+#battle-status{color:var(--accent);overflow-wrap:anywhere}

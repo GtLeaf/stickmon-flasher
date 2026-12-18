@@ -57,7 +57,7 @@ function deviceName(ua = '') {
   return system + ' · ' + browser;
 }
 
-function register(app, db, { apiLimiter, backup }) {
+function register(app, db, { apiLimiter, requireAdmin, backup }) {
   const router = require('express').Router();
   const limit = slidingWindow({ max: 15, windowMs: 600000, message: '尝试次数过多，请 10 分钟后再试' });
   const one = (sql, ...args) => db.prepare(sql).get(...args);
@@ -121,7 +121,7 @@ function register(app, db, { apiLimiter, backup }) {
   // 公开作品页只需要头像，设备列表和个人资料仅在个人中心获取。
   router.get('/entry', handle((req, res) => {
     const user = session(req);
-    res.json({ user: user ? { avatar: user.avatar } : null });
+    res.json({ user: user ? { avatar: user.avatar, ...entry(user) } : null });
   }));
 
   router.get('/me', handle((req, res) => {
@@ -131,7 +131,7 @@ function register(app, db, { apiLimiter, backup }) {
     const sessions = db.prepare(`SELECT id, device, created_at AS createdAt FROM player_sessions
       WHERE account_id=? AND expires_at>? ORDER BY created_at DESC`).all(user.id, Date.now())
       .map(item => ({ ...item, current: item.id === user.session_id }));
-    res.json({ user: { username, nickname, avatar }, sessions });
+    res.json({ user: { username, nickname, avatar }, sessions, ...entry(user) });
   }));
 
   router.post('/register', limit, handle(async (req, res) => {
@@ -226,6 +226,8 @@ function register(app, db, { apiLimiter, backup }) {
     res.json({ ok: true });
   }));
   require('./player-devices').registerDevices(app, router, db, { current, write, handle, reject, digest, apiLimiter });
+  function entry(user) { return require('./battle-access').allowed(db,user.id) ? { arena:true } : {}; }
+  require('./battles').register(app, router, db, { current, write, handle, reject, requireAdmin });
   app.use('/api/account', router);
 }
 

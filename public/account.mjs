@@ -83,6 +83,7 @@ function renderProfile() {
     <div class="who">${avatar(user.avatar)}<div><h1></h1><p></p></div>
       <button data-open="profile">${icon('edit')}编辑资料</button>
     </div>
+    ${profile.arena ? '<a class="arena-link" href="/battle">进入对战大厅 →</a>' : ''}
     <section class="battle-team">
       <h2>我的队伍<button type="button">刷新</button></h2>
       <div class="settings" aria-live="polite"><p>正在读取队伍…</p></div>
@@ -230,7 +231,11 @@ document.addEventListener('submit', async event => {
     const result = await account(action, data);
     form.reset();
     if (result.recoveryCode) return showCode(result.recoveryCode, { register: '/account', reset: '/login' }[action]);
-    if (action === 'login') return location.replace('/account' + pairSuffix);
+    if (action === 'login') {
+      const invite = new URLSearchParams(location.search).get('challenge');
+      if (!pairSuffix && /^[a-zA-Z0-9_]{6,20}$/.test(invite || '')) return location.replace('/battle#friend/'+invite);
+      return location.replace('/account' + pairSuffix);
+    }
     if (action === 'logout') return location.replace('/');
     profile = await account('me');
     if (!profile.user) return location.replace('/login');

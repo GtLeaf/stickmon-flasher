@@ -59,6 +59,13 @@ async function bootstrap() {
 
   const db = initDb(dbPath);
   ensureAdmin(db);
+  function cleanBattles() {
+    try {
+      if (require('./src/battles').cleanup(db) && useStorage) storage.scheduleBackup(dbPath);
+    } catch (err) { console.error('对战记录清理失败',err.message); }
+  }
+  cleanBattles();
+  setInterval(cleanBattles, 86400000).unref();
 
   // ---- 内容级自愈恢复：本地库从未恢复过备份且没有任何固件/广告时，从备份补齐 ----
   // 背景：restoreDb 仅在本地库文件缺失时恢复；首启早于首个备份的环境（如线上发布机）会因
@@ -204,6 +211,11 @@ async function bootstrap() {
   require('./src/ota').registerOtaRoutes(app, ctx, { apiLimiter, downloadLimiter, requireAdmin: requireAdmin(ctx), heavyGuard: circuit.heavyGuard });
 
   // ---- 页面 ----
+  app.get('/battle', apiLimiter, (req, res) => {
+    res.set('Cache-Control','no-store');
+    res.set('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
+    res.sendFile(path.join(pages, 'battle.html'));
+  });
   app.get(['/login', '/register', '/account'], apiLimiter, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");

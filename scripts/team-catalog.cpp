@@ -11,7 +11,7 @@ int main() {
         if (BattleRegistration::restricted(s.id)) continue;
         const auto basic = basicMoveIdForSpecies(s);
         const auto& b = s.stats;
-        printf("%d\t%s\t%d\t%d,%d,%d,%d,%d,%d\t%d\t%s",s.id,s.name,int(abilityForSpecies(s)),
+        printf("%d\t%s\t%s,%s\t%d\t%d,%d,%d,%d,%d,%d\t%d\t%s",s.id,s.name,typeName(s.type1),s.type2==TypeId::NONE?"":typeName(s.type2),int(abilityForSpecies(s)),
                b.hp,b.atk,b.def,b.spa,b.spd,b.spe,basic,findMove(basic)->name);
         for (unsigned move=1; move<=65535; ++move) {
             if (isMoveBattleSupported(move) && canRetainSpecialMove(s,move,Game::LEVEL_MAX))

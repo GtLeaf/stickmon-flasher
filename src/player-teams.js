@@ -110,4 +110,4 @@ function registerTeams(router, device, db, { current, write, handle, reject, byK
   }
 }
 
-module.exports = { registerTeams };
+module.exports = { registerTeams, normalize, statsFor };

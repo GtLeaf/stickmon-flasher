@@ -45,7 +45,7 @@
 .detect-detail p { margin:5px 0; }
 @media(max-width:640px){ .detect-row {grid-template-columns:1fr 1fr;} }
 </style>
-<link rel="stylesheet" href="/assets/admin-mobile.css?v=1">
+<link rel="stylesheet" href="/assets/admin-mobile.css?v=2">
 </head>
 <body>
 <div class="wrap">
@@ -96,11 +96,20 @@
       <button class="tab-btn" data-tab="games">游戏</button>
       <button class="tab-btn" data-tab="devices">设备</button>
       <button class="tab-btn" data-tab="diagnostics">检测记录</button>
+      <button class="tab-btn" data-tab="battle">对战管理</button>
       <button class="tab-btn" data-tab="sims">模拟器</button>
       <button class="tab-btn" data-tab="slides">轮播</button>
       <button class="tab-btn" data-tab="ads">广告</button>
     </nav>
 
+    <div class="tab-page hidden" id="tab-battle">
+      <div class="panel">
+        <h2>对战管理</h2>
+        <p class="hint">大厅为总开关。玩家需同时拥有大厅和对应模式的权限。</p>
+        <div id="battle-settings"></div>
+        <p id="battle-status" role="status"></p>
+      </div>
+    </div>
     <div class="tab-page hidden" id="tab-diagnostics">
       <div class="panel">
         <h2>检测记录</h2>
@@ -466,6 +475,7 @@ document.getElementById('tabs').addEventListener('click', (e) => {
   show('tab-' + btn.dataset.tab);
   adminMobile.tabChanged(btn.dataset.tab);
   if (btn.dataset.tab === 'diagnostics') window.loadDeviceDiagnostics();
+  if (btn.dataset.tab === 'battle') window.loadBattleAdmin();
   if (btn.dataset.tab === 'ota') {
     loadOta(btn.dataset.firmware);
     delete btn.dataset.firmware;
@@ -1497,8 +1507,9 @@ async function deleteAd(a) {
 </script>
 <script src="/assets/admin-release.js?v=5"></script>
 <script src="/assets/admin-ota.js?v=4"></script>
+<script src="/assets/admin-battle.js?v=1"></script>
 <script src="/assets/admin-diagnostics.js?v=3"></script>
-<script src="/assets/admin-mobile.js?v=1"></script>
+<script src="/assets/admin-mobile.js?v=2"></script>
 <script>checkSession();</script>
 </body>
 </html>

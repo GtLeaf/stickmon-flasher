@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const source = path.join(root, 'public');
-const pages = { home: 'index.html', account: 'account.html' };
+const pages = { home: 'index.html', account: 'account.html', battle: 'battle.html' };
 const entries = {
   esptool: 'vendor/esptool-0.7.0.js', transport: 'flash-core/esp-transport.mjs',
   save: 'save.mjs',
@@ -88,11 +88,11 @@ async function buildWeb(out = path.join(root, 'dist')) {
     let page = fs.readFileSync(path.join(source,file),'utf8');
     const styles = [...page.matchAll(/<link rel="stylesheet" href="([^"]+)"\s*>/g)];
     const script = key === 'home' ? /<script type="module">([\s\S]+?)<\/script>/ :
-      /<script type="module" src="\/assets\/account\.mjs[^"]*"><\/script>/;
+      /<script type="module" src="\/assets\/(?:account|battle)\.mjs[^"]*"><\/script>/;
     const match = page.match(script);
     if (!match || !styles.length) throw Error('缺少页面入口 '+file);
     const css = styles.map(m=>'@import "'+m[1]+'";').join('\n');
-    const js = key === 'home' ? match[1] : "import './account.mjs';";
+    const js = key === 'home' ? match[1] : `import './${key}.mjs';`;
     for (const [loader,contents] of [['css',css],['js',js]]) {
       const outputs = await compile({stdin:{contents,loader,resolveDir:source,sourcefile:'entry-'+key+'.'+loader}, entryNames:key+'.[hash]'});
       const url = '/bundles/'+path.basename(outputs.find(([,info])=>info.entryPoint)[0]);

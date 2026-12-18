@@ -183,6 +183,7 @@ function initDb(dbPath) {
       db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
     } catch { /* 忽略清理失败 */ }
   }, 10 * 60 * 1000).unref();
+  require('./battle-access').init(db);
   return db;
 }
 

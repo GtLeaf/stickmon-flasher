@@ -202,3 +202,4 @@ main :is(a,button,summary,select):focus-visible { outline:2px solid var(--accent
   .topbar .brand { font-size:14px; gap:5px; }
   .topbar .admin-actions { gap:10px; }
 }
+.arena-entry[hidden]{display:none!important}@media(max-width:400px){.topbar:has(.arena-entry:not([hidden])) .admin-actions{gap:8px}.topbar:has(.arena-entry:not([hidden])) .brand{font-size:13px}}

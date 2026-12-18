@@ -19,6 +19,8 @@ export function avatar(index) {
 
 export function updateEntry(user) {
   const entry = document.querySelector('.account-entry');
+  const arena = document.querySelector('.arena-entry');
+  if (arena) arena.hidden = !user?.arena;
   entry.href = user ? '/account' : '/login';
   entry.setAttribute('aria-label', user ? '个人中心' : '登录');
   entry.innerHTML = user ? avatar(user.avatar) : '登录';

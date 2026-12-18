@@ -9,7 +9,7 @@ const adminMobile = (() => {
   const sections = [
     ['固件管理', ['firmware','ota','diagnostics']],
     ['作品管理', ['games','devices','sims']],
-    ['网站管理', ['slides','ads']],
+    ['网站管理', ['battle','slides','ads']],
   ];
   const tabs = new Map([...el('tabs').children].map(btn => [btn.dataset.tab, btn]));
   const forms = {

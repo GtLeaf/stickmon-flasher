@@ -155,3 +155,4 @@ fieldset { border:none; min-width:0; }
   .portraits { grid-row:2; grid-column:1/-1; justify-content:space-between; }
   .portraits img { width:23%; max-width:64px; height:auto; aspect-ratio:1; }
 }
+.arena-link{display:block;margin:16px 0;color:#ffd04a;font-weight:bold}
