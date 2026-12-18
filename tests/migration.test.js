@@ -492,15 +492,14 @@ test('外部原件与旧地址相同但新相册已变化，没有 WL 标记也�
   assert.deepEqual(f.writes,[]);
 });
 
-function factoryBoard() {
+function factoryBoard(rows = [
+  {label:'nvs',type:1,subtype:2,offset:NVS,size:0x5000},
+  {label:'factory',type:0,subtype:0,offset:0x10000,size:0x300000},
+  {label:'storage',type:1,subtype:0x82,offset:0x310000,size:0xcf0000},
+]) {
   const f = fixture('unknown');
-  const rows = [
-    {label:'nvs',type:1,subtype:2,offset:NVS,size:0x5000},
-    {label:'factory',type:0,subtype:0,offset:0x10000,size:0x300000},
-    {label:'storage',type:1,subtype:0x82,offset:0x310000,size:0xcf0000},
-  ];
   f.flash.set(table(rows),TABLE);
-  f.flash[0x10000]=0xe9;
+  f.flash[rows.find(e=>e.type===0).offset]=0xe9;
   f.flash[0x320000]=1;
   f.flash[0xff0000]=3;
   f.args.packageId='firmware-1';
@@ -514,6 +513,117 @@ function factoryBoard() {
   f.args.confirmInstall=async()=>{f.confirmations++;return true;};
   return {...f,rows,get count(){return f.confirmations;}};
 }
+
+// 用户反馈的微雪出厂布局。分区摘要没有 flags，覆盖普通和只读两种 NVS。
+function largeFactory(flags=0) {
+  return factoryBoard([
+    {label:'nvsfactory',type:1,subtype:2,offset:NVS,size:200*1024,flags},
+    {label:'nvs',type:1,subtype:2,offset:0x3b000,size:840*1024},
+    {label:'otadata',type:1,subtype:0,offset:0x10d000,size:8192},
+    {label:'phy_init',type:1,subtype:1,offset:0x10f000,size:4096},
+    {label:'model',type:1,subtype:0x82,offset:0x110000,size:960*1024},
+    {label:'factory',type:0,subtype:0,offset:0x200000,size:8192*1024},
+    {label:'storage',type:1,subtype:0x82,offset:0xa00000,size:6144*1024},
+  ]);
+}
+
+test('微雪首次安装：200 + 840 KiB 出厂 NVS 分块预检，确认前不写入',async()=>{
+  for (const flags of [0,2]) {
+    const f=largeFactory(flags);
+    const progress=[];
+    f.args.report=(label,p)=>{if(label==='正在检查原有固件和存档') progress.push(p);};
+    const read=f.io.read;
+    const reads=[];
+    f.io.read=async(at,size,step)=>{
+      reads.push([at,size]);
+      return read(at,size,step);
+    };
+    let prompted=false;
+    f.args.confirmInstall=async()=>{
+      prompted=true;
+      assert.deepEqual(f.writes,[]);
+      assert.equal(f.journal.pending,undefined);
+      assert.ok(reads.every(([,size])=>size<=256*1024));
+      assert.ok(reads.some(([at,size])=>at+size===0x10d000));
+      assert.equal(progress[0],0);
+      assert.ok(progress.some(p=>p>0 && p<100));
+      assert.equal(progress.at(-1),100);
+      return flags===2;
+    };
+    if (flags===2) {
+      await f.install();
+      assert.equal(f.writes.at(-1),TABLE);
+      assert.deepEqual(f.flash.slice(TABLE,TABLE+4096),layout('new'));
+    } else {
+      await assert.rejects(f.install(),/取消/);
+      assert.deepEqual(f.writes,[]);
+    }
+    assert.ok(prompted);
+  }
+});
+
+test('微雪首次安装：其他固件的通用分区名和超过 2 MiB 的 NVS 也可进入确认',async()=>{
+  const f=factoryBoard([
+    {label:'factory',type:0,subtype:0,offset:0x10000,size:0x1f0000},
+    {label:'config',type:1,subtype:2,offset:0x200000,size:0x300000},
+    {label:'resources',type:1,subtype:0x82,offset:0x500000,size:0x500000},
+  ]);
+  await f.install();
+  assert.equal(f.count,1);
+  assert.equal(f.writes.at(-1),TABLE);
+});
+
+test('微雪首次安装：分块边界、只读区、分区末尾的存档和不支持的标记均受保护',async()=>{
+  for (const change of [
+    f=>f.flash.set(Buffer.from('state_a\0'),NVS+32),
+    f=>f.flash.set(Buffer.from('save_archive'),NVS+256*1024-5),
+    f=>f.flash.set(Buffer.from('room_photo'),0x3b000-2),
+    f=>f.flash.set(Buffer.from('StickMon'),0x10d000-8),
+    f=>f.flash.set(Buffer.from('StickMon'),0x200000+80),
+    ...[1,3,4].map(flags=>f=>f.flash.set(table(f.rows.map((e,i)=>i ? e : {...e,flags})),TABLE)),
+  ]) {
+    const f=largeFactory(2);
+    change(f);
+    await assert.rejects(f.install(),/已停止安装/);
+    assert.equal(f.count,0);
+    assert.deepEqual(f.writes,[]);
+    assert.equal(f.journal.pending,undefined);
+  }
+});
+
+test('微雪首次安装：大分区覆盖旧资源头或相册尾时，仍按实际地址检查',async()=>{
+  const {idfCrc}=await import('../public/flash-core/preflight-extract.mjs');
+  for (const kind of ['资源','相册']) {
+    const f=factoryBoard([
+      {label:'factory',type:0,subtype:0,offset:0x10000,size:0x600000},
+      {label:'data',type:1,subtype:2,offset:0x610000,size:0x120000},
+    ]);
+    const view=new DataView(f.flash.buffer);
+    if (kind==='资源') {
+      view.setUint16(SAVE+252,0x0529^256^(0x900000/4096),true);
+    } else {
+      const at=RESOURCE-4096;
+      view.setUint32(at+4,PHOTO_SIZE,true);
+      view.setUint32(at+8,4096,true);
+      view.setUint32(at+12,4096,true);
+      view.setUint32(at+20,16,true);
+      view.setUint32(at+32,idfCrc(f.flash.subarray(at,at+32)),true);
+    }
+    await assert.rejects(f.install(),/已停止安装/);
+    assert.equal(f.count,0);
+    assert.deepEqual(f.writes,[]);
+  }
+});
+
+test('微雪首次安装：确认期间大分区最后一块变化也禁止写入',async()=>{
+  const f=largeFactory(2);
+  let prompted=false;
+  f.args.confirmInstall=async()=>{prompted=true;f.flash[0x10d000-1]^=1;return true;};
+  await assert.rejects(f.install(),/已停止安装/);
+  assert.ok(prompted);
+  assert.deepEqual(f.writes,[]);
+  assert.equal(f.journal.pending,undefined);
+});
 
 test('微雪首次安装：整机原始镜像逐段校验，取消不留写入和迁移记录',async()=>{
   const f=factoryBoard();

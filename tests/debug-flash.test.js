@@ -527,14 +527,14 @@ test('旧表仅备份未写入时允许普通恢复，首个写入前核对并�
   assert.equal(board.resets,1);
 });
 
-function serveLitePackage(t) {
+function serveLitePackage(t,resourceByte=17) {
   const {liteEntries} = require('./helpers/device-backup-fixtures');
   const files = [
     ['loader.bin','@bootloader',Uint8Array.of(1,2,3,4)],
     ['table.bin','@partitions',table(liteEntries('new')).slice(0,0xc00)],
     ['ota.bin','otadata',Uint8Array.of(3,2,4,1)],
     ['app.bin','ota_0',Uint8Array.of(3,2,4,2)],
-    ['resource.bin','resources',new Uint8Array(0x8e0000).fill(17)],
+    ['resource.bin','resources',new Uint8Array(0x8e0000).fill(resourceByte)],
   ];
   const manifest = {schema:2,flashMB:16,bootloaderOffset:0,partitionsOffset:0x8000,
     saveMigration:'v2-lite-1',saveSchema:1,saveVersion:1,
@@ -617,11 +617,13 @@ test('整包写入等待持久阶段和每个镜像的校验，提交表中断�
 test('微雪首次安装：USB 会话先核对全部镜像，取消不写入，坏包不显示确认框',async t=>{
   const board=await migrationBoard(t);
   board.memory.set(table([
-    {label:'nvs',type:1,subtype:2,offset:0x9000,size:0x5000},
-    {label:'factory',type:0,subtype:0,offset:0x10000,size:0x300000},
+    {label:'nvsfactory',type:1,subtype:2,offset:0x9000,size:200*1024,flags:2},
+    {label:'nvs',type:1,subtype:2,offset:0x3b000,size:840*1024},
+    {label:'factory',type:0,subtype:0,offset:0x200000,size:0x800000},
   ]),0x8000);
-  board.memory[0x10000]=0xe9;
-  const {resource}=serveLitePackage(t);
+  board.memory[0x200000]=0xe9;
+  // 使用独立的资源摘要，避免命中前一个用例的完好缓存而跳过损坏的下载。
+  const {resource}=serveLitePackage(t,18);
   const session=await board.connect();
   const verified=new Set();
   const progress=e=>{ if(e.stage==='verify') verified.add(e.file); };

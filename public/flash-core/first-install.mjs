@@ -8,6 +8,8 @@ const core = shared.default || globalThis.DeviceBackupCore;
 const parser = usb.default || globalThis.UsbPartitionTable;
 const MB = 1048576;
 const sector = 4096;
+const scanBlock = 256 * 1024;
+const photoEnds = [[0x710000,0xd0000],[0xff0000,0xd0000],[0x1000000,0x5d0000]];
 const decoder = new TextDecoder('latin1');
 const marker = /stickmon|state_[ab]\0|save_archive|room_photo|SAVE-[AB]  BIN|save-[ab]\.bin/i;
 
@@ -22,7 +24,36 @@ export function partitionSummary(table) {
   return lines.join('\n');
 }
 
-export async function confirmFirstInstall({io,chip,table,md5,read,confirm,resuming}) {
+function unsafeEntry({type,subtype,flags,label,offset}) {
+  // ESP-IDF 允许普通数据分区只读。加密、未知标记以及不合法的只读组合仍然拒绝。
+  const readOnly = flags === 2 && type === 1 && subtype !== 0 && subtype !== 3;
+  if (flags && !readOnly) return true;
+  // 其他固件也常用 resources 等通用名称，结合已发布布局的地址判断。
+  return /stickmon|gamesave|brainfs|resmeta/i.test(label) ||
+    (/resources/i.test(label) && [0x620000,0x710000].includes(offset)) ||
+    (/photos|userdata/i.test(label) && [0x640000,0xf20000].includes(offset));
+}
+
+function inspectionRanges(entries) {
+  // 除原表声明的全部 NVS 和应用头，还要查旧表被替换后可能残留的游戏数据。
+  const areas = [[0x9000,0x6000],[0x620000,0x20000],[0x20000,sector],[0x320000,sector],
+    [0x640000,sector],[0x710000,sector],[0xf20000,sector],[0xa30000,sector]];
+  for (const [end] of photoEnds) areas.push([end-sector,sector]);
+  for (const e of entries) {
+    if (e.type === 1 && e.subtype === 2) areas.push([e.offset,e.size]);
+    if (e.type === 0) areas.push([e.offset,sector]);
+  }
+  // 地址和大小已校验，合并重叠或相邻的区间，每个扇区只检查一次。
+  const ranges = [];
+  for (const [at,size] of areas.sort(([a],[b])=>a-b)) {
+    const last = ranges.at(-1);
+    if (last && at <= last[1]) last[1] = Math.max(last[1],at+size);
+    else ranges.push([at,at+size]);
+  }
+  return ranges;
+}
+
+export async function confirmFirstInstall({io,chip,table,md5,read,confirm,resuming,progress=()=>{}}) {
   const blocked = () => {
     const error = Error('分区异常或可能存在游戏数据，已停止安装。');
     error.partitions = partitionSummary(table);
@@ -35,35 +66,48 @@ export async function confirmFirstInstall({io,chip,table,md5,read,confirm,resumi
     parser.parse(table,16,core.TABLE_OFFSET,md5);
   } catch { blocked(); }
   const apps = entries.filter(e=>e.type === 0 && (e.subtype === 0 || (e.subtype >= 16 && e.subtype <= 31)));
-  if (!apps.length ||
-      entries.some(e=>e.flags || /stickmon|gamesave|photos|brainfs|userdata|resmeta|resources/i.test(e.label))) blocked();
+  if (!apps.length || entries.some(unsafeEntry)) blocked();
 
-  // 即使原表被另一套固件替换，也要检查固定位置残留的存档、应用描述和相册。
-  const areas = new Map([[0x9000,0x6000],[0x620000,0x20000],[0x20000,sector],[0x320000,sector],
-    [0x640000,sector],[0x710000,sector],[0xf20000,sector],[0xa30000,sector]]);
-  for (const e of entries) {
-    if ((e.type === 1 && e.subtype === 2) || e.type === 0) {
-      areas.set(e.offset,Math.max(areas.get(e.offset) || 0,e.type === 0 ? sector : e.size));
-    }
-  }
-  if ([...areas.values()].reduce((sum,n)=>sum+n,0) > MB) blocked();
+  const ranges = inspectionRanges(entries);
+  const total = ranges.reduce((sum,[start,end])=>sum+end-start,0);
   const inspected = [];
   let appFound = false;
-  for (const [at,size] of areas) {
-    const data = await read(at,size);
-    if (marker.test(decoder.decode(data))) blocked();
-    if (apps.some(e=>e.offset === at) && data[0] === 0xe9) appFound = true;
-    inspected.push([at,size,md5(data)]);
-    if ((at === 0x620000 || at === 0x710000) &&
-        ['old','claw'].some(layout=>oldResourceBlock(data,at,layout))) blocked();
+  let done = 0, lastPercent = 0;
+  function advance(bytes) {
+    const percent = Math.min(99,Math.floor(bytes*100/total));
+    if (percent > lastPercent) {
+      lastPercent = percent;
+      progress(percent);
+    }
+  }
+  for (const [start,end] of ranges) {
+    let tail = '';
+    for (let at=start; at<end; at+=scanBlock) {
+      const size = Math.min(scanBlock,end-at);
+      const data = await read(at,size,p=>advance(done+size*p/100));
+      const text = tail + decoder.decode(data);
+      if (marker.test(text)) blocked();
+      // 保留超过最长存档标记的尾部，避免漏掉跨块、跨相邻分区的标记。
+      tail = text.slice(-16);
+      const contains = address => address >= at && address < at+size;
+      if (apps.some(e=>contains(e.offset) && data[e.offset-at] === 0xe9)) appFound = true;
+      // 分块边界和检测位置都按扇区对齐，合并后仍按原绝对地址检查。
+      for (const address of [0x620000,0x710000]) {
+        if (contains(address) && ['old','claw'].some(layout=>
+          oldResourceBlock(data.subarray(address-at),address,layout))) blocked();
+      }
+      for (const [endAddress,length] of photoEnds) {
+        if (contains(endAddress-sector) &&
+            isPhotoConfig(data.subarray(endAddress-sector-at,endAddress-at),length)) blocked();
+      }
+      inspected.push([at,size,md5(data)]);
+      done += size;
+      advance(done);
+    }
   }
   // 初始化中断时，备用槽的旧应用头可能已失效。
   if (!appFound && !resuming) blocked();
-  for (const [end,size] of [[0x710000,0xd0000],[0xff0000,0xd0000],[0x1000000,0x5d0000]]) {
-    const tail = await read(end-sector,sector);
-    if (isPhotoConfig(tail,size)) blocked();
-    inspected.push([end-sector,sector,md5(tail)]);
-  }
+  progress(100);
 
   async function checkDevice() {
     const live = await io.identity();
