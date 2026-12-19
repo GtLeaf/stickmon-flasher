@@ -15,11 +15,11 @@ const entries = {
 };
 
 // 仅收录正背两张图都已提供的编号。图片仍走静态目录，不把整套立绘装入首页。
-function battleSpriteIds(folder) {
+function battleSpriteIds(folder, extension = '.png') {
   const front = path.join(folder,'front');
   if (!fs.existsSync(front)) return [];
   return fs.readdirSync(front,{withFileTypes:true})
-    .filter(file=>file.isFile() && /^[1-9]\d*\.png$/.test(file.name)
+    .filter(file=>file.isFile() && /^[1-9]\d*\.(png|gif)$/.test(file.name) && path.extname(file.name) === extension
       && fs.statSync(path.join(folder,'back',file.name),{throwIfNoEntry:false})?.isFile())
     .map(file=>Number.parseInt(file.name,10)).sort((a,b)=>a-b);
 }
@@ -73,6 +73,7 @@ async function buildWeb(out = path.join(root, 'dist')) {
     define:{
       'import.meta.avatars':JSON.stringify(avatars),
       'import.meta.battleSprites':JSON.stringify(battleSpriteIds(path.join(source,'battle-sprites'))),
+      'import.meta.battleGifs':JSON.stringify(battleSpriteIds(path.join(source,'battle-sprites'),'.gif')),
     },
     loader:{'.wasm':'file','.png':'file','.webp':'file'},
   };

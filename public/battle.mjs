@@ -1,4 +1,5 @@
-import { drawEffect } from './battle-fx.mjs';
+import { drawEffect, prepareStamps } from './battle-fx.mjs';
+import { battleAudio } from './battle-audio.mjs';
 import { showFighter } from './battle-sprites.mjs';
 import { battlePose, popupAt, shakeAt } from './battle-motion.mjs';
 import { timeline, speechAt, statuses, displayedHp, effectProgress } from './battle-replay.mjs';
@@ -217,7 +218,8 @@ function bindHistory(log, complete = false) {
 }
 
 function battle() {
-  const { match: m, duration } = current;
+  const { match: m, rounds } = current;
+  const marks = rounds.length > 1 && rounds.length <= 24;
   return `${sub('对战回放', 'home', link('result/' + m.id, '跳过'))}${versus(m, true)}
     <div class="card"><div class="fight" id="field">
       <div class="fight-stage" aria-hidden="true">
@@ -236,8 +238,9 @@ function battle() {
       </div><div class="speech"><div class="speech-window"><div class="speech-reel">
         <span aria-hidden="true"></span><span aria-hidden="true"></span><b id="action" role="status"></b>
       </div></div></div>
-    <div class="controls"><input aria-label="播放进度" type="range" min="0" max="${duration}" step="1" value="0" id="seek">
-    <div class="between"><div class="row"><button data-action="pause"></button><small id="clock"></small></div>
+    <div class="controls"><input aria-label="跳转到回合开始" type="range" min="1" max="${rounds.length}" step="1" value="1" id="seek" ${marks ? 'list="round-marks"' : ''}>
+    ${marks ? '<datalist id="round-marks">' + rounds.map((_, i) => '<option value="' + (i + 1) + '"></option>').join('') + '</datalist>' : ''}
+    <div class="between"><div class="row"><button data-action="pause"></button><button data-action="sound" aria-pressed="false" aria-label="开启音效">${ic('muted', 17)}</button><small id="clock"></small></div>
     <div class="row">${[1, 2, 4].map((n) => `<button data-speed="${n}">${n}×</button>`).join('')}</div></div></div></div>
     ${roundLog}`;
 }
@@ -271,7 +274,7 @@ function bindSpeech(log, syncHistory) {
 }
 
 // 所有图层使用同一个录像时钟，拖动、暂停、变速不重启出招。只有换人时才换角色图。
-function startPlayback({ frames, duration, replay, match, log }) {
+function startPlayback({ frames, rounds, duration, replay, match, log }) {
   const clamp = (value) => Math.max(0, Math.min(1, value));
   const field = app.querySelector('#field');
   const ctx = field.querySelector('canvas').getContext('2d');
@@ -280,6 +283,24 @@ function startPlayback({ frames, duration, replay, match, log }) {
   const timer = app.querySelector('#clock');
   const pause = app.querySelector('[data-action=pause]');
   const rates = app.querySelectorAll('[data-speed]');
+  const sound = app.querySelector('[data-action=sound]');
+  const audio = battleAudio(frames);
+  if (!reduced.matches) prepareStamps(frames);
+  sound.onclick = async () => {
+    const enable = sound.getAttribute('aria-pressed') === 'false';
+    sound.disabled = true;
+    try {
+      if (enable) await audio.enable();
+      else audio.mute();
+      sound.innerHTML = ic(enable ? 'sound' : 'muted', 17);
+      sound.setAttribute('aria-label', enable ? '关闭音效' : '开启音效');
+      sound.setAttribute('aria-pressed', String(enable));
+    } catch {
+      if (field.isConnected) notify('音效暂时不可用');
+    } finally {
+      sound.disabled = false;
+    }
+  };
   const turn = app.querySelector('#turn');
   const stage = field.querySelector('.fight-stage');
   const showSpeech = bindSpeech(log, bindHistory(log));
@@ -299,9 +320,8 @@ function startPlayback({ frames, duration, replay, match, log }) {
     frame = 0,
     previous,
     settled,
-    lastSecond,
+    pointer = null,
     lastFxFrame,
-    dragging = false,
     request,
     lastTime,
     playing = true;
@@ -314,8 +334,12 @@ function startPlayback({ frames, duration, replay, match, log }) {
       button.setAttribute('aria-pressed', String(selected));
     }
   }
+  function showRound(n) {
+    const text = '第 ' + n + ' / ' + rounds.length + ' 回合';
+    timer.textContent = text;
+    seek.setAttribute('aria-valuetext', text);
+  }
   function paint(seeking = false) {
-    while (frame > 0 && time < frames[frame].start) frame--;
     while (frame + 1 < frames.length && time >= frames[frame + 1].start) frame++;
     const step = frames[frame];
     const elapsed = time - step.start;
@@ -332,8 +356,9 @@ function startPlayback({ frames, duration, replay, match, log }) {
     for (const [i, panel] of panels.entries()) {
       const index = step.active[i],
         member = replay.team[index];
-      if (previous?.active[i] !== index) {
-        showFighter(panel.figure, member.species, i);
+      if (previous?.active[i] !== index || panel.reduced !== reduced.matches) {
+        panel.reduced = reduced.matches;
+        showFighter(panel.figure, member.species, i, !reduced.matches);
         panel.name.textContent = member.name;
         panel.max.textContent = member.hp;
       }
@@ -374,7 +399,8 @@ function startPlayback({ frames, duration, replay, match, log }) {
           : Number(hp > 0);
       panel.figure.style.opacity = reduced.matches ? Number(opacity > 0) : opacity;
       panel.box.style.visibility = entering && !applied ? 'hidden' : '';
-      const reacted = step.damage > 0 && step.side !== i && age >= 0 && age < step.freeze;
+      const firstKick = step.firstKickAt != null && elapsed >= step.firstKickAt && elapsed < step.firstKickAt + 50;
+      const reacted = step.side !== i && (firstKick || (age >= 0 && age < step.freeze));
       panel.figure.classList.toggle('impact', Boolean(reacted && !reduced.matches));
       const image = panel.figure.firstElementChild;
       if (reduced.matches) {
@@ -382,9 +408,10 @@ function startPlayback({ frames, duration, replay, match, log }) {
         panel.figure.style.removeProperty('--shadow');
       } else {
         const pose = battlePose(step, elapsed, i);
+        const breath = image.classList.contains('animated') ? 0 : pose.breath;
         panel.figure.style.transform = `translateX(${pose.x}px)`;
         panel.figure.style.setProperty('--shadow', pose.shadow);
-        image.style.transform = `translateY(${pose.y}px) rotate(${pose.tilt}deg) scaleY(${1 + pose.breath * 0.009})`;
+        image.style.transform = `translateY(${pose.y}px) rotate(${pose.tilt}deg) scaleY(${1 + breath * 0.009})`;
       }
     }
     const fx = reduced.matches ? 1 : effectProgress(step, elapsed);
@@ -394,27 +421,30 @@ function startPlayback({ frames, duration, replay, match, log }) {
       else drawEffect(ctx, step, fx);
       lastFxFrame = fxFrame;
     }
-    if (!previous || Math.floor(time / 1000) !== lastSecond) {
-      lastSecond = Math.floor(time / 1000);
-      timer.textContent = clock(time) + ' / ' + clock(duration);
-      seek.setAttribute('aria-valuetext', timer.textContent);
+    if (pointer === null && (seeking || previous?.round !== step.round)) {
+      seek.value = step.round;
+      showRound(step.round);
     }
-    if (!dragging) seek.value = Math.round(time);
     previous = step;
     settled = applied;
   }
   function tick(now) {
     if (!field.isConnected || route() !== 'play') return;
-    if (lastTime != null) time = Math.min(duration, time + Math.max(0, now - lastTime) * speed);
+    if (lastTime != null) {
+      const next = Math.min(duration, time + Math.max(0, now - lastTime) * speed);
+      audio.play(time, next, speed);
+      time = next;
+    }
     lastTime = now;
     paint();
     if (time >= duration) location.replace('#result/' + match.id);
     else request = requestAnimationFrame(tick);
   }
   function schedule() {
+    audio.stop();
     cancelAnimationFrame(request);
     lastTime = null;
-    if (playing && !dragging && !document.hidden) request = requestAnimationFrame(tick);
+    if (playing && pointer === null && !document.hidden) request = requestAnimationFrame(tick);
   }
   pause.onclick = () => {
     playing = !playing;
@@ -423,33 +453,60 @@ function startPlayback({ frames, duration, replay, match, log }) {
   };
   for (const button of rates) {
     button.onclick = () => {
+      audio.stop();
       speed = Number(button.dataset.speed);
       updateControls();
     };
   }
-  // 拖动期间只展示选中位置，避免手指还没松开就播完跳到结算页。
-  seek.onpointerdown = (event) => {
-    if (!event.isPrimary || event.button !== 0) return;
-    dragging = true;
-    seek.setPointerCapture(event.pointerId);
+  function jumpToRound() {
+    frame = rounds[seek.valueAsNumber - 1];
+    time = frames[frame].start;
+    paint(true);
     schedule();
-  };
-  seek.onlostpointercapture = () => {
-    dragging = false;
+  }
+  // 拖动只改预览数字，松手时一次性恢复该回合第一条事件的快照。
+  seek.onpointerdown = (event) => {
+    if (!event.isPrimary || event.button !== 0 || pointer !== null) return;
+    pointer = event.pointerId;
+    seek.setPointerCapture(pointer);
     schedule();
   };
   seek.oninput = () => {
-    time = Number(seek.value);
-    paint(true);
-    schedule();
+    if (pointer === null)
+      jumpToRound(); // 键盘或辅助功能
+    else showRound(seek.valueAsNumber);
   };
-  document.addEventListener('visibilitychange', schedule);
+  seek.onpointerup = (event) => {
+    if (pointer !== event.pointerId) return;
+    pointer = null;
+    jumpToRound();
+  };
+  function cancelDrag(event) {
+    if (pointer === null || (event && pointer !== event.pointerId)) return;
+    pointer = null;
+    seek.value = frames[frame].round;
+    showRound(frames[frame].round);
+    schedule();
+  }
+  seek.onpointercancel = seek.onlostpointercapture = cancelDrag;
+  function visibility() {
+    if (document.hidden && pointer !== null) cancelDrag();
+    else schedule();
+  }
+  const updateMotion = () => {
+    if (!reduced.matches) prepareStamps(frames);
+    paint(true);
+  };
+  reduced.addEventListener('change', updateMotion);
+  document.addEventListener('visibilitychange', visibility);
   updateControls();
   paint();
   schedule();
   return () => {
     cancelAnimationFrame(request);
-    document.removeEventListener('visibilitychange', schedule);
+    audio.close();
+    document.removeEventListener('visibilitychange', visibility);
+    reduced.removeEventListener('change', updateMotion);
   };
 }
 function result() {

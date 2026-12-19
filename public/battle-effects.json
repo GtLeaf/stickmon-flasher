@@ -1,0 +1,6 @@
+{
+  "7": { "style": "punch", "stamp": 0, "sound": "fire", "launch": 350, "release": 0.42 },
+  "9": { "style": "punch", "stamp": 1, "sound": "volt", "launch": 350, "release": 0.42 },
+  "24": { "style": "kick", "stamp": 2, "sound": "kick", "launch": 250, "first": 0.4, "second": 0.68 },
+  "247": { "style": "orb", "sound": "shadow", "launch": 350, "release": 0.48 }
+}

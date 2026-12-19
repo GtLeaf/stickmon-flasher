@@ -1,4 +1,5 @@
 // 只解读 v1、v2 录像，不模拟回合。跳转时直接读取这一步的快照，未登场的替补可以是 null。
+import moveEffects from './battle-effects.json' with { type: 'json' };
 import { impactFor } from './battle-motion.mjs';
 import { cues } from './battle-cues.mjs';
 
@@ -150,12 +151,17 @@ function schedule(step, notes, names, actor, opening) {
   } else if (flags & 4) {
     say(actor + (move === 76 ? '正在聚集日光！' : '正在蓄力！'), 700);
   } else {
-    const launch = ['beam', 'dragon', 'earth', 'shadow', 'electric', 'fire', 'water', 'ice', 'blast'].includes(
+    step.visual = moveEffects[move];
+    const longCast = ['beam', 'dragon', 'earth', 'shadow', 'electric', 'fire', 'water', 'ice', 'blast'].includes(
       step.group,
-    )
-      ? 350
-      : 250;
+    );
+    const launch = step.visual?.launch ?? (longCast ? 350 : 250);
     step.contact = ms + 150 + launch;
+    // 二连踢只有一次合计伤害。旧录像没有连击标签，按该招固定两次命中处理。
+    if (step.visual?.first && step.freeze && (notes.find(([tag]) => tag === 'hits')?.[2] ?? 2) === 2) {
+      step.firstKickAt = ms + 150 + launch * step.visual.first;
+      step.secondKickAt = ms + 150 + launch * step.visual.second;
+    }
     // 顿帧越长，收尾越短，普通招式总时长不变。
     const tail = damage ? 230 - step.freeze : 150;
     say(
@@ -184,10 +190,14 @@ export function timeline({ version = 1, events, moves, team, opening = [], outco
   const health = team.map((m) => m?.hp ?? null);
   const conditions = [0, 0, 0, 0];
   const log = [];
+  const rounds = [];
   let duration = 0,
     stopped = 0;
   const frames = events.map(
     ([turn, kind, side, slot, move, flags, damage, h0, h1, s0, s1, details = []], index) => {
+      const roundStart = events[index - 1]?.[0] !== turn;
+      // 各回合长短不同，进度条只按回合序号索引第一条事件。
+      if (roundStart) rounds.push(index);
       active[side] = side * 2 + slot;
       const names = active.map((i) => team[i].name);
       if (names[0] === names[1]) {
@@ -213,7 +223,8 @@ export function timeline({ version = 1, events, moves, team, opening = [], outco
         before: active.map((i) => health[i]),
         previousStatus: active.map((i) => conditions[i]),
         remaining: health.map((v) => v !== 0),
-        roundStart: events[index - 1]?.[0] !== turn,
+        roundStart,
+        round: rounds.length,
       };
       const notes = version >= 2 ? details : legacyNotes(step, team[active[1 - side]]);
       schedule(step, notes, names, actor, index === 0 ? opening : []);
@@ -242,7 +253,7 @@ export function timeline({ version = 1, events, moves, team, opening = [], outco
       return step;
     },
   );
-  return { frames, duration, log };
+  return { frames, duration, log, rounds };
 }
 
 export function displayedHp(step, side, elapsed) {

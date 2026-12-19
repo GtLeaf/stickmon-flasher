@@ -379,4 +379,103 @@ test('战斗立绘区分近景背面和远景正面，缺少配对图沿用原�
   assert.equal(spritePaths(6, 1, pairs).source, '/assets/battle-sprites/front/6.png');
   assert.equal(spritePaths(9, 0, pairs).source, '/assets/team-icons/back/9.png');
   assert.equal(spritePaths(9, 1, pairs).source, '/assets/team-icons/9.png');
+  fs.writeFileSync(path.join(folder, 'front', '9.gif'), '');
+  assert.deepEqual(battleSpriteIds(folder, '.gif'), []);
+  fs.writeFileSync(path.join(folder, 'back', '9.gif'), '');
+  const gifs = new Set(battleSpriteIds(folder, '.gif'));
+  assert.deepEqual([...gifs], [9]);
+  assert.equal(spritePaths(9, 0, pairs, gifs).gif, '/assets/battle-sprites/back/9.gif');
+  assert.equal(spritePaths(9, 1, pairs, gifs).gif, '/assets/battle-sprites/front/9.gif');
+  assert.equal(spritePaths(6, 1, pairs, gifs).gif, null);
+  assert.deepEqual(battleSpriteIds(folder), [6]);
+});
+
+test('长短不同的回合各有一个起点，后手、状态、换人和胜负提示不额外占格', async () => {
+  const { timeline, displayedHp, effectProgress } = await import('../public/battle-replay.mjs');
+  const events = [
+    [1, 0, 0, 0, 9, 0, 140, 156, 0, 0, 0],
+    [1, 3, 1, 1, 0, 0, 0, 156, 171, 0, 0],
+    [2, 0, 1, 1, 7, 0, 28, 128, 171, 0, 0],
+    [2, 0, 0, 0, 24, 0, 59, 128, 112, 0, 3, [['hits', 0, 2]]],
+    [2, 2, 1, 1, 0, 0, 0, 128, 102, 0, 3],
+    [3, 0, 0, 0, 247, 0, 86, 128, 16, 0, 3],
+  ];
+  for (const version of [1, 2]) {
+    const { frames, rounds, duration } = timeline({ team, moves, version, events, outcome: 1 });
+    assert.deepEqual(rounds, [0, 2, 5]);
+    assert.deepEqual(
+      frames.map((f) => f.round),
+      [1, 1, 2, 2, 2, 3],
+    );
+    assert.notEqual(frames[2].start, frames[5].start - frames[2].start);
+    assert.ok(frames[rounds.at(-1)].start < duration);
+    assert.equal(displayedHp(frames[5], 1, 0), 102);
+    assert.equal(displayedHp(frames[2], 1, 0), 171);
+    assert.equal(frames[2].active[1], 3);
+    assert.equal(frames[0].active[1], 2);
+    for (const i of rounds) {
+      assert.equal(effectProgress(frames[i], 0), 1);
+      assert.equal(frames[i].roundStart, true);
+    }
+    assert.deepEqual(timeline({ team, moves, version, events: events.slice(0, 1) }).rounds, [0]);
+  }
+});
+
+test('四个专属招式共用回放时间，二连踢两次受击只扣一次合计伤害', async () => {
+  const { timeline, displayedHp, effectProgress } = await import('../public/battle-replay.mjs');
+  const { battlePose } = await import('../public/battle-motion.mjs');
+  const { hitCues } = await import('../public/battle-audio.mjs');
+  const { moveEffects } = await import('../public/battle-move-fx.mjs');
+  for (const side of [0, 1]) {
+    for (const [move, sound] of [
+      [7, 'fire'],
+      [9, 'volt'],
+      [24, 'kick'],
+      [247, 'shadow'],
+    ]) {
+      const attack = (flags = 0, notes = []) =>
+        timeline({
+          team,
+          moves,
+          version: 2,
+          events: [
+            [
+              1,
+              0,
+              side,
+              0,
+              move,
+              flags,
+              flags ? 0 : 30,
+              side && !flags ? 126 : 156,
+              !side && !flags ? 110 : 140,
+              0,
+              0,
+              notes,
+            ],
+          ],
+        }).frames[0];
+      const step = attack(0, move === 24 ? [['hits', side, 2]] : []);
+      const { contact, freeze } = step;
+      assert.equal(typeof moveEffects[step.visual.style], 'function');
+      assert.equal(effectProgress(step, contact), effectProgress(step, contact + freeze - 1));
+      assert.equal(displayedHp(step, 1 - side, contact + freeze), team[(1 - side) * 2].hp);
+      assert.equal(displayedHp(step, 1 - side, contact + freeze + step.drain), team[(1 - side) * 2].hp - 30);
+      const cues = hitCues([step]);
+      assert.deepEqual(cues.at(-1), { at: contact, sound });
+      assert.equal(cues.length, move === 24 ? 2 : 1);
+      if (move === 7 || move === 9) assert.equal(battlePose(step, contact, side).x, side ? -28 : 28);
+      if (move === 24) {
+        assert.deepEqual(cues[0], { at: contact - 150, sound });
+        assert.equal(battlePose(step, step.firstKickAt + 40, 1 - side).x, side ? -6 : 6);
+        assert.equal(displayedHp(step, 1 - side, step.firstKickAt + 40), team[(1 - side) * 2].hp);
+        assert.equal(hitCues([attack(0, [['hits', side, 1]])]).length, 1);
+      }
+      for (const flags of [1, 2, 4]) {
+        const skipped = attack(flags);
+        assert.deepEqual(hitCues([skipped]), []);
+        assert.equal(skipped.firstKickAt, undefined);
+      }
+    }
+  }
 });

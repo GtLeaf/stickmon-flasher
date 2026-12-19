@@ -1,6 +1,8 @@
 // 原创像素特效。固定小画布，坐标与 .fight 中的两处落点对应。只依赖事件与播放进度，暂停和拖动不重掷粒子。
 
 import { CONTACT_FRAME } from './battle-replay.mjs';
+import { clamp, tau, line, ring, star } from './battle-fx-shapes.mjs';
+import { moveEffects, prepareStamps } from './battle-move-fx.mjs';
 
 const palette = {
   一般: '#ffc875',
@@ -26,38 +28,6 @@ const anchors = [
   [59, 150],
   [184, 73],
 ];
-const tau = Math.PI * 2;
-const clamp = (x) => Math.max(0, Math.min(1, x));
-
-function line(c, x, y, X, Y, color, width = 1) {
-  c.strokeStyle = color;
-  c.lineWidth = width;
-  c.beginPath();
-  c.moveTo(x, y);
-  c.lineTo(X, Y);
-  c.stroke();
-}
-function ring(c, x, y, radius, color, width = 1, aspect = 1, start = 0, span = tau) {
-  c.beginPath();
-  c.ellipse(x, y, radius, radius * aspect, 0, start, start + span);
-  if (width) {
-    c.strokeStyle = color;
-    c.lineWidth = width;
-    c.stroke();
-  } else {
-    c.fillStyle = color;
-    c.fill();
-  }
-}
-function star(c, x, y, r, color) {
-  c.fillStyle = color;
-  x = Math.round(x);
-  y = Math.round(y);
-  r = Math.max(1, Math.round(r));
-  c.fillRect(x - r, y, 2 * r + 1, 1);
-  c.fillRect(x, y - r, 1, 2 * r + 1);
-  if (r >= 3) c.fillRect(x - 1, y - 1, 3, 3);
-}
 function burst(c, x, y, t, color, n = 16) {
   for (let i = 0; i < n; i++) {
     const a = i * 2.4,
@@ -86,6 +56,8 @@ function bolt(c, x, y, t, color) {
     }
   }
 }
+
+export { prepareStamps };
 
 export function drawEffect(c, step, p) {
   if (!c) return;
@@ -119,6 +91,13 @@ export function drawEffect(c, step, p) {
     oy = sy + dy * 0.21;
   const px = ox + (x - ox) * t,
     py = oy + (y - oy) * t;
+  const custom = !charge && moveEffects[step.visual?.style];
+  if (custom) {
+    // 未命中使用偏离目标的落点，不产生命中闪光。
+    custom(c, { step, ox, oy, x, y, dir, travel: clamp(p / hit), impact: step.freeze ? impact : 0 });
+    c.restore();
+    return;
+  }
   const phase = move * 0.17;
   if (group === 'shadow' || group === 'electric' || group === 'mind') {
     c.fillStyle = 'rgba(16,9,44,' + 0.32 * clamp(p * 5) + ')';

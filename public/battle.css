@@ -908,6 +908,16 @@ small,
 }
 .controls input[type='range'] {
   cursor: pointer;
+  height: 32px;
+  touch-action: pan-y;
+  display: block;
+}
+#clock {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.controls:has(#seek:active) #clock {
+  color: var(--Y);
 }
 .controls {
   padding: 16px;
@@ -1453,8 +1463,29 @@ a:focus-visible {
 }
 .controls input {
   width: 100%;
-  margin: 0 0 10px;
+  margin: 0 0 5px;
   accent-color: var(--Y);
+}
+.controls .row {
+  gap: 5px;
+}
+.controls button[aria-pressed='true'] {
+  color: var(--Y);
+}
+@media (max-width: 380px) {
+  .controls {
+    padding: 8px;
+  }
+  .controls .between,
+  .controls .row {
+    gap: 2px;
+  }
+  .controls .row button {
+    min-width: 34px;
+  }
+  .controls #clock {
+    font-size: 12px;
+  }
 }
 .controls button {
   min-width: 36px;

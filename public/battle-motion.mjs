@@ -25,7 +25,8 @@ function attack(step, time) {
   if (step.kind !== 0 || step.flags & 2 || time < step.actionAt) return [0, 0, 0];
   const t = time - step.contact;
   const dir = step.side ? -1 : 1;
-  const group = step.flags & 4 ? 'boost' : step.group;
+  const punch = step.visual?.style === 'punch';
+  const group = step.flags & 4 ? 'boost' : punch ? 'punch' : step.group;
   const release = 1 - smooth(t / 210);
   if (group === 'boost' || group === 'heal' || step.move === 150) {
     const lift = Math.sin(Math.PI * clamp((time - step.actionAt) / (step.flags & 4 ? 640 : 610)));
@@ -35,16 +36,32 @@ function attack(step, time) {
     const jump = smooth((t + 310) / 200) - smooth((t + 110) / 110);
     return [0, -18 * jump + 5 * smooth((t + 60) / 60) * release, 0];
   }
+  if (step.firstKickAt != null && time < step.secondKickAt) {
+    const beat = time - step.firstKickAt;
+    const jab = smooth((beat + 100) / 100) - smooth(beat / (step.secondKickAt - step.firstKickAt));
+    return [dir * 16 * jab, -5 * jab, dir * 5 * jab];
+  }
   if (reach[group]) {
-    const windup = smooth((t + 200) / 100);
-    const strike = clamp((t + 100) / 100) ** 2;
+    const windup = step.firstKickAt == null ? smooth((t + 200) / 100) : 0;
+    const strike = clamp(1 + t / (step.firstKickAt == null ? 100 : step.contact - step.secondKickAt)) ** 2;
     const lean = (strike * 7 - windup * 2) * dir * release;
-    const x = ((reach[group] + 8) * strike - windup * 8) * dir * release;
+    const distance = punch || step.visual?.style === 'kick' ? 28 : reach[group];
+    const x = (distance * strike - 8 * windup * (1 - strike)) * dir * release;
     const y = (4 * windup - (group === 'slash' ? 14 : 6) * strike * dir) * release;
     return [x, y, lean];
   }
   if (group === 'drain') {
     return [dir * (7 * smooth((t + 160) / 160) - 11 * out(t / 90)) * release, 0, 0];
+  }
+  if (step.visual?.style === 'orb') {
+    // 聚能阶段后仰，球离手时前倾，随后回到原位。
+    const { launch, release } = step.visual;
+    const at = t + launch * (1 - release);
+    const lean =
+      -6 * smooth((t + launch) / (launch * release - 30)) +
+      15 * smooth((at + 30) / 60) -
+      9 * smooth((at - 30) / (launch * (1 - release) - 30));
+    return [dir * lean, 0, dir * lean * 0.45];
   }
   // 远程招式在弹体离手时后坐，到命中时已收势。
   const cast = time - step.actionAt - 150;
@@ -62,6 +79,13 @@ export function battlePose(step, elapsed, side) {
   const t = time - step.contact;
   const breath = Math.sin((step.motionStart + time) / 280 + side * Math.PI);
   let [x, y, tilt] = side === step.side ? attack(step, time) : [0, 0, 0];
+  if (side !== step.side && step.firstKickAt != null && t < 0) {
+    const beat = time - step.firstKickAt;
+    const push = out(beat / 40) * (1 - smooth((beat - 40) / 85));
+    x = (side ? 1 : -1) * 6 * push;
+    y = -3 * push;
+    tilt = x * 0.5;
+  }
   if (side !== step.side && step.freeze && t > 0) {
     const push = out(t / 130) * (1 - smooth((t - 130) / 180));
     x = (side ? 1 : -1) * step.impact.distance * push;
