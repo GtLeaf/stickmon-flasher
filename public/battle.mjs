@@ -1,5 +1,5 @@
 import { drawEffect } from './battle-fx.mjs';
-import { timeline, statuses, displayedHp, hitAt } from './battle-replay.mjs';
+import { timeline, statuses, displayedHp, effectProgress } from './battle-replay.mjs';
 import { account } from './account-api.mjs';
 const brand = `<a class="brand" href="/">
       <svg width="29" height="29" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 2h4v3h3v3h3v3h3v3h-3v8h-6v-7h-4v7H4v-8H1v-3h3V8h3V5h3z"/><path d="M17 2h4v6h-2V6h-2z" fill="#ff9750"/></svg>
@@ -166,8 +166,8 @@ function friendPage(invite = '') {
 
 const actor = (m) =>
   `<div class="actor">${m ? art(m) : '<div class="mystery">?</div>'}<b>${esc(m?.name || '尚未登场')}</b></div>`;
-const versus = (m) =>
-  `<div class="between battlewho">${who(m.sides[0], '进攻方')}<i class="vs">VS</i>${who(m.sides[1], '防守方')}</div>`;
+const versus = (m, playing = false) =>
+  `<div class="between battlewho${playing ? ' turn-header' : ''}">${who(m.sides[0], '进攻方')}${playing ? '<b id="turn"></b>' : '<i class="vs">VS</i>'}${who(m.sides[1], '防守方')}</div>`;
 function matchup() {
   const {
     match: m,
@@ -184,9 +184,40 @@ const clock = (ms) => {
   const seconds = Math.floor(ms / 1000);
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 };
+const roundLog = `<details class="round-log"><summary>回合记录</summary><div id="events" class="card stack"></div></details>`;
+function bindHistory(log, complete = false) {
+  const history = app.querySelector('.round-log');
+  const entries = app.querySelector('#events');
+  let shown = complete ? log.length : 0;
+  // 日志和对话框共用同一条播报。折叠时不创建日志节点，回拖时移除未来内容。
+  function syncHistory(count) {
+    shown = count;
+    if (!history.open) return;
+    while (entries.childElementCount > count) entries.lastElementChild.remove();
+    const follow = entries.scrollHeight - entries.clientHeight - entries.scrollTop < 30;
+    const batch = document.createDocumentFragment();
+    for (let i = entries.childElementCount; i < count; i++) {
+      const item = log[i];
+      const row = document.createElement('div');
+      row.className = 'history';
+      if (log[i - 1]?.turn !== item.turn) {
+        const label = document.createElement('b');
+        label.textContent = '第 ' + item.turn + ' 回合';
+        row.append(label);
+      }
+      row.append(item.text);
+      batch.append(row);
+    }
+    entries.append(batch);
+    if (!complete && follow) entries.scrollTop = entries.scrollHeight;
+  }
+  history.ontoggle = () => syncHistory(shown);
+  return syncHistory;
+}
+
 function battle() {
   const { match: m, duration } = current;
-  return `${sub('对战回放', 'home', link('result/' + m.id, '跳过'))}${versus(m)}
+  return `${sub('对战回放', 'home', link('result/' + m.id, '跳过'))}${versus(m, true)}
     <div class="card"><div class="fight" id="field">
       <canvas width="240" height="216" aria-hidden="true"></canvas>
       ${[0, 1]
@@ -199,15 +230,16 @@ function battle() {
         </div><div class="hp-change ${i ? '' : 'own'}"></div>`,
         )
         .join('')}
-      </div><div class="speech"><div class="between"><b id="action"></b><small id="turn"></small></div><div id="feedback"></div></div>
+      </div><div class="speech"><b id="action" role="status"></b></div>
     <div class="controls"><input aria-label="播放进度" type="range" min="0" max="${duration}" step="1" value="0" id="seek">
     <div class="between"><div class="row"><button data-action="pause"></button><small id="clock"></small></div>
     <div class="row">${[1, 2, 4].map((n) => `<button data-speed="${n}">${n}×</button>`).join('')}</div></div></div></div>
-    <div class="between section"><b>回合记录</b><span class="dim">最近 2 条</span></div><div id="events" class="card stack"></div>`;
+    ${roundLog}`;
 }
 
 // 所有图层使用同一个录像时钟，拖动、暂停、变速不重启出招。只有换人时才换角色图。
-function startPlayback({ frames, duration, replay, match }) {
+function startPlayback({ frames, duration, replay, match, log }) {
+  const clamp = (value) => Math.max(0, Math.min(1, value));
   const field = app.querySelector('#field');
   const ctx = field.querySelector('canvas').getContext('2d');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -215,9 +247,11 @@ function startPlayback({ frames, duration, replay, match }) {
   const timer = app.querySelector('#clock');
   const pause = app.querySelector('[data-action=pause]');
   const rates = app.querySelectorAll('[data-speed]');
-  const feedback = app.querySelector('#feedback');
-  const entries = app.querySelector('#events');
+  const turn = app.querySelector('#turn');
+  const action = app.querySelector('#action');
+  const syncHistory = bindHistory(log);
   const panels = Array.from(field.querySelectorAll('.hp'), (box, side) => ({
+    box,
     figure: field.querySelectorAll('.combatant')[side],
     name: box.querySelector('b'),
     max: box.querySelector('.max'),
@@ -232,7 +266,6 @@ function startPlayback({ frames, duration, replay, match }) {
     frame = 0,
     previous,
     settled,
-    finished,
     lastSecond,
     lastFxFrame,
     dragging = false,
@@ -248,35 +281,26 @@ function startPlayback({ frames, duration, replay, match }) {
       button.setAttribute('aria-pressed', String(selected));
     }
   }
+  let lastLine;
   function paint() {
     while (frame > 0 && time < frames[frame].start) frame--;
     while (frame + 1 < frames.length && time >= frames[frame + 1].start) frame++;
     const step = frames[frame];
-    const progress = (time - step.start) / step.ms;
-    const hit = hitAt(step);
-    const applied = progress >= hit;
+    const elapsed = time - step.start;
     const changed = previous !== step;
-    const values = step.hp.map((_, i) => displayedHp(step, i, reduced.matches ? Number(applied) : progress));
-    const reached = applied && values.every((v, i) => v === step.hp[i]);
-    if (changed) {
-      app.querySelector('#action').innerHTML =
-        step.kind === 0 ? `${esc(step.name)}使用了<span class="y">${esc(step.skill)}</span>！` : esc(step.text);
-      app.querySelector('#turn').textContent = '第 ' + step.turn + ' 回合';
-    }
-    if (changed || applied !== settled || finished !== reached) {
-      feedback.textContent = applied ? step.message + (reached ? step.faint : '') : '';
-    }
-    if (changed || applied !== settled) {
-      const end = frame + Number(applied);
-      entries.innerHTML =
-        frames
-          .slice(Math.max(0, end - 2), end)
-          .reverse()
-          .map(
-            (e) =>
-              `<div class="between history"><b>${esc(e.text)}</b>${e.damage ? `<span class="y">−${e.damage} HP</span>` : ''}</div>`,
-          )
-          .join('') || '<div class="history dim">对战开始</div>';
+    const age = elapsed - step.contact;
+    const applied = age >= 0;
+    if (changed) turn.textContent = '第 ' + step.turn + ' 回合';
+    turn.classList.toggle('opening', step.roundStart && elapsed < 300);
+    const line = step.lines.findLast((l) => l.at <= elapsed);
+    if (changed || line !== lastLine) {
+      lastLine = line;
+      const text = line?.text || (frame === 0 ? '对战开始！' : '');
+      const skill = line?.highlight;
+      if (skill && text.endsWith(skill + '！')) {
+        action.innerHTML = esc(text.slice(0, -skill.length - 1)) + '<span class="y">' + esc(skill) + '</span>！';
+      } else action.textContent = text;
+      syncHistory(line?.count ?? step.lines[0].count - 1);
     }
     for (const [i, panel] of panels.entries()) {
       const index = step.active[i],
@@ -291,7 +315,7 @@ function startPlayback({ frames, duration, replay, match }) {
         panel.status.hidden = !condition;
         panel.status.textContent = condition || '';
       }
-      const hp = values[i];
+      const hp = reduced.matches ? (applied ? step.hp[i] : step.before[i]) : displayedHp(step, i, elapsed);
       if (changed || (hp === 0) !== (panel.value === 0)) {
         const alive = step.remaining.slice(2 * i, 2 * i + 2);
         alive[index % 2] = hp > 0;
@@ -311,24 +335,28 @@ function startPlayback({ frames, duration, replay, match }) {
         panel.meter.style.transform = 'scaleX(' + ratio + ')';
         panel.meter.style.backgroundColor = ratio <= 0.2 ? '#ff6869' : ratio <= 0.5 ? '#ffd04a' : '#77d79d';
       }
-      const age = (progress - hit) / (1 - hit);
-      panel.change.style.opacity = applied ? Math.max(0, Math.min(1, (1 - age) * 5)) : 0;
-      panel.change.style.transform = reduced.matches ? '' : `translateY(${Math.max(0, 1 - age * 2) * 9}px)`;
-      const entering = step.side === i && (step.kind === 1 || step.kind === 3);
-      const faint = !hp;
-      panel.figure.style.opacity = reduced.matches
-        ? Number(!faint)
-        : faint
-          ? Math.min(1, (1 - age) * 2.8)
-          : entering
-            ? Math.min(1, progress * 4)
-            : 1;
+      panel.change.style.opacity = applied ? clamp((480 - age) / 130) : 0;
+      panel.change.style.transform = reduced.matches ? '' : `translateY(${clamp(1 - age / 240) * 10}px)`;
+      const entering = step.side === i && step.enterAt != null;
+      const exiting = step.exitAt != null && !step.hp[i] && step.before[i] > 0;
+      const opacity = entering
+        ? clamp((elapsed - step.enterAt) / 300)
+        : exiting
+          ? clamp(1 - (elapsed - step.exitAt) / 300)
+          : Number(hp > 0);
+      panel.figure.style.opacity = reduced.matches ? Number(opacity > 0) : opacity;
+      panel.box.style.visibility = entering && !applied ? 'hidden' : '';
+      const reacted = step.damage > 0 && step.side !== i && age >= 0 && age < step.freeze;
+      panel.figure.classList.toggle('impact', Boolean(reacted && !reduced.matches));
+      // 地震仅震动战场，血条、对话框和播放控制保持固定。
+      const quake = step.move === 89 && step.damage && age >= 0 && age < 260 && !reduced.matches;
+      panel.figure.style.transform = quake ? 'translateY(' + (Math.floor(age / 42) % 2 ? 2 : -2) + 'px)' : '';
     }
-    // 像素层按 30 帧绘制，血条与拖动仍跟随屏幕刷新。
-    const fxFrame = reduced.matches ? -1 : Math.floor(((time - step.start) * 30) / 1000);
-    if (changed || fxFrame !== lastFxFrame) {
-      if (reduced.matches) ctx?.clearRect(0, 0, 240, 216);
-      else drawEffect(ctx, step, (fxFrame * 1000) / (30 * step.ms));
+    const fx = reduced.matches ? 1 : effectProgress(step, elapsed);
+    const fxFrame = fx === 1 ? -1 : Math.floor(elapsed * 0.03);
+    if (changed || fxFrame !== lastFxFrame || applied !== settled) {
+      if (fx === 1) ctx?.clearRect(0, 0, 240, 216);
+      else drawEffect(ctx, step, fx);
       lastFxFrame = fxFrame;
     }
     if (!previous || Math.floor(time / 1000) !== lastSecond) {
@@ -339,7 +367,6 @@ function startPlayback({ frames, duration, replay, match }) {
     if (!dragging) seek.value = Math.round(time);
     previous = step;
     settled = applied;
-    finished = reached;
   }
   function tick(now) {
     if (!field.isConnected || route() !== 'play') return;
@@ -416,7 +443,7 @@ function result() {
     }
     <div class="trip"><div><small>${m.rank ? '当时排名' : '模式'}</small><b>${m.rank ? m.rank + ' ' + change(m.movement) : m.mode === 'friend' ? '切磋' : '排位'}</b></div>
     <div><small>回合</small><b>${m.turns}</b></div><div><small>录像时长</small><b>${clock(current.duration)}</b></div></div></div></div>
-    <div class="row2 mt"><a class="alt" href="#play/${m.id}">${ic('play', 15)}再看一次</a><a class="btn" href="#home">返回大厅</a></div>`;
+    <div class="row2 mt"><a class="alt" href="#play/${m.id}">${ic('play', 15)}再看一次</a><a class="btn" href="#home">返回大厅</a></div>${roundLog}`;
 }
 function historyPage(matches) {
   const { self } = state;
@@ -445,7 +472,7 @@ function rules() {
 }
 
 function loadMatch(data) {
-  current = { ...data, ...timeline(data.replay) };
+  current = { ...data, ...timeline(data.replay, data.match.side) };
 }
 const narrow = (html) => `<div class="narrow">${html}</div>`;
 function failure(error) {
@@ -511,6 +538,7 @@ async function render(refresh = false) {
         }
     } else app.innerHTML = page === 'home' ? home() : narrow(html);
     if (page === 'play') stopPlayback = startPlayback(current);
+    if (page === 'result') bindHistory(current.log, true);
     if (!refresh) scrollTo(0, 0);
   } catch (error) {
     if (id === sequence && (!refresh || [401, 403].includes(error.status))) {

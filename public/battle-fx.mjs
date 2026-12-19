@@ -1,5 +1,6 @@
 // 原创像素特效。固定小画布，坐标与 .fight 中的两处落点对应。只依赖事件与播放进度，暂停和拖动不重掷粒子。
-import { hitAt } from './battle-replay.mjs';
+
+import { CONTACT_FRAME } from './battle-replay.mjs';
 
 const palette = {
   一般: '#ffc875',
@@ -94,7 +95,7 @@ export function drawEffect(c, step, p) {
   const [sx, sy] = anchors[side],
     [tx, ty] = anchors[1 - side];
   const dir = side ? -1 : 1;
-  const hit = hitAt(step);
+  const hit = CONTACT_FRAME;
   const impact = clamp((p - hit) / 0.34);
   const charge = flags & 4;
   const miss = flags & 1;
@@ -131,8 +132,46 @@ export function drawEffect(c, step, p) {
     }
   }
   switch (group) {
-    case 'fire':
     case 'water':
+      if (move === 56) {
+        // 水炮沿弹道整体推进，命中后收束，向外溅射。
+        const head = clamp(t * 1.2);
+        const tail = clamp(impact * 1.7);
+        if (head > tail) {
+          for (const [width, tint] of [
+            [17, '#1972e8'],
+            [13, '#20ceff'],
+            [8, '#a0f8ff'],
+            [4, '#fff'],
+          ]) {
+            line(
+              c,
+              ox + (x - ox) * tail,
+              oy + (y - oy) * tail,
+              ox + (x - ox) * head,
+              oy + (y - oy) * head,
+              tint,
+              width,
+            );
+          }
+        }
+        if (impact > 0 && !miss)
+          for (let j = 0; j < 14; j++) {
+            const a = j * 2.4;
+            const r = impact * (22 + (j % 5) * 5);
+            ring(
+              c,
+              x + r * Math.cos(a),
+              y + r * Math.sin(a) + 20 * impact * impact,
+              1 + (j % 3),
+              j % 2 ? '#e1ffff' : color,
+              0,
+            );
+          }
+        break;
+      }
+    // 其他水系招式与火焰共用粒子轨迹。
+    case 'fire':
     case 'dragon': {
       const fire = group === 'fire',
         dragon = group === 'dragon';
@@ -155,7 +194,10 @@ export function drawEffect(c, step, p) {
       break;
     }
     case 'electric':
-      if (t > 0.12) bolt(c, x, y - 63 * (1 - t), p, color);
+      if (t > 0.18 && p < 0.78) {
+        const arc = p < 0.36 ? 0 : p < 0.52 ? 1 : 2;
+        bolt(c, x + (arc - 2) * dir * 5, y - 56 * (1 - t), arc / 10, color);
+      }
       break;
     case 'ice':
     case 'leaf':
@@ -210,6 +252,7 @@ export function drawEffect(c, step, p) {
       }
       break;
     case 'shadow': {
+      if (impact > 0 && !miss) ring(c, x, y, 12 + impact * 31, '#c087ff', 3 * (1 - impact) + 0.1);
       const size = (5 + clamp(p * 4) * 12) * (1 - impact);
       ring(c, px, py, size + 1, color, 0);
       ring(c, px, py, size, '#251444', 0);
@@ -259,6 +302,7 @@ export function drawEffect(c, step, p) {
       break;
     }
     case 'slash':
+      if (impact > 0.4) break;
       for (let j = -1; j <= 1; j++) {
         const u = clamp((p - 0.25 - j * 0.05) * 3.7);
         if (!u) continue;

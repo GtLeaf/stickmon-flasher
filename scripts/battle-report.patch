@@ -1,0 +1,18 @@
+--- NearbyBattle.cpp
++++ NearbyBattle.cpp
+@@ -3,2 +3,3 @@
+ #include <initializer_list>
++#include "battle-report.h"
+ #include "game/BattleActionService.h"
+@@ -257,2 +258,3 @@
+     BattleSystem::applyEntryAbility(species(side), actors_[side], species(other), actors_[other], effects);
++    Replay::effects(-1, side, effects);
+ }
+@@ -334,2 +336,3 @@
+         if (pending.damage.critical) e.flags |= CRITICAL;
++        Replay::action(r.count - 1, side, pending);
+         if (!current(0).hpCur || !current(1).hpCur) break;
+@@ -339,2 +342,3 @@
+             auto effects = BattleSystem::resolveEndTurn(current(side), species(side), actors_[side]);
++            if (effects.count) Replay::effects(r.count, side, effects, true);
+             if (effects.count) addEvent(r, EventKind::END_TURN, side);

@@ -1,4 +1,4 @@
-// 只解读 v1 录像，不模拟回合。跳转时直接读取这一步的快照，未登场的替补可以是 null。
+// 只解读 v1、v2 录像，不模拟回合。跳转时直接读取这一步的快照，未登场的替补可以是 null。
 import { cues } from './battle-cues.mjs';
 
 export const statuses = ['', '中毒', '剧毒', '麻痹', '睡眠', '灼伤', '冰冻'];
@@ -36,87 +36,226 @@ for (const [group, ids] of Object.entries(groups)) {
   for (const id of ids) effects.set(id, group);
 }
 
-function feedback(step, target) {
-  const { flags, move, damage, kind, side, before, hp, status, previousStatus } = step;
-  if (kind === 1 || kind === 3) return '接替上场';
-  const messages = [];
-  if (flags & 1) return '未命中';
-  if (flags & 2) return '未生效';
-  if (flags & 4) return '正在蓄力…';
-  if (flags & 8) messages.push('击中要害！');
-  // 只在录像确认直接伤害后提示克制，不用属性推断命中、特性或伤害。
-  if (damage) {
-    const cue = byMove.get(move);
-    if (cue?.strong.includes(target.species)) messages.push('效果绝佳！');
-    if (cue?.weak.includes(target.species)) messages.push('效果不佳…');
+const stats = ['物攻', '物防', '特攻', '特防', '速度', '命中', '闪避'];
+const recovery = new Set(['wake', 'thaw', 'clear']);
+export const CONTACT_FRAME = 0.56;
+const clamp = (n) => Math.max(0, Math.min(1, n));
+
+// v2 的标签由服务端读取掌机结算结果产生。这里仅负责按掌机的措辞展示。
+function describe([tag, side, value, extra], names) {
+  const name = names[side];
+  switch (tag) {
+    case 'ability':
+      return name + '的' + value + '发动了！';
+    case 'wake':
+      return name + '醒来了！';
+    case 'thaw':
+      return name + '解冻了！';
+    case 'clear':
+      return name + '清醒了！';
+    case 'flinch':
+      return name + '畏缩了！';
+    case 'sleep':
+      return name + '睡得很熟';
+    case 'frozen':
+      return name + '被冻住了';
+    case 'paralyzed':
+      return name + '因麻痹无法行动';
+    case 'selfHit':
+      return name + '攻击了自己！';
+    case 'rest':
+      return name + '正在休息！';
+    case 'failed':
+      return '但是失败了！';
+    case 'type':
+      return value === 0 ? '没有效果' : value > 100 ? '效果拔群！' : '效果不佳';
+    case 'hits':
+      return '连续命中' + value + '次！';
+    case 'stat':
+      return name + '的' + stats[value] + (extra > 0 ? '提高了！' : '降低了！');
+    case 'status':
+      return name + '陷入' + statuses[value] + '状态！';
+    case 'confused':
+      return name + '陷入了混乱！';
+    case 'bound':
+      return name + '被紧束了！';
+    case 'unbound':
+      return name + '摆脱了紧束';
+    case 'yawn':
+      return name + '开始打瞌睡';
+    case 'drain':
+      return '吸取了' + value + '点体力';
+    case 'heal':
+      return name + '恢复了' + value + '点体力';
+    case 'recoil':
+      return name + '受到' + value + '点反作用力';
+    case 'cured':
+      return name + '的异常状态解除了';
+    case 'ailment':
+      return name + '因' + statuses[extra] + '失去了' + value + '点体力';
+    case 'squeeze':
+      return name + '受到' + value + '点紧束伤害';
+    default:
+      return '';
   }
-  if (messages.length) return messages.join(' ');
-  for (const i of [1 - side, side]) {
-    if (status[i] !== previousStatus[i]) return status[i] ? '陷入' + statuses[status[i]] + '状态' : '异常状态解除';
-  }
-  if (hp[side] > before[side]) return '恢复了 ' + (hp[side] - before[side]) + ' 点体力';
-  if (kind === 2 && before[side] > hp[side]) return '失去了 ' + (before[side] - hp[side]) + ' 点体力';
-  return damage ? '造成 ' + damage + ' 点伤害' : '';
 }
 
-export function timeline({ events, moves, team }) {
+// 旧录像缺失具体原因，只使用可见的变化。不能从麻痹图标推断这次无法行动的原因。
+function legacyNotes(step, target) {
+  const { kind, side, damage, move, hp, before, status, previousStatus } = step;
+  const notes = [];
+  const cue = byMove.get(move);
+  if (damage && cue?.strong.includes(target.species)) notes.push(['type', 1 - side, 200]);
+  if (damage && cue?.weak.includes(target.species)) notes.push(['type', 1 - side, 50]);
+  if (kind === 0 || kind === 2)
+    for (const i of [side, 1 - side]) {
+      if (status[i] !== previousStatus[i]) notes.push([status[i] ? 'status' : 'cured', i, status[i]]);
+      if (hp[i] > before[i]) notes.push(['heal', i, hp[i] - before[i]]);
+    }
+  return notes;
+}
+
+// 各时点均为本事件内的毫秒数。前摇、顿帧、扣血独立于播报时长，连击和特性不会拖慢招式。
+function schedule(step, notes, names, actor, opening) {
+  const { kind, flags, side, move, skill, damage } = step;
+  const lines = [];
+  let ms = step.roundStart ? 300 : 0;
+  const say = (text, hold = 450, highlight = '') => {
+    if (!text) return;
+    lines.push({ at: ms, text, highlight });
+    ms += hold;
+  };
+  for (const note of opening) say(describe(note, names));
+  for (const note of notes) if (recovery.has(note[0])) say(describe(note, names));
+  const after = notes.filter((n) => !recovery.has(n[0]));
+  const failed = after.some((n) => n[0] === 'failed');
+  step.actionAt = ms;
+  step.contact = ms;
+  step.freeze = 0;
+  step.drain = 280;
+  if (kind === 1 || kind === 3) {
+    step.enterAt = ms + 400;
+    step.contact = step.enterAt;
+    say(names[side] + '上场！', 700);
+  } else if (kind === 2) {
+    if (!after.length) {
+      const loss = step.before[side] - step.hp[side];
+      say(loss > 0 ? names[side] + '失去了' + loss + '点体力' : '回合结束');
+    }
+  } else if (flags & 2 && !failed) {
+    // 只有真实出招才显示招式名，无法行动时不播攻击。
+    if (!after.length) say(actor + '无法行动', 650);
+  } else if (flags & 4) {
+    say(actor + (move === 76 ? '正在聚集日光！' : '正在蓄力！'), 700);
+  } else {
+    const launch = ['beam', 'dragon', 'earth', 'shadow', 'electric', 'fire', 'water', 'ice', 'blast'].includes(
+      step.group,
+    )
+      ? 350
+      : 250;
+    step.contact = ms + 150 + launch;
+    step.freeze = damage ? 80 : 0;
+    say(
+      actor + '使用了' + skill + '！',
+      failed || flags & 1 ? 520 : 150 + launch + step.freeze + step.drain + 150,
+      skill,
+    );
+    if (flags & 1) say('但是没有命中！');
+    if (flags & 8) say('击中要害！');
+  }
+  for (const note of after) say(describe(note, names));
+  if (!lines.length) say(kind === 2 ? '回合结束' : actor + '无法行动');
+  const fallen = names.filter((_, i) => step.before[i] > 0 && step.hp[i] === 0);
+  if (fallen.length) {
+    ms = Math.max(ms, step.contact + step.freeze + step.drain + 200);
+    say(fallen.join('和') + '倒下了！');
+    step.exitAt = ms;
+    ms += 300;
+  }
+  step.lines = lines;
+  step.ms = ms;
+}
+
+export function timeline({ version = 1, events, moves, team, opening = [], outcome }, viewer = -1) {
   const active = [0, 2];
   const health = team.map((m) => m?.hp ?? null);
   const conditions = [0, 0, 0, 0];
+  const log = [];
   let duration = 0;
-  const frames = events.map(([turn, kind, side, slot, move, flags, damage, h0, h1, s0, s1]) => {
-    active[side] = side * 2 + slot;
-    const name = team[active[side]].name;
-    const skill = moves[move] || '招式';
-    const action = kind === 0 ? name + '使用了' + skill : kind === 2 ? name + '的回合结束效果' : name + '登场';
-    const group = effects.get(move) || 'dash';
-    const ms =
-      kind !== 0
-        ? 900
-        : flags & 7
-          ? 1100
-          : ['blast', 'beam', 'dragon', 'earth', 'shadow', 'electric', 'fire', 'water', 'ice'].includes(group)
-            ? 1800
-            : 1350;
-    const step = {
-      turn,
-      kind,
-      side,
-      move,
-      flags,
-      damage,
-      name,
-      skill,
-      group,
-      type: byMove.get(move)?.type,
-      active: [...active],
-      hp: [h0, h1],
-      status: [s0, s1],
-      start: duration,
-      ms,
-      before: active.map((i) => health[i]),
-      previousStatus: active.map((i) => conditions[i]),
-      // 隐藏替补不代表已倒下。只把录像中确实归零的位置置灰。
-      remaining: health.map((v) => v !== 0),
-    };
-    for (const i of [0, 1]) {
-      health[active[i]] = step.hp[i];
-      conditions[active[i]] = step.status[i];
-    }
-    duration += ms;
-    step.message = feedback(step, team[active[1 - side]]);
-    const fallen = active.filter((_, i) => step.before[i] && !step.hp[i]);
-    step.faint = fallen.length
-      ? (step.message ? ' ' : '') + fallen.map((i) => team[i].name).join('和') + '倒下了'
-      : '';
-    step.text = action + (flags & 7 ? '，' + step.message : flags & 8 ? '，击中要害' : '');
-    return step;
-  });
-  return { frames, duration };
+  const frames = events.map(
+    ([turn, kind, side, slot, move, flags, damage, h0, h1, s0, s1, details = []], index) => {
+      active[side] = side * 2 + slot;
+      const names = active.map((i) => team[i].name);
+      if (names[0] === names[1]) {
+        names[0] = '进攻方的' + names[0];
+        names[1] = '防守方的' + names[1];
+      }
+      const actor = viewer >= 0 && side !== viewer ? '对手' : names[side];
+      const step = {
+        turn,
+        kind,
+        side,
+        move,
+        flags,
+        damage,
+        skill: moves[move] || '招式',
+        group: effects.get(move) || 'dash',
+        type: byMove.get(move)?.type,
+        active: [...active],
+        hp: [h0, h1],
+        status: [s0, s1],
+        start: duration,
+        before: active.map((i) => health[i]),
+        previousStatus: active.map((i) => conditions[i]),
+        remaining: health.map((v) => v !== 0),
+        roundStart: events[index - 1]?.[0] !== turn,
+      };
+      const notes = version >= 2 ? details : legacyNotes(step, team[active[1 - side]]);
+      schedule(step, notes, names, actor, index === 0 ? opening : []);
+      for (const i of [0, 1]) {
+        health[active[i]] = step.hp[i];
+        conditions[active[i]] = step.status[i];
+      }
+      if (index === events.length - 1 && outcome) {
+        const text =
+          outcome === 3
+            ? '双方战成平局！'
+            : viewer < 0
+              ? (outcome === 1 ? '进攻方' : '防守方') + '胜利！'
+              : outcome === viewer + 1
+                ? '战斗胜利！'
+                : '战斗失败！';
+        step.lines.push({ at: step.ms, text });
+        step.ms += 1000;
+      } else if (events[index + 1] && events[index + 1][0] !== turn) step.ms += 350;
+      for (const line of step.lines) {
+        log.push({ at: duration + line.at, turn, text: line.text });
+        line.count = log.length;
+      }
+      duration += step.ms;
+      return step;
+    },
+  );
+  return { frames, duration, log };
 }
 
-export const hitAt = (step) => (step.kind === 0 ? 0.56 : 0.22);
-export function displayedHp(step, side, progress) {
-  const fraction = Math.max(0, Math.min(1, (progress - hitAt(step)) / 0.25));
-  return Math.round(step.before[side] + (step.hp[side] - step.before[side]) * fraction);
+export function displayedHp(step, side, elapsed) {
+  const ratio = clamp((elapsed - step.contact - step.freeze) / step.drain);
+  const from = step.before[side],
+    to = step.hp[side];
+  return from + Math.trunc((to - from) * ratio);
+}
+
+// 只重映射技能自身的进度。0.56 是攻击特效的接触点，停在火花出现的第一帧。
+export function effectProgress(step, elapsed) {
+  const age = elapsed - step.actionAt;
+  if (age < 0) return 1;
+  if (step.enterAt != null) return elapsed < step.enterAt ? 1 : clamp((elapsed - step.enterAt) / 300);
+  if (step.kind === 2) return clamp(age / 400);
+  if (step.flags & 2) return 1;
+  if (step.flags & 4) return clamp(age / 640);
+  if (age < 150) return 1;
+  if (elapsed < step.contact) return (CONTACT_FRAME * (age - 150)) / (step.contact - step.actionAt - 150);
+  const hit = step.freeze ? CONTACT_FRAME + 0.035 : CONTACT_FRAME;
+  return hit + (1 - hit) * clamp((elapsed - step.contact - step.freeze) / step.drain);
 }
