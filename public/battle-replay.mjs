@@ -1,4 +1,5 @@
 // 只解读 v1、v2 录像，不模拟回合。跳转时直接读取这一步的快照，未登场的替补可以是 null。
+import { impactFor } from './battle-motion.mjs';
 import { cues } from './battle-cues.mjs';
 
 export const statuses = ['', '中毒', '剧毒', '麻痹', '睡眠', '灼伤', '冰冻'];
@@ -131,7 +132,8 @@ function schedule(step, notes, names, actor, opening) {
   const failed = after.some((n) => n[0] === 'failed');
   step.actionAt = ms;
   step.contact = ms;
-  step.freeze = 0;
+  step.impact = impactFor(step, notes);
+  step.freeze = step.impact.freeze;
   step.drain = 280;
   if (kind === 1 || kind === 3) {
     step.enterAt = ms + 400;
@@ -154,10 +156,11 @@ function schedule(step, notes, names, actor, opening) {
       ? 350
       : 250;
     step.contact = ms + 150 + launch;
-    step.freeze = damage ? 80 : 0;
+    // 顿帧越长，收尾越短，普通招式总时长不变。
+    const tail = damage ? 230 - step.freeze : 150;
     say(
       actor + '使用了' + skill + '！',
-      failed || flags & 1 ? 520 : 150 + launch + step.freeze + step.drain + 150,
+      failed || flags & 1 ? 520 : 150 + launch + step.freeze + step.drain + tail,
       skill,
     );
     if (flags & 1) say('但是没有命中！');
@@ -181,7 +184,8 @@ export function timeline({ version = 1, events, moves, team, opening = [], outco
   const health = team.map((m) => m?.hp ?? null);
   const conditions = [0, 0, 0, 0];
   const log = [];
-  let duration = 0;
+  let duration = 0,
+    stopped = 0;
   const frames = events.map(
     ([turn, kind, side, slot, move, flags, damage, h0, h1, s0, s1, details = []], index) => {
       active[side] = side * 2 + slot;
@@ -205,6 +209,7 @@ export function timeline({ version = 1, events, moves, team, opening = [], outco
         hp: [h0, h1],
         status: [s0, s1],
         start: duration,
+        motionStart: duration - stopped,
         before: active.map((i) => health[i]),
         previousStatus: active.map((i) => conditions[i]),
         remaining: health.map((v) => v !== 0),
@@ -229,9 +234,10 @@ export function timeline({ version = 1, events, moves, team, opening = [], outco
         step.ms += 1000;
       } else if (events[index + 1] && events[index + 1][0] !== turn) step.ms += 350;
       for (const line of step.lines) {
-        log.push({ at: duration + line.at, turn, text: line.text });
+        log.push({ at: duration + line.at, turn, text: line.text, highlight: line.highlight });
         line.count = log.length;
       }
+      stopped += step.freeze;
       duration += step.ms;
       return step;
     },
@@ -258,4 +264,15 @@ export function effectProgress(step, elapsed) {
   if (elapsed < step.contact) return (CONTACT_FRAME * (age - 150)) / (step.contact - step.actionAt - 150);
   const hit = step.freeze ? CONTACT_FRAME + 0.035 : CONTACT_FRAME;
   return hit + (1 - hit) * clamp((elapsed - step.contact - step.freeze) / step.drain);
+}
+
+// 播报按全局序号取最近两句，回合提示和换人期间也保留上一句。
+const intro = { text: '对战开始！' };
+export function speechAt(log, count, time) {
+  const current = log[count - 1];
+  const row = (index) => (index === -1 ? intro : log[index]);
+  return {
+    rows: [row(count - 3), row(count - 2), current ?? intro],
+    progress: current ? clamp((time - current.at) / 120) : 1,
+  };
 }

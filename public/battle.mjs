@@ -1,5 +1,7 @@
 import { drawEffect } from './battle-fx.mjs';
-import { timeline, statuses, displayedHp, effectProgress } from './battle-replay.mjs';
+import { showFighter } from './battle-sprites.mjs';
+import { battlePose, popupAt, shakeAt } from './battle-motion.mjs';
+import { timeline, speechAt, statuses, displayedHp, effectProgress } from './battle-replay.mjs';
 import { account } from './account-api.mjs';
 const brand = `<a class="brand" href="/">
       <svg width="29" height="29" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 2h4v3h3v3h3v3h3v3h-3v8h-6v-7h-4v7H4v-8H1v-3h3V8h3V5h3z"/><path d="M17 2h4v6h-2V6h-2z" fill="#ff9750"/></svg>
@@ -39,8 +41,7 @@ const esc = (v) =>
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
-const art = (m, size = 44, cls = '') =>
-  `<img alt="" class="${cls}" width="${size}" src="/assets/team-icons/${cls === 'fighter' ? 'back/' : ''}${m.species}.png">`;
+const art = (m, size = 44) => `<img alt="" width="${size}" src="/assets/team-icons/${m.species}.png">`;
 const av = (p) => `<span class="av"><img width="32" alt="" src="/assets/cabin/avatar-${p.avatar}.png"></span>`;
 const who = (p, sub = '') =>
   `<div class="who">${av(p)}<div><b>${esc(p.nickname)}</b>${sub ? '<small>' + sub + '</small>' : ''}</div></div>`;
@@ -219,22 +220,54 @@ function battle() {
   const { match: m, duration } = current;
   return `${sub('对战回放', 'home', link('result/' + m.id, '跳过'))}${versus(m, true)}
     <div class="card"><div class="fight" id="field">
-      <canvas width="240" height="216" aria-hidden="true"></canvas>
+      <div class="fight-stage" aria-hidden="true">
+        <div class="combatant fighter"></div><div class="combatant enemy"></div>
+        <canvas width="240" height="216"></canvas>
+      </div>
       ${[0, 1]
         .map(
-          (i) => `<div class="combatant ${i ? 'enemy' : 'fighter'}"></div>
-        <div class="hp ${i ? '' : 'selfhp'}">
+          (i) => `<div class="hp ${i ? '' : 'selfhp'}">
           <div class="hp-title"><b></b><em hidden></em><small>Lv.50</small></div>
           <div class="health"><i></i></div>
           <div class="hp-stats"><span class="stock"><i></i><i></i></span><span><strong></strong> / <span class="max"></span></span></div>
         </div><div class="hp-change ${i ? '' : 'own'}"></div>`,
         )
         .join('')}
-      </div><div class="speech"><b id="action" role="status"></b></div>
+      </div><div class="speech"><div class="speech-window"><div class="speech-reel">
+        <span aria-hidden="true"></span><span aria-hidden="true"></span><b id="action" role="status"></b>
+      </div></div></div>
     <div class="controls"><input aria-label="播放进度" type="range" min="0" max="${duration}" step="1" value="0" id="seek">
     <div class="between"><div class="row"><button data-action="pause"></button><small id="clock"></small></div>
     <div class="row">${[1, 2, 4].map((n) => `<button data-speed="${n}">${n}×</button>`).join('')}</div></div></div></div>
     ${roundLog}`;
+}
+
+// 视口只露出两行。第三行用于把旧句推出，拖动进度时直接落到目标句。
+function bindSpeech(log, syncHistory) {
+  const reel = app.querySelector('.speech-reel');
+  const rows = [...reel.children];
+  let lastCount, settled;
+  return (count, time, instant) => {
+    if (count === lastCount && settled) return;
+    const { rows: lines, progress } = speechAt(log, count, time);
+    if (count !== lastCount) {
+      lastCount = count;
+      rows.forEach((row, i) => {
+        const text = lines[i]?.text || '';
+        const skill = lines[i]?.highlight;
+        row.style.setProperty('--chars', Math.max(1, Array.from(text).length));
+        if (i === 2 && skill && text.endsWith(skill + '！')) {
+          row.innerHTML = esc(text.slice(0, -skill.length - 1)) + '<span class="y">' + esc(skill) + '</span>！';
+        } else row.textContent = text;
+      });
+      syncHistory(count);
+    }
+    const t = instant ? 1 : progress;
+    settled = t === 1;
+    reel.style.transform = 'translateY(' + (-100 * t) / rows.length + '%)';
+    rows[0].style.opacity = 1 - t;
+    rows[2].style.opacity = t;
+  };
 }
 
 // 所有图层使用同一个录像时钟，拖动、暂停、变速不重启出招。只有换人时才换角色图。
@@ -248,8 +281,8 @@ function startPlayback({ frames, duration, replay, match, log }) {
   const pause = app.querySelector('[data-action=pause]');
   const rates = app.querySelectorAll('[data-speed]');
   const turn = app.querySelector('#turn');
-  const action = app.querySelector('#action');
-  const syncHistory = bindHistory(log);
+  const stage = field.querySelector('.fight-stage');
+  const showSpeech = bindSpeech(log, bindHistory(log));
   const panels = Array.from(field.querySelectorAll('.hp'), (box, side) => ({
     box,
     figure: field.querySelectorAll('.combatant')[side],
@@ -281,8 +314,7 @@ function startPlayback({ frames, duration, replay, match, log }) {
       button.setAttribute('aria-pressed', String(selected));
     }
   }
-  let lastLine;
-  function paint() {
+  function paint(seeking = false) {
     while (frame > 0 && time < frames[frame].start) frame--;
     while (frame + 1 < frames.length && time >= frames[frame + 1].start) frame++;
     const step = frames[frame];
@@ -293,20 +325,15 @@ function startPlayback({ frames, duration, replay, match, log }) {
     if (changed) turn.textContent = '第 ' + step.turn + ' 回合';
     turn.classList.toggle('opening', step.roundStart && elapsed < 300);
     const line = step.lines.findLast((l) => l.at <= elapsed);
-    if (changed || line !== lastLine) {
-      lastLine = line;
-      const text = line?.text || (frame === 0 ? '对战开始！' : '');
-      const skill = line?.highlight;
-      if (skill && text.endsWith(skill + '！')) {
-        action.innerHTML = esc(text.slice(0, -skill.length - 1)) + '<span class="y">' + esc(skill) + '</span>！';
-      } else action.textContent = text;
-      syncHistory(line?.count ?? step.lines[0].count - 1);
-    }
+    showSpeech(line?.count ?? step.lines[0].count - 1, time, seeking || reduced.matches);
+    const [dx, dy] = reduced.matches ? [0, 0] : shakeAt(step, elapsed);
+    stage.style.transform = dx || dy ? `translate(${dx}px,${dy}px)` : '';
+    const popup = popupAt(age);
     for (const [i, panel] of panels.entries()) {
       const index = step.active[i],
         member = replay.team[index];
       if (previous?.active[i] !== index) {
-        panel.figure.innerHTML = art(member, 160, i ? 'front' : 'fighter');
+        showFighter(panel.figure, member.species, i);
         panel.name.textContent = member.name;
         panel.max.textContent = member.hp;
       }
@@ -327,6 +354,7 @@ function startPlayback({ frames, duration, replay, match, log }) {
         const amount = step.damage && step.side !== i ? -step.damage : delta;
         panel.change.textContent = amount ? (amount > 0 ? '+' : '−') + Math.abs(amount) : '';
         panel.change.classList.toggle('gain-hp', amount > 0);
+        panel.change.classList.toggle('critical', Boolean(step.flags & 8 && step.side !== i && amount < 0));
       }
       if (panel.value !== hp || changed) {
         panel.value = hp;
@@ -335,8 +363,8 @@ function startPlayback({ frames, duration, replay, match, log }) {
         panel.meter.style.transform = 'scaleX(' + ratio + ')';
         panel.meter.style.backgroundColor = ratio <= 0.2 ? '#ff6869' : ratio <= 0.5 ? '#ffd04a' : '#77d79d';
       }
-      panel.change.style.opacity = applied ? clamp((480 - age) / 130) : 0;
-      panel.change.style.transform = reduced.matches ? '' : `translateY(${clamp(1 - age / 240) * 10}px)`;
+      panel.change.style.opacity = popup.opacity;
+      panel.change.style.transform = reduced.matches ? '' : `translateY(${popup.y}px) scale(${popup.scale})`;
       const entering = step.side === i && step.enterAt != null;
       const exiting = step.exitAt != null && !step.hp[i] && step.before[i] > 0;
       const opacity = entering
@@ -348,13 +376,20 @@ function startPlayback({ frames, duration, replay, match, log }) {
       panel.box.style.visibility = entering && !applied ? 'hidden' : '';
       const reacted = step.damage > 0 && step.side !== i && age >= 0 && age < step.freeze;
       panel.figure.classList.toggle('impact', Boolean(reacted && !reduced.matches));
-      // 地震仅震动战场，血条、对话框和播放控制保持固定。
-      const quake = step.move === 89 && step.damage && age >= 0 && age < 260 && !reduced.matches;
-      panel.figure.style.transform = quake ? 'translateY(' + (Math.floor(age / 42) % 2 ? 2 : -2) + 'px)' : '';
+      const image = panel.figure.firstElementChild;
+      if (reduced.matches) {
+        panel.figure.style.transform = image.style.transform = '';
+        panel.figure.style.removeProperty('--shadow');
+      } else {
+        const pose = battlePose(step, elapsed, i);
+        panel.figure.style.transform = `translateX(${pose.x}px)`;
+        panel.figure.style.setProperty('--shadow', pose.shadow);
+        image.style.transform = `translateY(${pose.y}px) rotate(${pose.tilt}deg) scaleY(${1 + pose.breath * 0.009})`;
+      }
     }
     const fx = reduced.matches ? 1 : effectProgress(step, elapsed);
     const fxFrame = fx === 1 ? -1 : Math.floor(elapsed * 0.03);
-    if (changed || fxFrame !== lastFxFrame || applied !== settled) {
+    if (seeking || changed || fxFrame !== lastFxFrame || applied !== settled) {
       if (fx === 1) ctx?.clearRect(0, 0, 240, 216);
       else drawEffect(ctx, step, fx);
       lastFxFrame = fxFrame;
@@ -405,7 +440,7 @@ function startPlayback({ frames, duration, replay, match, log }) {
   };
   seek.oninput = () => {
     time = Number(seek.value);
-    paint();
+    paint(true);
     schedule();
   };
   document.addEventListener('visibilitychange', schedule);

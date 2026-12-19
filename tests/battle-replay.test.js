@@ -81,9 +81,9 @@ test('v1 录像按事件还原体力、换人和隐藏替补，拖动不需重�
   );
   assert.equal(replace.lines[0].text, '快龙上场！');
   assert.equal(replace.enterAt, 400);
-  assert.equal(displayedHp(attack, 1, attack.contact + 80), 140);
-  assert.equal(displayedHp(attack, 1, attack.contact + 220), 70);
-  assert.equal(displayedHp(attack, 1, attack.contact + 360), 0);
+  assert.equal(displayedHp(attack, 1, attack.contact + attack.freeze), 140);
+  assert.equal(displayedHp(attack, 1, attack.contact + attack.freeze + 140), 70);
+  assert.equal(displayedHp(attack, 1, attack.contact + attack.freeze + 280), 0);
   assert.deepEqual(replace.before, [156, 171]);
   assert.deepEqual(replace.active, [0, 3]);
   assert.deepEqual(replace.remaining, [true, true, false, true]);
@@ -118,6 +118,7 @@ test('未命中、格挡、蓄力、要害与冷冻干燥克制提示采用录�
     ['喷火龙使用了冷冻干燥！', '击中要害！', '效果拔群！'],
   );
   assert.equal(frames[5].lines.at(-1).text, '效果不佳');
+  assert.equal(frames[5].freeze, 40);
   assert.equal(frames[6].group, 'dash');
 });
 
@@ -144,9 +145,9 @@ test('普通回合含一次起手、两次出招和一次间隔，顿帧不扣�
   assert.equal(last.start, 2470);
   assert.equal(first.contact - first.actionAt, 400);
   assert.equal(last.contact - last.actionAt, 500);
-  assert.equal(displayedHp(first, 1, first.contact + 80), 140);
-  assert.equal(effectProgress(first, first.contact), effectProgress(first, first.contact + 79));
-  assert.equal(displayedHp(first, 1, first.contact + 360), 120);
+  assert.equal(displayedHp(first, 1, first.contact + first.freeze), 140);
+  assert.equal(effectProgress(first, first.contact), effectProgress(first, first.contact + first.freeze - 1));
+  assert.equal(displayedHp(first, 1, first.contact + first.freeze + 280), 120);
   assert.deepEqual(
     log.map((l) => l.text),
     [
@@ -270,4 +271,112 @@ test('实际 WASM 输出 v2 标签，事件前 11 项兼容旧版，未出场队
   const old = playback({ ...raw, version: 1, events: raw.events.map((e) => e.slice(0, 11)) });
   assert.equal(old.version, 1);
   assert.equal(timeline(old).frames.length, view.events.length);
+});
+
+test('命中分五档，击倒优先于要害和克制，未命中和回合末伤害不震动', async () => {
+  const { timeline } = await import('../public/battle-replay.mjs');
+  const { shakeAt, battlePose } = await import('../public/battle-motion.mjs');
+  for (const [rate, flags, hp, freeze, distance, shake] of [
+    [50, 0, 120, 40, 5, 1],
+    [100, 0, 120, 65, 10, 2],
+    [200, 0, 120, 85, 16, 3],
+    [200, 8, 120, 110, 22, 5],
+    [200, 8, 0, 130, 26, 6],
+  ]) {
+    const event = [1, 0, 0, 0, 33, flags, 140 - hp, 156, hp, 0, 0, rate === 100 ? [] : [['type', 1, rate]]];
+    const [step] = timeline({ team, moves, version: 2, events: [event] }).frames;
+    assert.deepEqual(step.impact, { freeze, distance, shake });
+    const hit = step.contact;
+    for (const i of [0, 1]) {
+      assert.deepEqual(battlePose(step, hit, i), battlePose(step, hit + freeze - 1, i));
+    }
+    assert.deepEqual(shakeAt(step, hit), [0, 0]);
+    assert.equal(shakeAt(step, hit + freeze)[0], shake);
+    assert.equal(battlePose(step, hit + freeze + 130, 1).x, distance);
+    assert.equal(battlePose(step, hit + freeze + 310, 1).x, 0);
+    assert.deepEqual(shakeAt(step, hit + freeze + 310), [0, 0]);
+  }
+  const events = [
+    ...[1, 2, 4].map((flags) => [1, 0, 0, 0, 33, flags, 0, 156, 140, 0, 0]),
+    [1, 2, 1, 0, 0, 0, 0, 156, 130, 0, 1],
+    [2, 0, 0, 0, 33, 2, 0, 146, 130, 0, 1, [['selfHit', 0]]],
+  ];
+  for (const step of timeline({ team, moves, version: 2, events }).frames) {
+    assert.equal(step.freeze, 0);
+    assert.deepEqual(shakeAt(step, step.contact + 30), [0, 0]);
+    assert.equal(battlePose(step, step.contact + 130, 1 - step.side).x, 0);
+  }
+});
+
+test('近战左右对称，远程后坐，地震纵向震动，伤害数字按录像时钟弹出消失', async () => {
+  const { timeline } = await import('../public/battle-replay.mjs');
+  const { battlePose, shakeAt, popupAt } = await import('../public/battle-motion.mjs');
+  const { frames } = timeline({
+    team,
+    moves,
+    version: 2,
+    events: [
+      [1, 0, 0, 0, 33, 0, 20, 156, 120, 0, 0],
+      [1, 0, 1, 0, 33, 0, 20, 136, 120, 0, 0],
+      [2, 0, 0, 0, 53, 0, 20, 136, 100, 0, 0],
+      [2, 0, 1, 0, 89, 0, 20, 116, 100, 0, 0],
+    ],
+  });
+  const [a, b, fire, quake] = frames;
+  assert.equal(battlePose(a, a.contact - 100, 0).x, -8);
+  assert.equal(battlePose(a, a.contact, 0).x, 36);
+  assert.equal(battlePose(b, b.contact, 1).x, -36);
+  assert.equal(battlePose(a, a.ms, 1).breath, battlePose(b, 0, 1).breath);
+  assert.equal(battlePose(fire, fire.actionAt + 265, 0).x, -8);
+  assert.equal(battlePose(quake, quake.contact - 110, 1).y, -18);
+  assert.deepEqual(shakeAt(quake, quake.contact + quake.freeze), [0, 2]);
+  assert.equal(popupAt(-1).opacity, 0);
+  assert.equal(popupAt(0).scale, 0.7);
+  assert.equal(popupAt(75).scale, 1.2);
+  assert.deepEqual(popupAt(480), { scale: 1, y: 0, opacity: 0 });
+});
+
+test('双行播报保留上一回合，回拖不显示未来消息', async () => {
+  const { timeline, speechAt } = await import('../public/battle-replay.mjs');
+  const { log, frames } = timeline({
+    team,
+    moves,
+    version: 2,
+    events: [
+      [1, 0, 0, 0, 33, 0, 20, 156, 120, 0, 0],
+      [1, 0, 1, 0, 33, 0, 20, 136, 120, 0, 0],
+      [2, 0, 0, 0, 53, 0, 20, 136, 100, 0, 0],
+    ],
+  });
+  assert.equal(speechAt(log, 0, 0).rows[2].text, '对战开始！');
+  const gap = speechAt(log, 2, frames[2].start);
+  assert.equal(gap.progress, 1);
+  assert.deepEqual(gap.rows.slice(1), log.slice(0, 2));
+  const next = speechAt(log, 3, log[2].at + 60);
+  assert.equal(next.progress, 0.5);
+  assert.deepEqual(next.rows.slice(1), log.slice(1, 3));
+  assert.equal(next.rows[2].highlight, moves[53]);
+  assert.equal(speechAt(log, 1, log[0].at).rows.at(-1), log[0]);
+  assert.equal(speechAt(log, 1, log[0].at).rows[1].text, '对战开始！');
+});
+
+test('战斗立绘区分近景背面和远景正面，缺少配对图沿用原图', async (t) => {
+  const { spritePaths } = await import('../public/battle-sprites.mjs');
+  const { battleSpriteIds } = require('../scripts/build-web');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'battle-pairs-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  assert.deepEqual(battleSpriteIds(folder), []);
+  for (const face of ['front', 'back']) {
+    fs.mkdirSync(path.join(folder, face));
+    fs.writeFileSync(path.join(folder, face, '6.png'), '');
+  }
+  fs.writeFileSync(path.join(folder, 'front', '9.png'), '');
+  const pairs = new Set(battleSpriteIds(folder));
+  assert.deepEqual([...pairs], [6]);
+  assert.equal(spritePaths(6, 0, pairs).source, '/assets/battle-sprites/back/6.png');
+  assert.equal(spritePaths(6, 1, pairs).source, '/assets/battle-sprites/front/6.png');
+  assert.equal(spritePaths(9, 0, pairs).source, '/assets/team-icons/back/9.png');
+  assert.equal(spritePaths(9, 1, pairs).source, '/assets/team-icons/9.png');
 });

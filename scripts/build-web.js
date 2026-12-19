@@ -14,6 +14,16 @@ const entries = {
   simulator: 'simulator.js', 'legacy-flash': 'vendor/esp-web-tools/install-button.js',
 };
 
+// 仅收录正背两张图都已提供的编号。图片仍走静态目录，不把整套立绘装入首页。
+function battleSpriteIds(folder) {
+  const front = path.join(folder,'front');
+  if (!fs.existsSync(front)) return [];
+  return fs.readdirSync(front,{withFileTypes:true})
+    .filter(file=>file.isFile() && /^[1-9]\d*\.png$/.test(file.name)
+      && fs.statSync(path.join(folder,'back',file.name),{throwIfNoEntry:false})?.isFile())
+    .map(file=>Number.parseInt(file.name,10)).sort((a,b)=>a-b);
+}
+
 async function buildWeb(out = path.join(root, 'dist')) {
   const folder = path.join(out, 'current');
   const assets = path.join(folder, 'assets');
@@ -60,7 +70,10 @@ async function buildWeb(out = path.join(root, 'dist')) {
     absWorkingDir:source, outdir:assets, platform:'browser', format:'esm', target:'es2022',
     bundle:true, minify:true, charset:'utf8', write:false, metafile:true, plugins:[plugin],
     entryNames:'[name].[hash]', assetNames:'[name].[hash]',
-    define:{'import.meta.avatars':JSON.stringify(avatars)},
+    define:{
+      'import.meta.avatars':JSON.stringify(avatars),
+      'import.meta.battleSprites':JSON.stringify(battleSpriteIds(path.join(source,'battle-sprites'))),
+    },
     loader:{'.wasm':'file','.png':'file','.webp':'file'},
   };
   async function compile(input) {
@@ -118,6 +131,6 @@ async function buildWeb(out = path.join(root, 'dist')) {
   for (const [name,text] of Object.entries(html)) fs.writeFileSync(path.join(folder,name),text);
   return files;
 }
-module.exports = {buildWeb};
+module.exports = {buildWeb,battleSpriteIds};
 if (require.main === module) buildWeb().then(files=>console.log('主站打包完成，共 '+files.size+' 个静态文件。'))
   .catch(error=>{ console.error(error); process.exitCode=1; });

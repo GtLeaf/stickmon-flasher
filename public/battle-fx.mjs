@@ -343,8 +343,19 @@ export function drawEffect(c, step, p) {
       break;
   }
   if (damage && !miss && !charge && impact > 0) {
-    burst(c, x, y, impact, color, flags & 8 ? 28 : 18);
-    if (impact < 0.42) star(c, x, y, 22 * (1 - impact), '#fff');
+    // 命中点固定在碰撞处，角色从光环中被击退。重击的亮芯和放射线更长。
+    const force = step.impact.shake;
+    const flash = flags & 8 ? '#ffd453' : '#fff';
+    burst(c, x, y, impact, color, 10 + 3 * force);
+    if (impact < 0.58) {
+      const radius = (12 + force * 3) * (1 - impact);
+      ring(c, x, y, (11 + force * 2) * (1 + impact * 2), flash, 3 * (1 - impact));
+      star(c, x, y, radius, '#fff');
+      for (const sign of [-1, 1]) {
+        const d = radius * 0.72;
+        line(c, x - d, y - sign * d, x + d, y + sign * d, flash, 2);
+      }
+    }
   }
   c.restore();
 }
