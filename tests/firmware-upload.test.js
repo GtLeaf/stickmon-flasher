@@ -56,7 +56,9 @@ async function v2Fixture(t, slug = 'waves-amoled-1.8', storage, device = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'stickmon-v2-offset-test-'));
   for (const folder of ['tmp','firmware','images','slides','ads']) fs.mkdirSync(path.join(dir,folder));
   const db=store.initDb(':memory:');
-  db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('upload-test', 1, Date.now()+60000);
+  // 会话有效期与生产一致（12h）。曾用 60s，沙箱高负载下单用例超过 60s 后会话过期，
+  // 后续读取 draft 固件被当作非管理员返回 404，表现为随机 ZIP 用例偶发失败。
+  db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('upload-test', 1, Date.now()+12*3600*1000);
   store.insertGame(db,{id:'g',slug:'stickmon',name:'StickMon'});
   store.insertDevice(db,{id:'d',slug,name:'V2',flashMb:16,offsets:{...V2_OFFSETS,boot_app0:0xe000},...device});
   store.upsertCombo(db,{gameId:'g',deviceId:'d'});

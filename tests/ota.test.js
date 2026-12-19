@@ -42,7 +42,8 @@ async function fixture(t, storage, deviceSlug) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stickmon-ota-test-'));
   const dbPath = path.join(dir, 'test.db'), db = store.initDb(dbPath); seed(db, dir, deviceSlug);
   for (const name of ['images', 'slides', 'ads', 'tmp']) fs.mkdirSync(path.join(dir, name));
-  db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('session', 1, Date.now() + 60000);
+  // 会话有效期与生产一致（12h），避免慢环境下用例执行超过会话寿命导致鉴权偶发失败
+  db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('session', 1, Date.now() + 12*3600*1000);
   const ctx = { db, dataDir: dir, dbPath, storage, otaPublicKey: pair.publicKey, partitionsCsv: path.join(dir, 'partitions.csv'), buildDir: dir };
   const pass = (req, res, next) => next();
   const guards = { apiLimiter: pass, downloadLimiter: pass, heavyGuard: pass, requireAdmin: requireAdmin(ctx) };

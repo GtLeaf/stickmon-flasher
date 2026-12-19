@@ -204,6 +204,8 @@ error_code 归类：user_cancelled / serial_timeout / serial_busy（串口被占
 
 **不要用沙箱耗时评估分层或用例价值**：沙箱为 1 核 CPU，持续负载会降速（实测长跑后 CPU 基准比空闲时慢 8 倍以上），单独跑只需 1 秒的用例在套件里可能计时膨胀到几十秒，且每次落在不同文件上。沙箱内推荐 `test:smoke` + 按需单文件；fast/full 的耗时以正常开发机为准。
 
+**测试 fixture 的会话有效期不要用短时间**：`firmware-upload` / `firmware-release` / `ota` 曾把管理员会话写成 `Date.now()+60000`（60 秒），沙箱降速把单用例拖到 60 秒以上后，后续带 Cookie 的读取被当作非管理员，draft 固件返回 404 `not found`，表现为 ZIP 用例随机偶发失败（单跑必过、套件里随机）。三处已统一为 12 小时（与生产一致）。新增 fixture 时同样不要给会话设短寿命；要测过期请针对 `firmware_test_links` 等业务令牌显式构造。
+
 仍需浏览器验证与设备实测。改动后的验证方式：
 
 1. `pnpm run dev` 启动，确认控制台无报错、DB 恢复日志符合预期

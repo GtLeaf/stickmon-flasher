@@ -20,7 +20,8 @@ async function fixture(t, storage) {
   store.insertGame(db, { id: 'g', slug: 'stickmon', name: 'StickMon' });
   store.insertDevice(db, { id: 'd', slug: 'sticks3', name: 'StickS3', offsets: { firmware: 0x10000 } });
   store.upsertCombo(db, { gameId: 'g', deviceId: 'd' });
-  db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('session', 1, Date.now() + 60000);
+  // 会话有效期与生产一致（12h），避免慢环境下用例执行超过会话寿命导致鉴权偶发失败
+  db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('session', 1, Date.now() + 12*3600*1000);
   function seed(id, releaseStatus) {
     const bytes = Buffer.from([1, 2, 3, 4]);
     fs.mkdirSync(path.join(dir, 'firmware', id));
