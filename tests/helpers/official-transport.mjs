@@ -5,6 +5,8 @@ const board = window.testBoard;
 const memory = new Uint8Array(board.flashMB * 1048576).fill(255);
 memory.set(board.source,0x8000);
 memory[0x9000] = 0xfe;
+// 其他固件的配置里包含同名网络，不能据此跳过确认或拒绝安装。
+memory.set(new TextEncoder().encode('MyStickMonHome'),0x9080);
 memory[board.flashMB===32 ? 0x10000 : 0x200000] = 0xe9;
 if (board.flashMB===32) {
   if (board.layout!=='fixed') memory.set(board.source,0xff0000);

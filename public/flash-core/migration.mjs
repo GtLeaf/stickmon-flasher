@@ -349,7 +349,6 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
   if (firstInstall) {
     if (initializing) await decodeOriginal(pending,chip,device,md5);
     await confirmFirstInstall({io,chip,table,md5,confirm:confirmInstall,resuming:initializing,
-      progress:stage('正在检查原有固件和存档'),
       read:(at,size,progress)=>readVerified(io,at,size,md5,progress)});
   } else if (initializing || (!current && !freshTable && !sameSource &&
       (!(pending || recoveryFile) || !targetPrefix(table,tableImage.data)))) {
@@ -397,7 +396,8 @@ export async function prepareFlash({io,device,project='stickmon',images,md5,repo
     return plan; // 新表提交后玩家可能已开机游玩，三个玩家区都必须原样保留。
   }
 
-  let nvs = await readVerified(io,NVS,NVS_SIZE,md5,stage('校验原机 NVS'));
+  // 覆盖安装在初始化后回读新 NVS，原有数据只在用户选择整机备份时读取。
+  let nvs = firstInstall ? undefined : await readVerified(io,NVS,NVS_SIZE,md5,stage('校验原机 NVS'));
   let file = pending || recoveryFile;
   const collected = !file;
   if (collected) {

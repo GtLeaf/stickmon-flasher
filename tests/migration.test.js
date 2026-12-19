@@ -519,27 +519,23 @@ function largeFactory(flags=0) {
   return factoryBoard(waveshareFactory(flags));
 }
 
-test('微雪首次安装：200 + 840 KiB 出厂 NVS 分块预检，确认前不写入',async()=>{
+test('微雪首次安装：D49 出厂布局和只读 NVS 均只查分区表，确认前零写入',async()=>{
   for (const flags of [0,2]) {
     const f=largeFactory(flags);
-    const progress=[];
-    f.args.report=(label,p)=>{if(label==='正在检查原有固件和存档') progress.push(p);};
-    const read=f.io.read;
-    const reads=[];
-    f.io.read=async(at,size,step)=>{
-      reads.push([at,size]);
-      return read(at,size,step);
-    };
+    const accesses=[];
+    for (const op of ['read','digest']) {
+      const fn=f.io[op];
+      f.io[op]=async(at,size,...rest)=>{
+        accesses.push([op,at,size]);
+        return fn(at,size,...rest);
+      };
+    }
     let prompted=false;
     f.args.confirmInstall=async()=>{
       prompted=true;
       assert.deepEqual(f.writes,[]);
       assert.equal(f.journal.pending,undefined);
-      assert.ok(reads.every(([,size])=>size<=256*1024));
-      assert.ok(reads.some(([at,size])=>at+size===0x10d000));
-      assert.equal(progress[0],0);
-      assert.ok(progress.some(p=>p>0 && p<100));
-      assert.equal(progress.at(-1),100);
+      assert.deepEqual(accesses,[['read',TABLE,4096],['digest',TABLE,4096]]);
       return flags===2;
     };
     if (flags===2) {
@@ -547,7 +543,7 @@ test('微雪首次安装：200 + 840 KiB 出厂 NVS 分块预检，确认前不�
       assert.equal(f.writes.at(-1),TABLE);
       assert.deepEqual(f.flash.slice(TABLE,TABLE+4096),layout('new'));
     } else {
-      await assert.rejects(f.install(),/取消/);
+      await assert.rejects(f.install(),{name:'InstallCancelled'});
       assert.deepEqual(f.writes,[]);
     }
     assert.ok(prompted);
@@ -565,56 +561,21 @@ test('微雪首次安装：其他固件的通用分区名和超过 2 MiB 的 NVS
   assert.equal(f.writes.at(-1),TABLE);
 });
 
-test('微雪首次安装：分块边界、只读区、分区末尾的存档和不支持的标记均受保护',async()=>{
-  for (const change of [
-    f=>f.flash.set(Buffer.from('state_a\0'),NVS+32),
-    f=>f.flash.set(Buffer.from('save_archive'),NVS+256*1024-5),
-    f=>f.flash.set(Buffer.from('room_photo'),0x3b000-2),
-    f=>f.flash.set(Buffer.from('StickMon'),0x10d000-8),
-    f=>f.flash.set(Buffer.from('StickMon'),0x200000+80),
-    ...[1,3,4].map(flags=>f=>f.flash.set(table(f.rows.map((e,i)=>i ? e : {...e,flags})),TABLE)),
-  ]) {
-    const f=largeFactory(2);
-    change(f);
-    await assert.rejects(f.install(),/已停止安装/);
-    assert.equal(f.count,0);
-    assert.deepEqual(f.writes,[]);
-    assert.equal(f.journal.pending,undefined);
-  }
-});
-
-test('微雪首次安装：大分区覆盖旧资源头或相册尾时，仍按实际地址检查',async()=>{
-  const {idfCrc}=await import('../public/flash-core/preflight-extract.mjs');
-  for (const kind of ['资源','相册']) {
-    const f=factoryBoard([
-      {label:'factory',type:0,subtype:0,offset:0x10000,size:0x600000},
-      {label:'data',type:1,subtype:2,offset:0x610000,size:0x120000},
-    ]);
-    const view=new DataView(f.flash.buffer);
-    if (kind==='资源') {
-      view.setUint16(SAVE+252,0x0529^256^(0x900000/4096),true);
-    } else {
-      const at=RESOURCE-4096;
-      view.setUint32(at+4,PHOTO_SIZE,true);
-      view.setUint32(at+8,4096,true);
-      view.setUint32(at+12,4096,true);
-      view.setUint32(at+20,16,true);
-      view.setUint32(at+32,idfCrc(f.flash.subarray(at,at+32)),true);
-    }
-    await assert.rejects(f.install(),/已停止安装/);
-    assert.equal(f.count,0);
-    assert.deepEqual(f.writes,[]);
-  }
-});
-
-test('微雪首次安装：确认期间大分区最后一块变化也禁止写入',async()=>{
+test('微雪首次安装：其他固件内的同名网络、历史存档及资源残留不拦截用户确认',async()=>{
   const f=largeFactory(2);
-  let prompted=false;
-  f.args.confirmInstall=async()=>{prompted=true;f.flash[0x10d000-1]^=1;return true;};
-  await assert.rejects(f.install(),/已停止安装/);
-  assert.ok(prompted);
-  assert.deepEqual(f.writes,[]);
-  assert.equal(f.journal.pending,undefined);
+  f.flash.set(Buffer.from('MyStickMonHome'),NVS+32);
+  f.flash.set(Buffer.from('save_archive'),NVS+256*1024-5);
+  f.flash.set(Buffer.from('room_photo'),0x3b000-2);
+  f.flash.set(Buffer.from('StickMon'),0x10d000-8);
+  f.flash.set(Buffer.from('state_a\0'),SAVE+0x1f048);
+  f.flash.set(Buffer.from('SAVE-B  BIN'),OLD+32);
+  new DataView(f.flash.buffer).setUint16(SAVE+252,0x0529^256^(0x900000/4096),true);
+  // 只需合法应用分区，用户可覆盖应用本体损坏的其他固件。
+  f.flash[0x200000]=255;
+  await f.install();
+  assert.equal(f.count,1);
+  assert.equal(f.writes.at(-1),TABLE);
+  assert.deepEqual(f.flash.slice(TABLE,TABLE+4096),layout('new'));
 });
 
 test('微雪首次安装：整机原始镜像逐段校验，取消不留写入和迁移记录',async()=>{
@@ -652,15 +613,15 @@ test('微雪首次安装：仅在确认和持久化成功后初始化，原表�
   assert.equal(f.journal.pending,undefined);
 });
 
-test('微雪首次安装：存档痕迹、坏表、手动恢复、不同目标或未接入的入口均不能触发初始化',async()=>{
+test('微雪首次安装：受保护分区、坏表、手动恢复、不同目标或未接入的入口均不能触发初始化',async()=>{
   for (const change of [
-    f=>f.flash.set(Buffer.from('stickmon'),NVS+72),
-    f=>f.flash.set(Buffer.from('state_a\0'),SAVE+0x1f048),
-    f=>f.flash.set(Buffer.from('SAVE-B  BIN'),OLD+32),
-    f=>f.flash.set(Buffer.from('StickMon'),0x20000+48),
+    ...[1,3,4].map(flags=>f=>f.flash.set(table(f.rows.map((e,i)=>i ? e : {...e,flags})),TABLE)),
+    f=>f.flash.fill(255,TABLE+f.rows.length*32,TABLE+4096), // 无 MD5 的表仅允许展示
+    f=>f.flash.set(table([...f.rows.slice(0,2),{...f.rows[2],label:'nvs'}]),TABLE),
+    f=>f.flash.set(table([...f.rows.slice(0,2),{...f.rows[2],subtype:4}]),TABLE),
+    f=>f.flash.set(table([...f.rows.slice(0,2),{...f.rows[2],label:'brainfs'}]),TABLE),
     f=>f.flash.set(table([...f.rows.slice(0,2),{...f.rows[2],label:'gamesave'}]),TABLE),
     f=>f.flash.set(table(f.rows.slice(0,1)),TABLE),
-    f=>{ f.flash[0x10000]=255; },
     f=>{ f.flash[TABLE+111]^=1; },
     f=>{ f.flash[TABLE+4095]=7; },
     f=>{ f.args.recoveryFile={format:'stickmon-device-backup'}; },
@@ -680,7 +641,6 @@ test('微雪首次安装：存档痕迹、坏表、手动恢复、不同目标�
 
 test('微雪首次安装：弹窗期间更换设备、读取备份损坏或无法持久化均禁止写入',async()=>{
   for (const change of [
-    f=>{ f.args.confirmInstall=async()=>{f.flash[SAVE]^=1;return true;}; },
     f=>{ f.args.confirmInstall=async()=>{f.flash[TABLE]^=1;return true;}; },
     f=>{ f.args.confirmInstall=async()=>{f.io.identity=async()=>({mac:'aa:bb:cc:dd:ee:ff'});return true;}; },
     f=>{ f.args.confirmInstall=async({backup})=>{f.io.digest=async()=>'';await backup(()=>{});return true;}; },

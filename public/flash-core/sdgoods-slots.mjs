@@ -40,5 +40,6 @@ export function sdgoodsDynamicSlots(table,md5) {
   // 槽号与物理顺序可能不同，按地址核对所有实际占用的区间。
   const used = [...entries.values()].filter(e=>e.size).sort((a,b)=>a.offset-b.offset);
   if (used.some((e,i)=>i && e.offset<used[i-1].offset+used[i-1].size)) return;
-  return used;
+  // 保留空槽，检测报告和表尾校验记录的位置均按原表计数。
+  return [...entries.values()];
 }

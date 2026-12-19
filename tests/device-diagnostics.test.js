@@ -11,6 +11,7 @@ const {DatabaseSync} = require('node:sqlite');
 const {initDb} = require('../src/db');
 const {register} = require('../src/device-diagnostics');
 const {table} = require('./helpers/device-backup-fixtures');
+const {waveshareFactory,sdgoodsFactory,sdgoodsPlugins,targetEntries} = require('./helpers/official-boards');
 
 test('报告按点击去重、管理员编号搜索、保留真实容量与校验结果', async t => {
   const db=initDb(':memory:'), app=express();
@@ -65,6 +66,21 @@ test('报告按点击去重、管理员编号搜索、保留真实容量与校�
   assert.equal(saved.status,'read');
   assert.equal(saved.browser.transport,'usb');
   assert.equal((await post({attempt:-1})).status,400);
+  for (const [mb,source,layout] of [
+    [16,table(waveshareFactory()),'其他固件'],
+    [32,sdgoodsFactory(),'其他固件'],
+    [32,sdgoodsPlugins(false),'其他固件'],
+    [32,sdgoodsPlugins(true),'其他固件'],
+    [16,table(targetEntries(false)),'StickMon 独立存档分区'],
+    [32,table(targetEntries(true)),'StickMon 独立存档分区'],
+  ]) {
+    const data=Buffer.from(source.subarray(0,0xc00)).toString('base64');
+    const ack=await (await post({...read,key:key(),bytes:mb*1048576,table:data})).json();
+    const [item]=(await list('?number='+ack.id)).records;
+    assert.equal(item.status,'read');
+    assert.equal(item.layout,layout);
+    assert.equal(item.checksum,'MD5 已验证');
+  }
   for (let i=0;i<101;i++) await post({key:key(),status:'failed',stage:'table',error:'MD5'});
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM device_diagnostics').get().n,100);
   assert.deepEqual((await list('?number=D1')).records,[]);

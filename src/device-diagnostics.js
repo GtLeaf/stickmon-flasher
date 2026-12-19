@@ -1,7 +1,6 @@
 'use strict';
-const {parseUsbTable} = require('./firmware-layout');
-
-const {describe} = require('../public/usb-partition-table');
+const {createHash} = require('node:crypto');
+const md5 = bytes => createHash('md5').update(bytes).digest('hex');
 
 const statuses = new Set(['pending', 'insecure', 'unsupported', 'policy', 'cancelled', 'busy', 'failed', 'read']);
 const stages = ['browser', 'select', 'connect', 'identity', 'table'];
@@ -9,7 +8,7 @@ function bounded(value, max) {
   if (typeof value !== 'string' || value.length > max) throw Error('invalid string');
   return value;
 }
-function normalize(body) {
+async function normalize(body) {
   const {key, status, browser, stage, attempt = 0} = body;
   if (!Number.isSafeInteger(attempt) || attempt < 0) throw Error('invalid attempt');
   if (!/^[0-9a-f]{32}$/.test(bounded(key,32)) || !statuses.has(status) || !stages.includes(stage)) throw Error('invalid report');
@@ -27,12 +26,15 @@ function normalize(body) {
   }
   if (status !== 'read') return {key,attempt,status,report};
   if (!report.bytes || !report.chip || !/^[A-Za-z0-9+/]{4096}$/.test(bounded(body.table,4096))) throw Error('invalid table');
-  const bytes = Buffer.from(body.table,'base64'); // first 0xc00 bytes at the ESP-IDF table address
+  // 报告只传 0xc00 字节的 ESP-IDF 分区表，不上传同一扇区的其余内容。
+  const table = new Uint8Array(4096).fill(255);
+  table.set(Buffer.from(body.table,'base64'));
   try {
-    const entries = parseUsbTable(bytes, report.bytes / 1048576);
-    report.entries = entries;
-    report.checksum = bytes.readUInt16LE(entries.length * 32) === 0xebeb ? 'MD5 已验证' : '无 MD5 记录';
-    report.layout = describe(entries);
+    const {inspectSourceTable} = await import('../public/flash-core/source-table.mjs');
+    const info = inspectSourceTable(table,{family:report.chip,flashSize:report.bytes},md5);
+    report.entries = info.entries;
+    report.checksum = info.checked ? 'MD5 已验证' : '无 MD5 记录';
+    report.layout = info.description;
   } catch (error) {
     report.error = error.message.replace(/^partitions\.bin\s*/, '').replace(/，请重新上传.*$/, '').slice(0,240);
     return {key,attempt,status:'failed',report};
@@ -41,11 +43,11 @@ function normalize(body) {
 }
 
 function register(app, db, {apiLimiter, requireAdmin, backup}) {
-  app.post('/api/device-diagnostics', apiLimiter, (req,res) => {
-    let record;
-    try { record = normalize(req.body); }
-    catch { return res.status(400).json({error:'检测报告格式无效'}); }
-    const {key,attempt,status,report} = record;
+  app.post('/api/device-diagnostics', apiLimiter, (req,res,next) => {
+    normalize(req.body).then(record => saveReport(record,res),
+      () => res.status(400).json({error:'检测报告格式无效'})).catch(next);
+  });
+  function saveReport({key,attempt,status,report},res) {
     // 兼容旧页面的预上报、用户取消和连接失败，不占用检测编号与最近 100 条名额。
     if (status !== 'read' && !(status === 'failed' && ['identity','table'].includes(report.stage))) {
       return res.json({ignored:true});
@@ -58,7 +60,7 @@ function register(app, db, {apiLimiter, requireAdmin, backup}) {
     if (result.changes) backup();
     const row = db.prepare('SELECT id,status FROM device_diagnostics WHERE request_key=?').get(key);
     res.json({id:'D'+row.id, status:row.status});
-  });
+  }
   app.get('/api/admin/device-diagnostics', apiLimiter, requireAdmin, (req,res) => {
     const number = String(req.query.number || '').trim();
     const before = Number(req.query.before || Number.MAX_SAFE_INTEGER);

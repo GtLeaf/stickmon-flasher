@@ -44,7 +44,7 @@ function matchingEntry(entries,[label,type,subtype,offset,size]) {
   return entries.find(e => e.label === label && e.type === type && e.subtype === subtype &&
     e.offset === offset && e.size === size && e.flags === 0);
 }
-function layoutFor(entries) {
+export function layoutFor(entries) {
   for (const [name,layout] of Object.entries(layouts)) {
     if (entries.length === layout.length && layout.every(row => matchingEntry(entries,row))) return name;
   }

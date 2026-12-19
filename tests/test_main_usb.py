@@ -208,22 +208,21 @@ class MainUsbTest(unittest.TestCase):
         p.goto(SITE+'games/stickmon')
         p.locator('#detect-shortcut').click()
         expect(p.locator('#detect-select')).to_be_visible()
-        p.evaluate("""() => {
+        helper = Path(__file__).resolve().parent / 'helpers' / 'official-boards.js'
+        board = json.loads(subprocess.check_output(['node', helper, 'waveshare-v2']))
+        p.evaluate("""source => {
           window.connectDeviceDiagnostics=async port=>{
             if(window.prompts===1 || port.getInfo().usbVendorId!==0x303a) throw Error('connect failed');
-            return {chip:'ESP32-S3',capacity:async()=>16777216,readTable:async()=>{
-              const table=new Uint8Array(4096).fill(255);
-              table.fill(0,0,32);
-              table.set([0xaa,0x50,1,2,0,0x90,0,0,0,0x60,0,0,110,118,115],0);
-              return table;
-            },close:async()=>({resetFailed:false})};
+            return {chip:'ESP32-S3',capacity:async()=>16777216,readTable:async()=>new Uint8Array(source),
+                    close:async()=>({resetFailed:false})};
           };
-        }""")
+        }""", board['source'])
         p.locator('#detect-select').click()
         expect(p.locator('#detect-result')).to_contain_text('设备连接失败')
         expect(p.locator('#detect-upload')).to_be_empty()
         p.locator('#detect-select').click()
         expect(p.locator('#detect-upload')).to_contain_text('D7')
+        expect(p.locator('#detect-result')).to_have_text('其他固件')
         p.locator('#detect-close').click()
         self.assertEqual([(r['status'],r['browser']['transport']) for r in reports],[('read','usb')])
 
@@ -333,7 +332,11 @@ class MainUsbTest(unittest.TestCase):
         sd = device == 'sdgoods'
         p = self.page
         expect(p.locator('#usb-title')).to_have_text('首次安装 StickMon', timeout=15000)
-        expect(p.locator('.usb-panel [role=status]')).to_contain_text('谷仓' if sd else '微雪')
+        status = p.locator('.usb-panel [role=status]')
+        expect(status).to_contain_text('其他固件')
+        expect(status).to_contain_text('谷仓' if sd else '微雪')
+        expect(status).not_to_contain_text('未发现')
+        expect(p.locator('.usb-panel .warning')).to_contain_text('残留的 StickMon 存档')
         expect(p.get_by_role('button', name='备份整个设备')).to_contain_text('32 MB' if sd else '16 MB')
         if sd:
             expect(p.locator('.usb-panel .warning')).to_contain_text('插件')

@@ -1,4 +1,5 @@
 'use strict';
+import {inspectSourceTable} from './flash-core/source-table.mjs';
 import {portApi, isSupported, selectPort, withPortLock} from './flash-core/usb-port.mjs';
 
 export const openDiagnostics = (() => {
@@ -57,13 +58,13 @@ export const openDiagnostics = (() => {
       retry.hidden = false;
     }
   }
-  function finish(report, entries) {
+  function finish(report, info) {
     if (current !== report) return;
     close.disabled = false;
-    if (entries) {
-      result.textContent = window.UsbPartitionTable.describe(entries);
+    if (info) {
+      result.textContent = info.description;
       const rows = byId('detect-rows');
-      for (const entry of entries) {
+      for (const entry of info.entries) {
         const tr = rows.insertRow();
         for (const value of [entry.label, '0x'+entry.offset.toString(16).toUpperCase(), entry.size/1024+' KiB'])
           tr.insertCell().textContent = value;
@@ -93,11 +94,10 @@ export const openDiagnostics = (() => {
       report.stage = 'table';
       const bytes = await driver.readTable();
       if (bytes[0] !== 0xaa || bytes[1] !== 0x50) throw Error(T.denied);
-      const table = bytes.subarray(0,0xc00);
-      const entries = window.UsbPartitionTable.parse(table, report.bytes/1048576, 0x8000, window.DeviceBackupMd5);
-      report.table = window.DeviceBackupCore.toBase64(table);
+      const info = inspectSourceTable(bytes,{family:report.chip,flashSize:report.bytes},window.DeviceBackupMd5);
+      report.table = window.DeviceBackupCore.toBase64(bytes.subarray(0,0xc00));
       report.status = 'read';
-      return entries;
+      return info;
     } finally {
       try { if ((await driver.close()).resetFailed) report.resetWarning = true; }
       catch { report.resetWarning = true; }
@@ -130,7 +130,7 @@ export const openDiagnostics = (() => {
     select.hidden = true;
     close.disabled = true;
     result.textContent = T.selecting;
-    let entries;
+    let info;
     try {
       if (window.StickMonDeviceBackup?.serialInUse() || document.querySelector('ewt-install-dialog')) {
         report.status = 'busy';
@@ -140,7 +140,7 @@ export const openDiagnostics = (() => {
         if (!port) report.status = 'cancelled';
         else {
           result.textContent = T.pending;
-          const acquired = await withPortLock(async () => { entries = await inspect(port, report); });
+          const acquired = await withPortLock(async () => { info = await inspect(port, report); });
           if (!acquired) report.status = 'busy';
         }
       }
@@ -151,7 +151,7 @@ export const openDiagnostics = (() => {
           .replace(/https?:\/\/\S+/gi, '[URL]').replace(/\b(?:[\da-f]{2}:){5}[\da-f]{2}\b/gi, '[MAC]').slice(0,240);
       }
     }
-    finish(report, entries);
+    finish(report, info);
   };
   retry.onclick = () => { if (current && !retry.hidden) void submit(current); };
   close.onclick = () => {

@@ -112,22 +112,39 @@ test('谷仓首次安装：32 MB 备份包含高地址应用数据，取消后�
   assert.equal(args.journal.file,undefined);
 });
 
-test('谷仓首次安装：历史两种用户区及确认后高地址变化都受保护',async()=>{
+test('谷仓首次安装：出厂、插件及第三方固件都只查分区表，历史残留不阻止确认',async()=>{
+  const {prepareFlash}=await import('../public/flash-core/migration.mjs');
+  const other=table([{label:'app',type:0,subtype:0,offset:0x10000,size:0x500000},
+    {label:'custom',type:1,subtype:2,offset:0x510000,size:0x100000}]);
+  for (const source of [sdgoodsFactory(),sdgoodsPlugins(false),sdgoodsPlugins(true),other]) {
+    const {flash,writes,args}=firstInstallBoard(source);
+    flash.write('sg_stickmon',0x9000);
+    flash.write('save-a.bin',0xf20000+0xbff80);
+    flash.write('save_archive',0x1e20000+0x40000-3);
+    flash.write('StickMon',0x320000+32);
+    const accesses=[];
+    for (const op of ['read','digest']) {
+      const fn=args.io[op];
+      args.io[op]=async(at,size,...rest)=>{
+        accesses.push([op,at,size]);
+        return fn(at,size,...rest);
+      };
+    }
+    args.confirmInstall=async()=>{
+      assert.deepEqual(accesses,[['read',0x8000,4096],['digest',0x8000,4096]]);
+      return false;
+    };
+    await assert.rejects(prepareFlash(args),{name:'InstallCancelled'});
+    assert.deepEqual(writes,[]);
+    assert.equal(args.journal.file,undefined);
+  }
+});
+
+test('谷仓首次安装：确认时分区表变化仍禁止写入',async()=>{
   const {prepareFlash}=await import('../public/flash-core/migration.mjs');
   const {flash,writes,args}=firstInstallBoard();
-  args.confirmInstall=assert.fail;
-  for (const [at,marker] of [[0x9000,'sg_stickmon'],[0xf20000+0xbff80,'save-a.bin'],
-      [0x1e20000+0x40000-3,'save_archive'],[0x1fdffc0,'SMPH\x01\x00,\x00'],
-      [0x1fe0080,'sg_stickmon'],[0x320000+32,'StickMon']]) {
-    const previous=Buffer.from(flash.subarray(at,at+marker.length));
-    flash.write(marker,at);
-    await assert.rejects(prepareFlash(args),/已停止安装/);
-    flash.set(previous,at);
-  }
-  let prompted=false;
-  args.confirmInstall=async()=>{prompted=true;flash[0x1fdffff]^=1;return true;};
-  await assert.rejects(prepareFlash(args),/已停止安装/);
-  assert.ok(prompted);
+  args.confirmInstall=async()=>{flash[0x8000]^=1;return true;};
+  await assert.rejects(prepareFlash(args),/分区表已变化/);
   assert.deepEqual(writes,[]);
   assert.equal(args.journal.file,undefined);
 });
