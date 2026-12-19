@@ -1,11 +1,13 @@
 // 只在用户打开声音后加载本场命中音。只播放跨过的命中点，跳转和后台恢复不补播。
+import { synthesize } from './battle-tones.mjs';
+
 export function hitCues(frames) {
   const cues = [];
   for (const step of frames) {
-    if (!step.freeze) continue;
+    if (!step.freeze && !(step.visual?.status && step.success)) continue;
     const sound = step.visual?.sound ?? 'hit';
     if (step.firstKickAt != null) cues.push({ at: step.start + step.firstKickAt, sound });
-    cues.push({ at: step.start + step.contact, sound });
+    for (const at of step.strikes ?? [step.contact]) cues.push({ at: step.start + at, sound });
   }
   return cues;
 }
@@ -27,6 +29,11 @@ export function battleAudio(frames) {
     await Promise.all(
       [...names].map(async (name) => {
         if (clips.has(name)) return;
+        const tone = synthesize(context, name);
+        if (tone) {
+          clips.set(name, tone);
+          return;
+        }
         const res = await fetch('/assets/battle-fx/' + name + '.mp3');
         if (!res.ok) throw new Error('音效加载失败');
         clips.set(name, await context.decodeAudioData(await res.arrayBuffer()));

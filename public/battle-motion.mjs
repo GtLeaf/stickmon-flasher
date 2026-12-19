@@ -25,9 +25,22 @@ function attack(step, time) {
   if (step.kind !== 0 || step.flags & 2 || time < step.actionAt) return [0, 0, 0];
   const t = time - step.contact;
   const dir = step.side ? -1 : 1;
-  const punch = step.visual?.style === 'punch';
-  const group = step.flags & 4 ? 'boost' : punch ? 'punch' : step.group;
+  const style = step.visual?.style;
+  const punch = style === 'punch';
+  const group = step.flags & 4 ? 'boost' : punch ? 'punch' : style === 'dash' ? 'dash' : step.group;
   const release = 1 - smooth(t / 210);
+  if (style === 'bounce') {
+    const jump = Math.sin(Math.PI * clamp((time - step.actionAt - 150) / step.visual.launch));
+    return [0, -23 * jump, dir * 8 * jump];
+  }
+  if (style === 'dive') {
+    const lift = smooth((t + 250) / 135) - smooth((t + 115) / 115);
+    return [
+      dir * 32 * smooth((t + 120) / 120) * release,
+      -30 * lift + 5 * release * smooth((t + 55) / 55),
+      dir * 11 * lift,
+    ];
+  }
   if (group === 'boost' || group === 'heal' || step.move === 150) {
     const lift = Math.sin(Math.PI * clamp((time - step.actionAt) / (step.flags & 4 ? 640 : 610)));
     return [0, -9 * lift, 0];
@@ -79,6 +92,15 @@ export function battlePose(step, elapsed, side) {
   const t = time - step.contact;
   const breath = Math.sin((step.motionStart + time) / 280 + side * Math.PI);
   let [x, y, tilt] = side === step.side ? attack(step, time) : [0, 0, 0];
+  if (side !== step.side && step.strikes && t < 0) {
+    const beat = step.strikes.findLast((at) => at <= time);
+    if (beat != null) {
+      const pulse = Math.sin(Math.PI * clamp((time - beat) / (step.strikes[1] - step.strikes[0])));
+      x = (side ? 1 : -1) * 5 * pulse;
+      y = -2 * pulse;
+      tilt = x * 0.5;
+    }
+  }
   if (side !== step.side && step.firstKickAt != null && t < 0) {
     const beat = time - step.firstKickAt;
     const push = out(beat / 40) * (1 - smooth((beat - 40) / 85));

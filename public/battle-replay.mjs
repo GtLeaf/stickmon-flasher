@@ -9,34 +9,8 @@ for (const [type, ids, strong, weak] of cues) {
   for (const id of ids) byMove.set(id, { type, strong, weak });
 }
 
-const groups = {
-  dash: [33, 29, 34, 36, 37, 38, 98, 130, 205, 229, 332, 340, 364, 389, 416, 428, 442, 498, 537], // 冲撞与突进
-  punch: [1, 5, 17, 21, 24, 183, 223, 276, 327, 395, 410, 418, 458, 609, 583], // 拳脚与连击
-  slash: [10, 154, 163, 206, 210, 232, 337, 400, 404, 421, 440], // 爪击与斩击
-  bite: [35, 44, 81, 122, 242, 305, 422, 423, 424], // 咬合与束缚
-  fire: [7, 52, 53, 83, 257, 284, 394, 436, 481, 517], // 火焰
-  water: [55, 56, 61, 145, 330, 352, 362, 401], // 水流与气泡
-  electric: [9, 84, 85, 86, 87, 209, 435, 528], // 电流与雷击
-  ice: [59, 62, 181, 196, 420, 524, 573], // 冰雪与冻结
-  leaf: [22, 75, 76, 80, 345, 402, 572], // 藤蔓与飞叶
-  earth: [28, 88, 89, 157, 246, 341, 350, 414, 426, 444, 479, 523], // 岩石与地面
-  wind: [13, 16, 239, 314, 318, 403, 542], // 气流与风刃
-  beam: [42, 63, 129, 255, 387, 406, 430, 585], // 能量弹与光束
-  shadow: [109, 185, 247, 310, 325, 371, 372, 399, 506], // 幽灵与暗影
-  dragon: [200, 407, 525], // 龙系冲击
-  mind: [60, 93, 94, 95, 500], // 念力与幻象
-  blast: [120, 153], // 爆炸
-  sound: [45, 48, 103, 173, 304, 405, 555, 574], // 音波
-  mist: [77, 78, 79, 92, 108, 123, 147, 230, 474], // 粉末与毒雾
-  drain: [71, 72, 138, 141, 202, 577], // 吸取
-  heal: [156, 234, 235, 236, 256, 287, 355], // 回复与净化
-  boost: [14, 74, 97, 104, 106, 110, 111, 112, 133, 151, 254, 334, 336, 347, 349, 397, 417, 483], // 强化与防护
-  taunt: [39, 43, 150, 184, 186, 204, 207, 281, 297, 445, 589, 608], // 动作与干扰
-};
-export const effects = new Map();
-for (const [group, ids] of Object.entries(groups)) {
-  for (const id of ids) effects.set(id, group);
-}
+// 近身动作分组和演出共用一份编号表。
+export const effects = new Map(Object.entries(moveEffects).map(([id, recipe]) => [Number(id), recipe.group]));
 
 const stats = ['物攻', '物防', '特攻', '特防', '速度', '命中', '闪避'];
 const recovery = new Set(['wake', 'thaw', 'clear']);
@@ -118,7 +92,7 @@ function legacyNotes(step, target) {
 }
 
 // 各时点均为本事件内的毫秒数。前摇、顿帧、扣血独立于播报时长，连击和特性不会拖慢招式。
-function schedule(step, notes, names, actor, opening) {
+function schedule(step, notes, names, actor, opening, version) {
   const { kind, flags, side, move, skill, damage } = step;
   const lines = [];
   let ms = step.roundStart ? 300 : 0;
@@ -152,13 +126,17 @@ function schedule(step, notes, names, actor, opening) {
     say(actor + (move === 76 ? '正在聚集日光！' : '正在蓄力！'), 700);
   } else {
     step.visual = moveEffects[move];
-    const longCast = ['beam', 'dragon', 'earth', 'shadow', 'electric', 'fire', 'water', 'ice', 'blast'].includes(
-      step.group,
-    );
-    const launch = step.visual?.launch ?? (longCast ? 350 : 250);
+    const launch = step.visual?.launch ?? 250;
     step.contact = ms + 150 + launch;
-    // 二连踢只有一次合计伤害。旧录像没有连击标签，按该招固定两次命中处理。
-    if (step.visual?.first && step.freeze && (notes.find(([tag]) => tag === 'hits')?.[2] ?? 2) === 2) {
+    step.success = !failed && !(flags & 7) && !notes.some(([tag, , rate]) => tag === 'type' && rate === 0);
+    // 只在最后一击结算体力。v2 没有连击标签时只命中一次，v1 只能推断固定两次的招式。
+    const count =
+      notes.find(([tag]) => tag === 'hits')?.[2] ?? (version < 2 && (move === 24 || move === 458) ? 2 : 1);
+    if (step.visual?.multi && step.freeze && count > 1) {
+      const hits = Math.min(5, count);
+      step.strikes = Array.from({ length: hits }, (_, i) => step.contact - ((hits - 1 - i) * launch) / hits);
+    }
+    if (step.visual?.first && step.freeze && count === 2) {
       step.firstKickAt = ms + 150 + launch * step.visual.first;
       step.secondKickAt = ms + 150 + launch * step.visual.second;
     }
@@ -227,7 +205,7 @@ export function timeline({ version = 1, events, moves, team, opening = [], outco
         round: rounds.length,
       };
       const notes = version >= 2 ? details : legacyNotes(step, team[active[1 - side]]);
-      schedule(step, notes, names, actor, index === 0 ? opening : []);
+      schedule(step, notes, names, actor, index === 0 ? opening : [], version);
       for (const i of [0, 1]) {
         health[active[i]] = step.hp[i];
         conditions[active[i]] = step.status[i];

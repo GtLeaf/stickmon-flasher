@@ -44,6 +44,7 @@ test('所有在册招式均有属性和特效，两个方向的绘制均能完�
     moveTo: mark,
     lineTo: mark,
     rotate: mark,
+    scale: mark,
     translate: mark,
     ellipse(x, y, r, s, ...rest) {
       assert.ok(r >= 0 && s >= 0);
@@ -477,5 +478,89 @@ test('四个专属招式共用回放时间，二连踢两次受击只扣一次�
         assert.equal(skipped.firstKickAt, undefined);
       }
     }
+  }
+});
+
+test('全图鉴按编号选择独立演出，轨迹、图形和音色都能实际使用', async () => {
+  const recipes = require('../public/battle-effects.json');
+  const { moveEffects } = await import('../public/battle-move-fx.mjs');
+  const { motif } = await import('../public/battle-motifs.mjs');
+  const { synthesize } = await import('../public/battle-tones.mjs');
+  const { existsSync } = require('node:fs');
+  const signatures = new Set(),
+    stamps = new Set(),
+    sounds = new Set();
+  for (const [id, name] of Object.entries(moves)) {
+    const { name: label, group, sound, launch, status, ...recipe } = recipes[id];
+    assert.equal(label, name);
+    assert.ok(group && launch > 0, name);
+    assert.equal(typeof moveEffects[recipe.style], 'function', name);
+    const signature = JSON.stringify(recipe);
+    assert.ok(!signatures.has(signature), name);
+    signatures.add(signature);
+    if (recipe.motif) {
+      assert.ok(recipe.count > 0 && recipe.size > 0 && recipe.finish, name);
+      stamps.add(recipe.motif);
+      stamps.add(recipe.finish);
+    } else assert.ok(['punch', 'kick', 'orb'].includes(recipe.style), name);
+    sounds.add(sound);
+  }
+  for (const name of stamps) {
+    let drawn = false;
+    const c = new Proxy(
+      {},
+      {
+        get: (_, key) => () => {
+          if (['fill', 'stroke', 'fillRect'].includes(key)) drawn = true;
+        },
+      },
+    );
+    motif(c, name, 0, 0, 10, '#fff');
+    assert.ok(drawn, name);
+  }
+  const context = {
+    createBuffer(_, length) {
+      const samples = new Float32Array(length);
+      return { getChannelData: () => samples };
+    },
+  };
+  for (const sound of sounds) {
+    const clip = synthesize(context, sound);
+    if (!clip) assert.ok(existsSync(require.resolve('../public/battle-fx/' + sound + '.mp3')), sound);
+    else {
+      const samples = clip.getChannelData(0);
+      assert.ok(samples.every((n) => Math.abs(n) <= 1) && samples.some((n) => Math.abs(n) > 0.01), sound);
+    }
+  }
+});
+
+test('连击按实际命中次数出声，最后一击才扣血，变化招式失败或未命中时静音', async () => {
+  const { timeline, displayedHp } = await import('../public/battle-replay.mjs');
+  const { hitCues } = await import('../public/battle-audio.mjs');
+  const action = (move, damage, notes = [], flags = 0, version = 2) =>
+    timeline({ version, moves, team, events: [[1, 0, 0, 0, move, flags, damage, 156, 140 - damage, 0, 0, notes]] })
+      .frames[0];
+  for (const move of [24, 42, 154, 350, 458]) {
+    const count = move === 24 || move === 458 ? 2 : 5;
+    const step = action(move, 35, [['hits', 0, count]]);
+    const times = hitCues([step]).map((x) => x.at);
+    assert.equal(times.length, count);
+    assert.equal(times.at(-1), step.contact);
+    assert.ok(times.every((at, i) => at > (times[i - 1] ?? step.actionAt)));
+    for (const at of times) assert.equal(displayedHp(step, 1, at), 140);
+    assert.equal(displayedHp(step, 1, step.contact + step.freeze + step.drain), 105);
+    assert.equal(hitCues([action(move, 35)]).length, 1);
+    assert.equal(hitCues([action(move, 35, [], 0, 1)]).length, move === 24 || move === 458 ? 2 : 1);
+  }
+  for (const move of [14, 79, 236]) {
+    const step = action(move, 0);
+    assert.equal(step.freeze, 0);
+    assert.equal(hitCues([step]).length, 1);
+    for (const flags of [1, 2, 4]) assert.deepEqual(hitCues([action(move, 0, [], flags)]), []);
+    for (const note of [
+      ['failed', 0],
+      ['type', 1, 0],
+    ])
+      assert.deepEqual(hitCues([action(move, 0, [note])]), []);
   }
 });

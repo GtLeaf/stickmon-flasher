@@ -1,4 +1,5 @@
 // 专属招式使用录像进度，随机感来自固定的角度和相位。命中停顿时粒子也会一起停住。
+import { trajectories } from './battle-trajectories.mjs';
 import { clamp, tau, line, ring, star } from './battle-fx-shapes.mjs';
 
 // 同一张小图按顺序存放火拳、电拳和鞋底，仅首次用到时加载。
@@ -72,7 +73,7 @@ function flames(c, x, y, r, phase) {
   }
 }
 
-function punch(c, { step, ox, oy, x, y, dir, travel, impact }) {
+function punch(c, { step, ox, oy, x, y, d: dir, t: travel, impact }) {
   const electric = step.move === 9;
   const edge = electric ? '#ffbf14' : '#f64b19';
   const light = electric ? '#fffce6' : '#fff6a6';
@@ -102,7 +103,7 @@ function punch(c, { step, ox, oy, x, y, dir, travel, impact }) {
 }
 
 // 先让粒子沿螺线收拢，再让暗核带着残影飞出。命中时外壳破成两圈烟团。
-function shadow(c, { step, ox, oy, x, y, dir, travel, impact }) {
+function shadow(c, { step, ox, oy, x, y, d: dir, t: travel, impact }) {
   const { release } = step.visual;
   const charge = clamp(travel / release);
   const flight = clamp((travel - release) / (1 - release)) ** 1.5;
@@ -156,7 +157,7 @@ function shadow(c, { step, ox, oy, x, y, dir, travel, impact }) {
 }
 
 // 第一脚的冲击波还未完全消失，第二脚就开始抬起，避免两段之间出现空帧。
-function doubleKick(c, { step, ox, oy, x, y, dir, travel, impact }) {
+function doubleKick(c, { step, ox, oy, x, y, d: dir, t: travel, impact }) {
   function strike(aim, phase, spread, first) {
     const X = x - aim * 7,
       Y = y + (first ? 7 : -6);
@@ -193,4 +194,4 @@ function doubleKick(c, { step, ox, oy, x, y, dir, travel, impact }) {
   if (travel >= second) strike(dir, (travel - second) / (1 - second), impact, false);
 }
 
-export const moveEffects = { punch, kick: doubleKick, orb: shadow };
+export const moveEffects = { ...trajectories, punch, kick: doubleKick, orb: shadow };
