@@ -564,3 +564,103 @@ test('连击按实际命中次数出声，最后一击才扣血，变化招式�
       assert.deepEqual(hitCues([action(move, 0, [note])]), []);
   }
 });
+
+test('v22 图集、绘制指令和音效文件完整，全部 200 招都能选到包内素材', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { gunzipSync } = require('node:zlib');
+  const pack = require('../public/battle-v22.json');
+  const recipes = require('../public/battle-effects.json');
+  const mapping = require('../scripts/battle-v22-moves.json');
+  const read = (name) => fs.readFileSync(path.join(__dirname, '../public/battle-fx/v22', name));
+  const programs = JSON.parse(gunzipSync(read(pack.tracks)));
+  const png = read(pack.atlas);
+  const { timeline } = await import('../public/battle-replay.mjs');
+  const { soundCues } = await import('../public/battle-audio.mjs');
+  assert.equal(Object.keys(mapping).length, 50);
+  assert.equal(Object.keys(programs).length, 57);
+  for (const [x, y, w, h, n] of Object.values(pack.rects)) {
+    assert.ok(
+      w > 0 &&
+        h > 0 &&
+        n > 0 &&
+        x >= 0 &&
+        y >= 0 &&
+        x + w * n <= png.readUInt32BE(16) &&
+        y + h <= png.readUInt32BE(20),
+    );
+  }
+  for (const [id, animation] of Object.entries(programs)) {
+    assert.equal(animation.hit, mapping[id.replace(/r$/, '')][1]);
+    assert.ok(animation.credit && animation.frames[animation.hit]);
+    for (const commands of animation.frames) {
+      for (const [key, , x, y, w, h, rotation, opacity, cell] of commands) {
+        assert.ok([x, y, w, h, rotation, opacity, cell].every(Number.isFinite));
+        assert.ok(pack.rects[key] || key === 'USER' || key === 'TARGET', id + ' ' + key);
+      }
+    }
+  }
+  for (const clip of new Set(Object.values(pack.clips))) assert.ok(read(clip).length > 100);
+  for (const [id, recipe] of Object.entries(recipes)) {
+    if (!programs[id])
+      for (const key of [recipe.motif, recipe.finish]) assert.ok(pack.rects[pack.motifs[key]], id + ' ' + key);
+    const damage = recipe.status ? 0 : 15;
+    const { frames } = timeline({
+      moves,
+      team,
+      version: 2,
+      events: [[1, 0, 0, 0, +id, 0, damage, 156, 140 - damage, 0, 0]],
+    });
+    const cues = soundCues(frames);
+    assert.ok(cues.length, id);
+    for (const cue of cues) {
+      assert.ok(pack.clips[cue.sound], id + ' ' + cue.sound);
+      assert.ok(cue.at >= frames[0].actionAt && cue.at < frames[0].ms && cue.pitch > 0 && cue.volume > 0, id);
+    }
+  }
+});
+
+test('v22 以命中为锚点，正反方向、顿帧、跳转、落空和多击遵循录像', async () => {
+  const pack = require('../public/battle-v22.json');
+  const { gunzipSync } = require('node:zlib');
+  const table = JSON.parse(
+    gunzipSync(require('node:fs').readFileSync(require.resolve('../public/battle-fx/v22/' + pack.tracks))),
+  );
+  const { timeline, effectProgress } = await import('../public/battle-replay.mjs');
+  const { v22Frame, v22Pose } = await import('../public/battle-v22.mjs');
+  const { soundCues } = await import('../public/battle-audio.mjs');
+  function action(id, side = 0, flags = 0, notes = []) {
+    return timeline({
+      team,
+      moves,
+      version: 2,
+      events: [[1, 0, side, 0, id, flags, flags || [39, 74].includes(id) ? 0 : 20, 156, 120, 0, 0, notes]],
+    }).frames[0];
+  }
+  for (const side of [0, 1]) {
+    const step = action(55, side);
+    const draw = (ms) => v22Frame(step, effectProgress(step, ms), table);
+    const hit = draw(step.contact);
+    assert.equal(hit.commands, table[side ? '55r' : '55'].frames[hit.index]);
+    assert.deepEqual(draw(step.contact + step.freeze - 1), hit);
+    assert.equal(draw(0), null);
+    assert.deepEqual(draw(step.contact), hit);
+    for (const flags of [1, 2, 4]) {
+      const skipped = action(55, side, flags);
+      assert.equal(v22Frame(skipped, 0.6, table), null);
+      assert.deepEqual(soundCues([skipped]), []);
+    }
+    const grow = action(74, side);
+    assert.ok(v22Pose(v22Frame(grow, 0.56, table), grow, side).w > 1);
+    for (const [id, count] of [
+      [24, 2],
+      [154, 5],
+      [42, 3],
+      [350, 4],
+    ]) {
+      const multi = action(id, side, 0, [['hits', side, count]]);
+      assert.equal(soundCues([multi]).length, count);
+      assert.equal(soundCues([multi]).at(-1).at, multi.contact);
+    }
+  }
+});

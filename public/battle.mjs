@@ -1,4 +1,5 @@
 import { drawEffect, prepareStamps } from './battle-fx.mjs';
+import { loadV22, v22Frame, v22Pose } from './battle-v22.mjs';
 import { battleAudio } from './battle-audio.mjs';
 import { showFighter } from './battle-sprites.mjs';
 import { battlePose, popupAt, shakeAt } from './battle-motion.mjs';
@@ -73,7 +74,7 @@ let state,
   sequence = 0,
   revision;
 let stopPlayback,
-  speed = 1,
+  replaySpeed = 1,
   historyMode = '进攻';
 const route = () => location.hash.slice(1).split('/')[0] || 'home';
 function notify(text) {
@@ -179,7 +180,7 @@ function matchup() {
     <div class="duo">${actor(team[2])}${actor(null)}</div><div class="bigvs">VS</div>
     <div class="duo">${actor(team[0])}${actor(team[1])}</div><div class="mt">${who(m.sides[0])}</div></div>
     <p class="caption center mt mb">对方的替补将在登场时揭晓</p>
-    <a class="btn" href="#play/${m.id}">${ic('play', 16)}开始对战</a><p class="tip">Lv.50 · 随机出招</p>`;
+    <a class="btn" href="#fight/${m.id}">${ic('sword', 16)}开始对战</a><p class="tip">Lv.50 · 随机出招</p>`;
 }
 
 const clock = (ms) => {
@@ -217,10 +218,20 @@ function bindHistory(log, complete = false) {
   return syncHistory;
 }
 
-function battle() {
-  const { match: m, rounds } = current;
+function replayControls(rounds) {
   const marks = rounds.length > 1 && rounds.length <= 24;
-  return `${sub('对战回放', 'home', link('result/' + m.id, '跳过'))}${versus(m, true)}
+  return `<div class="controls"><input aria-label="跳转到回合开始" type="range" min="1" max="${rounds.length}" step="1" value="1" id="seek" ${marks ? 'list="round-marks"' : ''}>
+    ${marks ? '<datalist id="round-marks">' + rounds.map((_, i) => '<option value="' + (i + 1) + '"></option>').join('') + '</datalist>' : ''}
+    <div class="between"><div class="row"><button data-action="pause"></button><button data-action="sound" aria-pressed="false" aria-label="开启音效">${ic('muted', 17)}</button><small id="clock"></small></div>
+    <div class="row">${[1, 2, 4].map((n) => `<button data-speed="${n}">${n}×</button>`).join('')}</div></div></div>`;
+}
+
+function battle(isReplay) {
+  const { match: m, rounds } = current;
+  const header = isReplay
+    ? sub('对战回放', 'home', link('result/' + m.id, '跳过'))
+    : sub(m.mode === 'ranked' ? '排位对战' : '好友切磋');
+  return `${header}${versus(m, true)}
     <div class="card"><div class="fight" id="field">
       <div class="fight-stage" aria-hidden="true">
         <div class="combatant fighter"></div><div class="combatant enemy"></div>
@@ -238,10 +249,7 @@ function battle() {
       </div><div class="speech"><div class="speech-window"><div class="speech-reel">
         <span aria-hidden="true"></span><span aria-hidden="true"></span><b id="action" role="status"></b>
       </div></div></div>
-    <div class="controls"><input aria-label="跳转到回合开始" type="range" min="1" max="${rounds.length}" step="1" value="1" id="seek" ${marks ? 'list="round-marks"' : ''}>
-    ${marks ? '<datalist id="round-marks">' + rounds.map((_, i) => '<option value="' + (i + 1) + '"></option>').join('') + '</datalist>' : ''}
-    <div class="between"><div class="row"><button data-action="pause"></button><button data-action="sound" aria-pressed="false" aria-label="开启音效">${ic('muted', 17)}</button><small id="clock"></small></div>
-    <div class="row">${[1, 2, 4].map((n) => `<button data-speed="${n}">${n}×</button>`).join('')}</div></div></div></div>
+    ${isReplay ? replayControls(rounds) : ''}</div>
     ${roundLog}`;
 }
 
@@ -274,7 +282,10 @@ function bindSpeech(log, syncHistory) {
 }
 
 // 所有图层使用同一个录像时钟，拖动、暂停、变速不重启出招。只有换人时才换角色图。
-function startPlayback({ frames, rounds, duration, replay, match, log }) {
+function startPlayback({ frames, rounds, duration, replay, match, log }, page) {
+  // 新对战固定正常速度，回看录像时才沿用上次的倍速。
+  const isReplay = page === 'play';
+  let speed = isReplay ? replaySpeed : 1;
   const clamp = (value) => Math.max(0, Math.min(1, value));
   const field = app.querySelector('#field');
   const ctx = field.querySelector('canvas').getContext('2d');
@@ -284,23 +295,26 @@ function startPlayback({ frames, rounds, duration, replay, match, log }) {
   const pause = app.querySelector('[data-action=pause]');
   const rates = app.querySelectorAll('[data-speed]');
   const sound = app.querySelector('[data-action=sound]');
-  const audio = battleAudio(frames);
-  if (!reduced.matches) prepareStamps(frames);
-  sound.onclick = async () => {
-    const enable = sound.getAttribute('aria-pressed') === 'false';
-    sound.disabled = true;
-    try {
-      if (enable) await audio.enable();
-      else audio.mute();
-      sound.innerHTML = ic(enable ? 'sound' : 'muted', 17);
-      sound.setAttribute('aria-label', enable ? '关闭音效' : '开启音效');
-      sound.setAttribute('aria-pressed', String(enable));
-    } catch {
-      if (field.isConnected) notify('音效暂时不可用');
-    } finally {
-      sound.disabled = false;
-    }
-  };
+  const audio = isReplay ? battleAudio(frames) : null;
+  let disposed = false;
+  let waiting = !reduced.matches && !!ctx;
+  const ready = waiting ? loadV22() : Promise.resolve(false);
+  if (sound)
+    sound.onclick = async () => {
+      const enable = sound.getAttribute('aria-pressed') === 'false';
+      sound.disabled = true;
+      try {
+        if (enable) await audio.enable();
+        else audio.mute();
+        sound.innerHTML = ic(enable ? 'sound' : 'muted', 17);
+        sound.setAttribute('aria-label', enable ? '关闭音效' : '开启音效');
+        sound.setAttribute('aria-pressed', String(enable));
+      } catch {
+        if (field.isConnected) notify('音效暂时不可用');
+      } finally {
+        sound.disabled = false;
+      }
+    };
   const turn = app.querySelector('#turn');
   const stage = field.querySelector('.fight-stage');
   const showSpeech = bindSpeech(log, bindHistory(log));
@@ -316,6 +330,7 @@ function startPlayback({ frames, rounds, duration, replay, match, log }) {
     dots: box.querySelectorAll('.stock i'),
     change: field.querySelectorAll('.hp-change')[side],
   }));
+  const figures = panels.map((p) => p.figure);
   let time = 0,
     frame = 0,
     previous,
@@ -353,6 +368,8 @@ function startPlayback({ frames, rounds, duration, replay, match, log }) {
     const [dx, dy] = reduced.matches ? [0, 0] : shakeAt(step, elapsed);
     stage.style.transform = dx || dy ? `translate(${dx}px,${dy}px)` : '';
     const popup = popupAt(age);
+    const fx = reduced.matches || !ctx ? 1 : effectProgress(step, elapsed);
+    const animation = v22Frame(step, fx);
     for (const [i, panel] of panels.entries()) {
       const index = step.active[i],
         member = replay.team[index];
@@ -403,25 +420,32 @@ function startPlayback({ frames, rounds, duration, replay, match, log }) {
       const reacted = step.side !== i && (firstKick || (age >= 0 && age < step.freeze));
       panel.figure.classList.toggle('impact', Boolean(reacted && !reduced.matches));
       const image = panel.figure.firstElementChild;
+      const part = v22Pose(animation, step, i);
+      image.style.opacity = part ? String(part.alpha) : '';
+      image.style.filter = part && part.brightness !== 1 && !reacted ? 'brightness(' + part.brightness + ')' : '';
       if (reduced.matches) {
         panel.figure.style.transform = image.style.transform = '';
         panel.figure.style.removeProperty('--shadow');
       } else {
         const pose = battlePose(step, elapsed, i);
+        if (part) {
+          pose.x += part.x;
+          pose.y += part.y;
+          pose.tilt += part.angle;
+        }
         const breath = image.classList.contains('animated') ? 0 : pose.breath;
         panel.figure.style.transform = `translateX(${pose.x}px)`;
         panel.figure.style.setProperty('--shadow', pose.shadow);
-        image.style.transform = `translateY(${pose.y}px) rotate(${pose.tilt}deg) scaleY(${1 + breath * 0.009})`;
+        image.style.transform = `translateY(${pose.y}px) rotate(${pose.tilt}deg) scale(${part?.w ?? 1},${(part?.h ?? 1) * (1 + breath * 0.009)})`;
       }
     }
-    const fx = reduced.matches ? 1 : effectProgress(step, elapsed);
     const fxFrame = fx === 1 ? -1 : Math.floor(elapsed * 0.03);
     if (seeking || changed || fxFrame !== lastFxFrame || applied !== settled) {
       if (fx === 1) ctx?.clearRect(0, 0, 240, 216);
-      else drawEffect(ctx, step, fx);
+      else drawEffect(ctx, step, fx, animation, figures);
       lastFxFrame = fxFrame;
     }
-    if (pointer === null && (seeking || previous?.round !== step.round)) {
+    if (seek && pointer === null && (seeking || previous?.round !== step.round)) {
       seek.value = step.round;
       showRound(step.round);
     }
@@ -429,10 +453,10 @@ function startPlayback({ frames, rounds, duration, replay, match, log }) {
     settled = applied;
   }
   function tick(now) {
-    if (!field.isConnected || route() !== 'play') return;
+    if (!field.isConnected || route() !== page) return;
     if (lastTime != null) {
       const next = Math.min(duration, time + Math.max(0, now - lastTime) * speed);
-      audio.play(time, next, speed);
+      audio?.play(time, next, speed);
       time = next;
     }
     lastTime = now;
@@ -441,46 +465,11 @@ function startPlayback({ frames, rounds, duration, replay, match, log }) {
     else request = requestAnimationFrame(tick);
   }
   function schedule() {
-    audio.stop();
+    audio?.stop();
     cancelAnimationFrame(request);
     lastTime = null;
-    if (playing && pointer === null && !document.hidden) request = requestAnimationFrame(tick);
+    if (!waiting && playing && pointer === null && !document.hidden) request = requestAnimationFrame(tick);
   }
-  pause.onclick = () => {
-    playing = !playing;
-    updateControls();
-    schedule();
-  };
-  for (const button of rates) {
-    button.onclick = () => {
-      audio.stop();
-      speed = Number(button.dataset.speed);
-      updateControls();
-    };
-  }
-  function jumpToRound() {
-    frame = rounds[seek.valueAsNumber - 1];
-    time = frames[frame].start;
-    paint(true);
-    schedule();
-  }
-  // 拖动只改预览数字，松手时一次性恢复该回合第一条事件的快照。
-  seek.onpointerdown = (event) => {
-    if (!event.isPrimary || event.button !== 0 || pointer !== null) return;
-    pointer = event.pointerId;
-    seek.setPointerCapture(pointer);
-    schedule();
-  };
-  seek.oninput = () => {
-    if (pointer === null)
-      jumpToRound(); // 键盘或辅助功能
-    else showRound(seek.valueAsNumber);
-  };
-  seek.onpointerup = (event) => {
-    if (pointer !== event.pointerId) return;
-    pointer = null;
-    jumpToRound();
-  };
   function cancelDrag(event) {
     if (pointer === null || (event && pointer !== event.pointerId)) return;
     pointer = null;
@@ -488,23 +477,78 @@ function startPlayback({ frames, rounds, duration, replay, match, log }) {
     showRound(frames[frame].round);
     schedule();
   }
-  seek.onpointercancel = seek.onlostpointercapture = cancelDrag;
+  if (isReplay) {
+    updateControls();
+    pause.onclick = () => {
+      playing = !playing;
+      updateControls();
+      schedule();
+    };
+    for (const button of rates) {
+      button.onclick = () => {
+        audio.stop();
+        speed = Number(button.dataset.speed);
+        replaySpeed = speed;
+        updateControls();
+      };
+    }
+    function jumpToRound() {
+      frame = rounds[seek.valueAsNumber - 1];
+      time = frames[frame].start;
+      paint(true);
+      schedule();
+    }
+    // 拖动只改预览数字，松手时一次性恢复该回合第一条事件的快照。
+    seek.onpointerdown = (event) => {
+      if (!event.isPrimary || event.button !== 0 || pointer !== null) return;
+      pointer = event.pointerId;
+      seek.setPointerCapture(pointer);
+      schedule();
+    };
+    seek.oninput = () => {
+      if (pointer === null)
+        jumpToRound(); // 键盘或辅助功能
+      else showRound(seek.valueAsNumber);
+    };
+    seek.onpointerup = (event) => {
+      if (pointer !== event.pointerId) return;
+      pointer = null;
+      jumpToRound();
+    };
+    seek.onpointercancel = seek.onlostpointercapture = cancelDrag;
+  }
   function visibility() {
     if (document.hidden && pointer !== null) cancelDrag();
     else schedule();
   }
   const updateMotion = () => {
-    if (!reduced.matches) prepareStamps(frames);
+    if (!reduced.matches)
+      loadV22().then((ok) => {
+        if (!disposed && !ok) prepareStamps(frames);
+      });
     paint(true);
   };
   reduced.addEventListener('change', updateMotion);
   document.addEventListener('visibilitychange', visibility);
-  updateControls();
   paint();
+  // 慢网络最多等待一次短预载，失败后沿用原有演出，不能卡住回放。
+  function begin(loaded) {
+    if (disposed || !waiting) return;
+    waiting = false;
+    if (!loaded) prepareStamps(frames);
+    schedule();
+  }
+  const timeout = waiting ? setTimeout(() => begin(false), 1200) : null;
+  ready.then((ok) => {
+    clearTimeout(timeout);
+    begin(ok);
+  });
   schedule();
   return () => {
+    disposed = true;
+    clearTimeout(timeout);
     cancelAnimationFrame(request);
-    audio.close();
+    audio?.close();
     document.removeEventListener('visibilitychange', visibility);
     reduced.removeEventListener('change', updateMotion);
   };
@@ -582,6 +626,7 @@ async function render(refresh = false) {
   const id = ++sequence;
   const page = route(),
     arg = location.hash.split('/')[1];
+  const inBattle = page === 'fight' || page === 'play';
   stopPlayback?.();
   stopPlayback = null;
   try {
@@ -601,7 +646,7 @@ async function render(refresh = false) {
         '<div class="card">' +
         rows(page === 'crowns' ? state.highlights : state.feed) +
         '</div>';
-    } else if (['match', 'play', 'result'].includes(page) && /^\d+$/.test(arg)) {
+    } else if (['match', 'fight', 'play', 'result'].includes(page) && /^\d+$/.test(arg)) {
       if (page === 'match' && current?.match.id !== Number(arg)) {
         location.replace('#play/' + arg);
         return;
@@ -611,7 +656,7 @@ async function render(refresh = false) {
         if (id !== sequence) return;
         loadMatch(data);
       }
-      html = page === 'play' ? battle() : page === 'match' ? matchup() : result();
+      html = inBattle ? battle(page === 'play') : page === 'match' ? matchup() : result();
     } else if (page !== 'home') {
       location.replace('#home');
       return;
@@ -629,7 +674,7 @@ async function render(refresh = false) {
           if (!before.isEqualNode(after)) before.replaceWith(after);
         }
     } else app.innerHTML = page === 'home' ? home() : narrow(html);
-    if (page === 'play') stopPlayback = startPlayback(current);
+    if (inBattle) stopPlayback = startPlayback(current, page);
     if (page === 'result') bindHistory(current.log, true);
     if (!refresh) scrollTo(0, 0);
   } catch (error) {

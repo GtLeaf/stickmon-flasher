@@ -1,5 +1,6 @@
 // 原创像素特效。固定小画布，坐标与 .fight 中的两处落点对应。只依赖事件与播放进度，暂停和拖动不重掷粒子。
 
+import { drawV22, v22Frame } from './battle-v22.mjs';
 import { CONTACT_FRAME } from './battle-replay.mjs';
 import { clamp, tau, line, ring, star } from './battle-fx-shapes.mjs';
 import { flare, motif } from './battle-motifs.mjs';
@@ -112,7 +113,7 @@ function drawMove(c, step, p, sx, sy, tx, ty, color) {
   if (p >= CONTACT_FRAME) finish(c, v, visual);
 }
 
-export function drawEffect(c, step, p) {
+export function drawEffect(c, step, p, frame = v22Frame(step, p), figures) {
   if (!c) return;
   c.clearRect(0, 0, 240, 216);
   const { kind, side, flags } = step;
@@ -132,6 +133,6 @@ export function drawEffect(c, step, p) {
       star(c, sx + Math.cos(a) * r, sy + Math.sin(a) * r, 3, color);
     }
     motif(c, step.move === 76 ? 'sun' : 'spark', sx, sy, 20 * p, color);
-  } else drawMove(c, step, p, sx, sy, tx, ty, color);
+  } else if (!drawV22(c, step, frame, figures, sx, sy, tx, ty)) drawMove(c, step, p, sx, sy, tx, ty, color);
   c.restore();
 }

@@ -1,4 +1,5 @@
-// 原创小图形，以半径 10 为基准，供飞行、环绕和命中层共用。
+// 图集可用时使用原贴图，否则回退到以半径 10 为基准的矢量图形。
+import { drawMotif } from './battle-v22.mjs';
 import { line, ring, star, tau } from './battle-fx-shapes.mjs';
 
 export function polygon(c, color, points) {
@@ -67,6 +68,7 @@ const pigments = {
 export function motif(c, name, x, y, r, tint, angle = 0) {
   if (r < 0.45) return;
   const color = pigments[name] || tint;
+  if (drawMotif(c, name, x, y, r, color, angle)) return;
   c.save();
   c.translate(Math.round(x), Math.round(y));
   if (angle) c.rotate(angle);
