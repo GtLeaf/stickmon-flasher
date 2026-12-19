@@ -238,7 +238,7 @@ small,
   filter: drop-shadow(0 3px 0 #14111648);
 }
 .poke:before,
-.enemy:before {
+.combatant:before {
   position: absolute;
   content: '';
   bottom: 0;
@@ -628,78 +628,180 @@ small,
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  background: #193741 var(--cover) 68% 50% / cover;
-  height: 320px;
+  container-type: inline-size;
+  background:
+    linear-gradient(180deg, #05132766, #06112719 62%, #0c141b52),
+    #193741 var(--cover) 68% 50% / cover;
+  aspect-ratio: 10/9;
+  min-height: 284px;
   border-radius: 13px 13px 0 0;
 }
-.fight:before {
+.fight canvas {
   position: absolute;
   inset: 0;
-  content: '';
-  background: linear-gradient(#05132750, transparent 60%, #0c141b33);
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+.combatant {
+  position: absolute;
+  width: 48%;
+  height: 54%;
+  left: 0;
+  bottom: 0;
   z-index: -1;
 }
-.fighter {
-  position: absolute;
-  bottom: -2px;
-  left: -2px;
-  width: 48%;
+.combatant.enemy {
+  width: 40%;
+  height: 45%;
+  top: 9%;
+  right: 4%;
+  left: auto;
+  bottom: auto;
 }
-.enemy {
-  position: absolute;
-  right: 0;
-  top: 29px;
-  width: 42%;
-  height: 148px;
-  display: flex;
-  align-items: end;
-  justify-content: center;
-}
-.enemy img {
-  width: 100%;
+.combatant img {
   position: relative;
-  filter: drop-shadow(0 4px 1px #14250e35);
+  width: 100%;
+  height: 100%;
 }
-.enemy:before {
-  bottom: 9%;
-  left: 12%;
-  width: 76%;
-  height: 14%;
+.combatant:before {
+  bottom: 5%;
+  height: 12%;
 }
 .hp {
   position: absolute;
-  left: 13px;
-  top: 16px;
-  width: 45%;
-  border-radius: 10px;
-  background: #171a22f2;
-  border: 1px solid #ffffff2e;
-  padding: 9px 11px;
-  font-size: 14px;
+  left: 3.4%;
+  top: 4.7%;
+  width: 47%;
+  padding: 9px 11px 8px;
+  border: 1px solid #ffffff38;
+  border-radius: 11px;
+  background: #111620ec;
+  box-shadow: 0 3px 10px #0b0e1f24;
 }
 .hp.selfhp {
-  left: auto;
   top: auto;
-  bottom: 18px;
-  right: 13px;
+  bottom: 4.7%;
+  right: 3.4%;
+  left: auto;
+}
+.hp-title,
+.hp-stats {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  justify-content: space-between;
+}
+.hp-title b {
+  font-size: 15px;
+  line-height: 21px;
+  white-space: nowrap;
+}
+.hp-title small {
+  margin-left: auto;
+  color: #d2d6df;
+  font: 12px Arial;
+}
+.hp-title em {
+  font:
+    700 11px/17px 'Noto Sans CJK SC',
+    sans-serif;
+  color: #332402;
+  background: #ffd354;
+  border-radius: 4px;
+  padding: 0 4px;
+  white-space: nowrap;
 }
 .health {
+  margin: 8px 0 6px;
   height: 7px;
-  border-radius: 6px;
-  background: #545660;
-  margin: 7px 0 4px;
+  background: #424854;
+  border-radius: 8px;
   overflow: hidden;
 }
 .health i {
   display: block;
-  background: var(--G);
   height: 100%;
+  transform-origin: left;
+  border-radius: 8px;
 }
-.hp .between {
-  font-size: 13px;
+.hp-stats {
+  font: 12px/16px Arial;
+  color: #b7c0cf;
+  font-variant-numeric: tabular-nums;
 }
-.hp small {
-  font: 11px var(--mono);
+.hp-stats strong {
+  font-size: 14px;
+  color: white;
+}
+.stock {
+  display: flex;
+  gap: 5px;
+}
+.stock i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--Y);
+}
+.stock i.off {
+  background: #626876;
+}
+.hp-change {
+  position: absolute;
+  text-align: center;
+  right: 0;
+  top: 1%;
+  width: 48%;
+  font: 900 27px Arial;
+  color: #ffedef;
+  letter-spacing: -1px;
+  -webkit-text-stroke: 4px #4c1922;
+  paint-order: stroke fill;
+  text-shadow: 0 3px #49182c;
+}
+.hp-change.own {
+  left: 0;
+  top: 36%;
+  right: auto;
+}
+.hp-change.gain-hp {
+  color: #a5ffd4;
+  -webkit-text-stroke-color: #0d432f;
+  text-shadow: 0 3px #123e36;
+}
+@container (width < 370px) {
+  .hp {
+    padding: 8px;
+  }
+  .hp-title {
+    gap: 3px;
+  }
+  .hp-title b {
+    font-size: clamp(12px, 4cqw, 15px);
+  }
+  .hp-title em {
+    padding: 0 3px;
+  }
+  .hp-title small {
+    font-size: 11px;
+  }
+}
+@container (width < 310px) {
+  .hp {
+    width: 49%;
+    padding: 6px;
+  }
+  .hp-title {
+    flex-wrap: wrap;
+  }
+  .hp-title small {
+    font-size: 10px;
+  }
+  .hp-change {
+    font-size: 22px;
+  }
 }
 .battlewho {
   margin: 0 0 17px;
@@ -713,8 +815,24 @@ small,
   text-align: right;
 }
 .speech {
-  padding: 17px 16px;
+  padding: 15px 16px 14px;
   min-height: 84px;
+}
+.speech b {
+  font-size: clamp(14px, 4.3vw, 17px);
+}
+.speech small {
+  font-size: 12px;
+  flex: none;
+  color: #a8abb5;
+}
+#feedback {
+  font-size: 14px;
+  margin-top: 5px;
+  color: #e4e4ea;
+}
+.controls input[type='range'] {
+  cursor: pointer;
 }
 .controls {
   padding: 16px;
@@ -1278,15 +1396,6 @@ a:focus-visible {
   min-width: 0;
 }
 
-.fight img {
-  object-fit: contain;
-}
-.hp {
-  z-index: 1;
-}
-.fighter {
-  max-height: 65%;
-}
 .history {
   gap: 8px;
 }

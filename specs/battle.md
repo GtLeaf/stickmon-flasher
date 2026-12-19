@@ -18,6 +18,14 @@
 - 排位录像可在有排位权限的账号间公开，保存 7 天，大厅列出最近 20 场。最近 20 场榜首易主录像单独保留。好友切磋录像仅双方可读，保存 3 天。
 - 录像为 DEFLATE 压缩的 JSON。版本 1 保存出战快照、实际用过的招式名称和逐事件结果。事件顺序为回合、类型、行动方、队内位置、招式编号、标志、伤害、双方体力和双方异常状态。历史回放不重新计算，也不向旁观者提供未登场的精灵或隐藏属性。
 
+## 对战演出
+
+新对战和历史录像共用一条时间轴。普通招式 1.35 秒，大型特效 1.8 秒，未命中、未生效和蓄力 1.1 秒，换人与回合结束事件 0.9 秒。暂停、切后台、拖动和变速共用同一个播放位置。减少动态效果模式下仅更新体力和文字。
+
+- `public/battle-replay.mjs` 从录像构造逐事件快照。体力、伤害、状态、换人和胜负来自服务器。隐藏的替补依然占一个圆点，只有体力归零才置灰。
+- `public/battle-fx.mjs` 在 240 × 216 的透明画布上绘制 22 类像素特效，复用站内角色图。新增招式时按编号补到 `groups` 中，未知招式回退到冲撞。
+- v1 不保存属性倍率。`public/battle-cues.mjs` 按同版固件的属性表生成，只在已造成直接伤害时显示克制提示。它不参与结算。将来变更属性规则时应保留旧提示表，或在新录像中直接记录提示。
+
 ## 同步掌机规则
 
 当前服务器模块来自 StickMon `d526d3f` 的 NearbyBattle。部署直接读取 src/battle-engine.wasm，无需在主站安装固件工具链。
@@ -26,7 +34,12 @@
 ```sh
 python3 scripts/team-catalog.py ../StickMon
 sh scripts/build-battle-engine.sh ../StickMon
-node --test tests/battles.test.js
+src=../StickMon/src
+c++ -std=c++17 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  -I"$src" -I"$src/../tools/host_stubs" scripts/battle-cues.cpp \
+  "$src/game/Species.cpp" "$src/game/BattleSystem.cpp" -o /tmp/stickmon-cues
+/tmp/stickmon-cues > public/battle-cues.mjs
+node --test tests/battles.test.js tests/battle-replay.test.js
 pnpm run build
 ```
 

@@ -1,3 +1,5 @@
+import { drawEffect } from './battle-fx.mjs';
+import { timeline, statuses, displayedHp, hitAt } from './battle-replay.mjs';
 import { account } from './account-api.mjs';
 const brand = `<a class="brand" href="/">
       <svg width="29" height="29" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 2h4v3h3v3h3v3h3v3h-3v8h-6v-7h-4v7H4v-8H1v-3h3V8h3V5h3z"/><path d="M17 2h4v6h-2V6h-2z" fill="#ff9750"/></svg>
@@ -68,10 +70,8 @@ let state,
   busy = false,
   sequence = 0,
   revision;
-let frame = 0,
-  timer,
+let stopPlayback,
   speed = 1,
-  playing = true,
   historyMode = '进攻';
 const route = () => location.hash.slice(1).split('/')[0] || 'home';
 function notify(text) {
@@ -177,70 +177,218 @@ function matchup() {
     <div class="duo">${actor(team[2])}${actor(null)}</div><div class="bigvs">VS</div>
     <div class="duo">${actor(team[0])}${actor(team[1])}</div><div class="mt">${who(m.sides[0])}</div></div>
     <p class="caption center mt mb">对方的替补将在登场时揭晓</p>
-    <a class="btn" href="#play/${m.id}">${ic('play', 16)}观看对战</a><p class="tip">Lv.50 · 随机出招</p>`;
+    <a class="btn" href="#play/${m.id}">${ic('play', 16)}开始对战</a><p class="tip">Lv.50 · 随机出招</p>`;
 }
 
-// 每一步直接读取录像中的 HP 和状态，回放不依赖当前规则或当前队伍。
-function frames({ events, moves, team }) {
-  const active = [0, 2];
-  return events.map(([turn, kind, side, slot, move, flags, damage, h0, h1, s0, s1]) => {
-    active[side] = side * 2 + slot;
-    const name = team[active[side]].name;
-    const effect =
-      flags & 1 ? '，未命中' : flags & 2 ? '，未生效' : flags & 4 ? '，蓄力中' : flags & 8 ? '，击中要害' : '';
-    const text =
-      kind === 0 ? name + '使用了' + moves[move] + effect : kind === 2 ? name + '的回合结束效果' : name + '登场';
-    return { turn, text, damage, side, active: [...active], hp: [h0, h1], status: [s0, s1] };
-  });
-}
-const clock = (n) => String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
+const clock = (ms) => {
+  const seconds = Math.floor(ms / 1000);
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+};
 function battle() {
-  const { match: m } = current;
+  const { match: m, duration } = current;
   return `${sub('对战回放', 'home', link('result/' + m.id, '跳过'))}${versus(m)}
-    <div class="card"><div class="fight" id="field"></div><div class="speech" id="speech"></div>
-    <div class="controls"><input aria-label="播放进度" type="range" min="0" max="${current.frames.length - 1}" id="seek">
-    <div class="between"><div class="row"><button data-action="pause" aria-label="播放或暂停"></button><small id="clock"></small></div>
+    <div class="card"><div class="fight" id="field">
+      <canvas width="240" height="216" aria-hidden="true"></canvas>
+      ${[0, 1]
+        .map(
+          (i) => `<div class="combatant ${i ? 'enemy' : 'fighter'}"></div>
+        <div class="hp ${i ? '' : 'selfhp'}">
+          <div class="hp-title"><b></b><em hidden></em><small>Lv.50</small></div>
+          <div class="health"><i></i></div>
+          <div class="hp-stats"><span class="stock"><i></i><i></i></span><span><strong></strong> / <span class="max"></span></span></div>
+        </div><div class="hp-change ${i ? '' : 'own'}"></div>`,
+        )
+        .join('')}
+      </div><div class="speech"><div class="between"><b id="action"></b><small id="turn"></small></div><div id="feedback"></div></div>
+    <div class="controls"><input aria-label="播放进度" type="range" min="0" max="${duration}" step="1" value="0" id="seek">
+    <div class="between"><div class="row"><button data-action="pause"></button><small id="clock"></small></div>
     <div class="row">${[1, 2, 4].map((n) => `<button data-speed="${n}">${n}×</button>`).join('')}</div></div></div></div>
     <div class="between section"><b>回合记录</b><span class="dim">最近 2 条</span></div><div id="events" class="card stack"></div>`;
 }
-function paint() {
-  clearTimeout(timer);
-  const {
-    frames: list,
-    replay: { team },
-    match: m,
-  } = current;
-  const step = list[frame];
-  const [a, b] = step.active.map((i) => team[i]);
-  function hp(p, side) {
-    const percent = (100 * step.hp[side]) / p.hp;
-    const status = ['', '中毒', '剧毒', '麻痹', '睡眠', '灼伤', '冰冻'][step.status[side]];
-    return `<div class="hp ${side ? '' : 'selfhp'}"><div class="between"><b>${esc(p.name)}</b><small>${status || 'Lv.50'}</small></div>
-      <div class="health"><i style="width:${percent}%;background:${percent < 50 ? '#ffd04a' : '#77d79d'}"></i></div>
-      <div class="between"><small>${side ? '防守方' : '进攻方'}</small><small>${step.hp[side]} / ${p.hp}</small></div></div>`;
+
+// 所有图层使用同一个录像时钟，拖动、暂停、变速不重启出招。只有换人时才换角色图。
+function startPlayback({ frames, duration, replay, match }) {
+  const field = app.querySelector('#field');
+  const ctx = field.querySelector('canvas').getContext('2d');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const seek = app.querySelector('#seek');
+  const timer = app.querySelector('#clock');
+  const pause = app.querySelector('[data-action=pause]');
+  const rates = app.querySelectorAll('[data-speed]');
+  const feedback = app.querySelector('#feedback');
+  const entries = app.querySelector('#events');
+  const panels = Array.from(field.querySelectorAll('.hp'), (box, side) => ({
+    figure: field.querySelectorAll('.combatant')[side],
+    name: box.querySelector('b'),
+    max: box.querySelector('.max'),
+    hp: box.querySelector('strong'),
+    status: box.querySelector('em'),
+    meter: box.querySelector('.health i'),
+    stock: box.querySelector('.stock'),
+    dots: box.querySelectorAll('.stock i'),
+    change: field.querySelectorAll('.hp-change')[side],
+  }));
+  let time = 0,
+    frame = 0,
+    previous,
+    settled,
+    finished,
+    lastSecond,
+    lastFxFrame,
+    dragging = false,
+    request,
+    lastTime,
+    playing = true;
+  function updateControls() {
+    pause.innerHTML = ic(playing ? 'pause' : 'play', 16);
+    pause.setAttribute('aria-label', playing ? '暂停' : '播放');
+    for (const button of rates) {
+      const selected = Number(button.dataset.speed) === speed;
+      button.classList.toggle('y', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    }
   }
-  const damage = (e) => (e.damage ? `<span class="y">−${e.damage} HP</span>` : '');
-  const el = (id) => document.getElementById(id);
-  el('field').innerHTML = `<div class="enemy">${art(b)}</div>${hp(b, 1)}${art(a, 170, 'fighter')}${hp(a, 0)}`;
-  el('speech').innerHTML =
-    `<div class="between"><b>${esc(step.text)}</b>${damage(step)}</div><small>第 ${step.turn} 回合 · 随机出招</small>`;
-  el('seek').value = frame;
-  el('clock').textContent = clock(frame * 2) + ' / ' + clock(list.length * 2);
-  app.querySelector('[data-action=pause]').innerHTML = ic(playing ? 'pause' : 'play', 16);
-  app.querySelectorAll('[data-speed]').forEach((b) => b.classList.toggle('y', Number(b.dataset.speed) === speed));
-  el('events').innerHTML = list
-    .slice(Math.max(0, frame - 1), frame + 1)
-    .reverse()
-    .map((e) => `<div class="between history"><b>${esc(e.text)}</b>${damage(e)}</div>`)
-    .join('');
-  if (playing)
-    timer = setTimeout(() => {
-      if (frame + 1 >= list.length) location.replace('#result/' + m.id);
-      else {
-        frame++;
-        paint();
+  function paint() {
+    while (frame > 0 && time < frames[frame].start) frame--;
+    while (frame + 1 < frames.length && time >= frames[frame + 1].start) frame++;
+    const step = frames[frame];
+    const progress = (time - step.start) / step.ms;
+    const hit = hitAt(step);
+    const applied = progress >= hit;
+    const changed = previous !== step;
+    const values = step.hp.map((_, i) => displayedHp(step, i, reduced.matches ? Number(applied) : progress));
+    const reached = applied && values.every((v, i) => v === step.hp[i]);
+    if (changed) {
+      app.querySelector('#action').innerHTML =
+        step.kind === 0 ? `${esc(step.name)}使用了<span class="y">${esc(step.skill)}</span>！` : esc(step.text);
+      app.querySelector('#turn').textContent = '第 ' + step.turn + ' 回合';
+    }
+    if (changed || applied !== settled || finished !== reached) {
+      feedback.textContent = applied ? step.message + (reached ? step.faint : '') : '';
+    }
+    if (changed || applied !== settled) {
+      const end = frame + Number(applied);
+      entries.innerHTML =
+        frames
+          .slice(Math.max(0, end - 2), end)
+          .reverse()
+          .map(
+            (e) =>
+              `<div class="between history"><b>${esc(e.text)}</b>${e.damage ? `<span class="y">−${e.damage} HP</span>` : ''}</div>`,
+          )
+          .join('') || '<div class="history dim">对战开始</div>';
+    }
+    for (const [i, panel] of panels.entries()) {
+      const index = step.active[i],
+        member = replay.team[index];
+      if (previous?.active[i] !== index) {
+        panel.figure.innerHTML = art(member, 160, i ? 'front' : 'fighter');
+        panel.name.textContent = member.name;
+        panel.max.textContent = member.hp;
       }
-    }, 2000 / speed);
+      if (changed || applied !== settled) {
+        const condition = statuses[(applied ? step.status : step.previousStatus)[i]];
+        panel.status.hidden = !condition;
+        panel.status.textContent = condition || '';
+      }
+      const hp = values[i];
+      if (changed || (hp === 0) !== (panel.value === 0)) {
+        const alive = step.remaining.slice(2 * i, 2 * i + 2);
+        alive[index % 2] = hp > 0;
+        panel.stock.setAttribute('aria-label', '剩余 ' + alive.filter(Boolean).length + ' 只');
+        panel.dots.forEach((dot, n) => dot.classList.toggle('off', !alive[n]));
+      }
+      if (changed) {
+        const delta = step.hp[i] - step.before[i];
+        const amount = step.damage && step.side !== i ? -step.damage : delta;
+        panel.change.textContent = amount ? (amount > 0 ? '+' : '−') + Math.abs(amount) : '';
+        panel.change.classList.toggle('gain-hp', amount > 0);
+      }
+      if (panel.value !== hp || changed) {
+        panel.value = hp;
+        const ratio = hp / member.hp;
+        panel.hp.textContent = hp;
+        panel.meter.style.transform = 'scaleX(' + ratio + ')';
+        panel.meter.style.backgroundColor = ratio <= 0.2 ? '#ff6869' : ratio <= 0.5 ? '#ffd04a' : '#77d79d';
+      }
+      const age = (progress - hit) / (1 - hit);
+      panel.change.style.opacity = applied ? Math.max(0, Math.min(1, (1 - age) * 5)) : 0;
+      panel.change.style.transform = reduced.matches ? '' : `translateY(${Math.max(0, 1 - age * 2) * 9}px)`;
+      const entering = step.side === i && (step.kind === 1 || step.kind === 3);
+      const faint = !hp;
+      panel.figure.style.opacity = reduced.matches
+        ? Number(!faint)
+        : faint
+          ? Math.min(1, (1 - age) * 2.8)
+          : entering
+            ? Math.min(1, progress * 4)
+            : 1;
+    }
+    // 像素层按 30 帧绘制，血条与拖动仍跟随屏幕刷新。
+    const fxFrame = reduced.matches ? -1 : Math.floor(((time - step.start) * 30) / 1000);
+    if (changed || fxFrame !== lastFxFrame) {
+      if (reduced.matches) ctx?.clearRect(0, 0, 240, 216);
+      else drawEffect(ctx, step, (fxFrame * 1000) / (30 * step.ms));
+      lastFxFrame = fxFrame;
+    }
+    if (!previous || Math.floor(time / 1000) !== lastSecond) {
+      lastSecond = Math.floor(time / 1000);
+      timer.textContent = clock(time) + ' / ' + clock(duration);
+      seek.setAttribute('aria-valuetext', timer.textContent);
+    }
+    if (!dragging) seek.value = Math.round(time);
+    previous = step;
+    settled = applied;
+    finished = reached;
+  }
+  function tick(now) {
+    if (!field.isConnected || route() !== 'play') return;
+    if (lastTime != null) time = Math.min(duration, time + Math.max(0, now - lastTime) * speed);
+    lastTime = now;
+    paint();
+    if (time >= duration) location.replace('#result/' + match.id);
+    else request = requestAnimationFrame(tick);
+  }
+  function schedule() {
+    cancelAnimationFrame(request);
+    lastTime = null;
+    if (playing && !dragging && !document.hidden) request = requestAnimationFrame(tick);
+  }
+  pause.onclick = () => {
+    playing = !playing;
+    updateControls();
+    schedule();
+  };
+  for (const button of rates) {
+    button.onclick = () => {
+      speed = Number(button.dataset.speed);
+      updateControls();
+    };
+  }
+  // 拖动期间只展示选中位置，避免手指还没松开就播完跳到结算页。
+  seek.onpointerdown = (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    dragging = true;
+    seek.setPointerCapture(event.pointerId);
+    schedule();
+  };
+  seek.onlostpointercapture = () => {
+    dragging = false;
+    schedule();
+  };
+  seek.oninput = () => {
+    time = Number(seek.value);
+    paint();
+    schedule();
+  };
+  document.addEventListener('visibilitychange', schedule);
+  updateControls();
+  paint();
+  schedule();
+  return () => {
+    cancelAnimationFrame(request);
+    document.removeEventListener('visibilitychange', schedule);
+  };
 }
 function result() {
   const {
@@ -267,7 +415,7 @@ function result() {
     <div class="gain">${m.points ?? ''} <span class="${delta < 0 ? 'red' : 'g'}">${signed(delta)}</span></div>`
     }
     <div class="trip"><div><small>${m.rank ? '当时排名' : '模式'}</small><b>${m.rank ? m.rank + ' ' + change(m.movement) : m.mode === 'friend' ? '切磋' : '排位'}</b></div>
-    <div><small>回合</small><b>${m.turns}</b></div><div><small>录像时长</small><b>${clock(current.frames.length * 2)}</b></div></div></div></div>
+    <div><small>回合</small><b>${m.turns}</b></div><div><small>录像时长</small><b>${clock(current.duration)}</b></div></div></div></div>
     <div class="row2 mt"><a class="alt" href="#play/${m.id}">${ic('play', 15)}再看一次</a><a class="btn" href="#home">返回大厅</a></div>`;
 }
 function historyPage(matches) {
@@ -297,7 +445,7 @@ function rules() {
 }
 
 function loadMatch(data) {
-  current = { ...data, frames: frames(data.replay) };
+  current = { ...data, ...timeline(data.replay) };
 }
 const narrow = (html) => `<div class="narrow">${html}</div>`;
 function failure(error) {
@@ -315,7 +463,8 @@ async function render(refresh = false) {
   const id = ++sequence;
   const page = route(),
     arg = location.hash.split('/')[1];
-  clearTimeout(timer);
+  stopPlayback?.();
+  stopPlayback = null;
   try {
     if (!state || page === 'home' || page === 'records' || page === 'crowns') {
       const next = await account('battle' + (refresh && state ? '?since=' + state.version : ''));
@@ -343,8 +492,6 @@ async function render(refresh = false) {
         if (id !== sequence) return;
         loadMatch(data);
       }
-      frame = 0;
-      playing = true;
       html = page === 'play' ? battle() : page === 'match' ? matchup() : result();
     } else if (page !== 'home') {
       location.replace('#home');
@@ -363,7 +510,7 @@ async function render(refresh = false) {
           if (!before.isEqualNode(after)) before.replaceWith(after);
         }
     } else app.innerHTML = page === 'home' ? home() : narrow(html);
-    if (page === 'play') paint();
+    if (page === 'play') stopPlayback = startPlayback(current);
     if (!refresh) scrollTo(0, 0);
   } catch (error) {
     if (id === sequence && (!refresh || [401, 403].includes(error.status))) {
@@ -430,7 +577,7 @@ async function submit(button) {
 app.addEventListener('click', async (e) => {
   const button = e.target.closest('button');
   if (!button || busy) return;
-  const { action, pick, watch, speed: rate, tab } = button.dataset;
+  const { action, pick, watch, tab } = button.dataset;
   if (action === 'ranked' && state?.team) selectTeam();
   if (pick != null || action === 'swap') {
     const i = Number(pick);
@@ -446,14 +593,6 @@ app.addEventListener('click', async (e) => {
     current = null;
     location.hash = 'play/' + watch;
   }
-  if (action === 'pause') {
-    playing = !playing;
-    paint();
-  }
-  if (rate) {
-    speed = Number(rate);
-    paint();
-  }
   if (tab) {
     historyMode = tab;
     render();
@@ -467,12 +606,6 @@ app.addEventListener('click', async (e) => {
       field.select();
       notify('请复制选中的链接');
     }
-  }
-});
-app.addEventListener('input', (e) => {
-  if (e.target.id === 'seek') {
-    frame = Number(e.target.value);
-    paint();
   }
 });
 window.addEventListener('hashchange', () => render());
